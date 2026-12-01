@@ -32,6 +32,7 @@
 //! The editor never mutates the circuit directly: it sends the authoring
 //! messages of [`crate::sim::authoring`].
 
+pub mod cartridge;
 pub mod challenge;
 pub mod chips;
 pub mod demo_map;
