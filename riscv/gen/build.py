@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Build the `riscv` workspace from its generators, test it, save it.
+
+    python3 riscv/gen/build.py [--rom riscv/sw/build/snake.bin] [--no-save]
+
+1. writes the `edit` requests into riscv/build/ (cpu.json, computer.json,
+   tests.json);
+2. starts the gatequest MCP server (riscv/gen/mcp.py says which binary),
+   makes a new workspace `riscv` and applies them;
+3. puts a program in the ROM (`--rom`, default: none, an empty ROM halts);
+4. runs every stored test;
+5. saves, and copies the saved file to riscv/workspace/manifest.json.
+
+The programs the root's tests run are read from riscv/sw/build/ (run
+riscv/sw/build.sh first); their words are stored in the tests, so the
+committed workspace needs no other file.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(ROOT, "riscv", "model"))
+import mcp  # noqa: E402
+import rv32  # noqa: E402
+
+BUILD = os.path.join(ROOT, "riscv", "build")
+SW = os.path.join(ROOT, "riscv", "sw", "build")
+
+
+def image(name):
+    data = open(os.path.join(SW, name + ".bin"), "rb").read()
+    data += b"\0" * (-len(data) % 4)
+    return data
+
+
+def rom_words(data):
+    return [int.from_bytes(data[i:i + 4], "little") for i in range(0, len(data), 4)]
+
+
+def program_test(name, max_ticks, console=True):
+    """A stored test of the root: run a program to its halt and compare
+    what it did with the reference model."""
+    data = image(name)
+    m = rv32.Machine(data)
+    while m.step():
+        pass
+    assert m.halted and m.tick < max_ticks, name
+    steps = [{"load": {"part": "program/rom", "data": rom_words(data)}}]
+    if console and m.console:
+        steps += [{"record": ["console"], "when": "console_write"},
+                  {"compare": {"rows": [[b] for b in m.console]}}]
+    # The model has run the halting instruction; the circuit's tick count
+    # at the moment `halted` shows is the same.
+    steps += [{"until": "halted", "max_ticks": max_ticks},
+              {"expect": {"cpu/pc": m.pc, "devices/leds_reg": m.leds, "devices/time/count": m.tick}}]
+    return {"name": f"runs {name}", "script": {"steps": steps}}
+
+
+def main():
+    args = sys.argv[1:]
+    rom = args[args.index("--rom") + 1] if "--rom" in args else None
+    os.makedirs(BUILD, exist_ok=True)
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    for gen in ("cpu", "computer"):
+        with open(os.path.join(BUILD, gen + ".json"), "w") as f:
+            subprocess.run([sys.executable, os.path.join(HERE, gen + ".py")], stdout=f, check=True, env=env)
+    tests = [program_test(n, t) for n, t in (("selftest", 200000), ("hello", 100000))]
+    with open(os.path.join(BUILD, "tests.json"), "w") as f:
+        json.dump({"edits": [{"circuit": "main", "ops": [{"tests": tests}]}]}, f)
+
+    with mcp.Server() as gq:
+        print(gq.call("workspace", action="new", name="riscv", discard=True))
+        for request in ("cpu", "computer", "tests"):
+            print(gq.call("edit", file=os.path.join(BUILD, request + ".json")))
+        if rom:
+            print(gq.call("edit", circuit="rom_port",
+                          ops=[{"set": [{"part": "rom", "load": {"file": os.path.abspath(rom)}}]}]))
+        try:
+            print(gq.call("test"))
+        except mcp.ToolError as e:
+            print(e)
+            return 1
+        print(gq.call("view", what="stats"))
+        if "--no-save" in args:
+            return 0
+        print(gq.call("workspace", action="save"))
+        saved = os.path.join(gq.data_dir, "workspaces", "riscv", "manifest.json")
+    shutil.copyfile(saved, os.path.join(ROOT, "riscv", "workspace", "manifest.json"))
+    print("riscv/workspace/manifest.json:", os.path.getsize(saved), "bytes")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
