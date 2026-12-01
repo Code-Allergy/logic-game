@@ -249,13 +249,13 @@ llvm`, or the LLVM installer on Windows). There is no RISC-V-specific
 toolchain to install: clang compiles for every target.
 
 ```c
-// riscv/sw/programs/first.c
+// riscv/sw/programs/first.c (it is there already: change it)
 #include "gq.h"
 
 int main(void) {
   clear(BLACK);
   for (int i = 0; i < 100; i++) pixel(14 + i, 64, GREEN);
-  draw_text(40, 50, "MY FIRST PROGRAM", WHITE);
+  draw_text(32, 50, "MY FIRST PROGRAM", WHITE);
   int x = 60, y = 80;
   for (;;) {
     uint32_t keys = KEYS;
@@ -315,6 +315,7 @@ Things to know:
 | `snake.c` | steer with the arrows, eat the red squares; it speeds up as you grow |
 | `blocks.c` | falling blocks: arrows move, up or A turns, B drops, a full row clears |
 | `plasma.c` | moving colours from a table of 64 numbers |
+| `first.c` | the guide's example: draw with the arrow keys |
 | `hello.c` | text on the terminal |
 | `hello_rs.rs` | the same idea in Rust |
 | `selftest.c` | checks loads, stores, arithmetic and the devices; the root circuit's stored test runs it |
