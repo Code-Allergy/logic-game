@@ -11,7 +11,8 @@
 //! ```
 //!
 //! `ui_scale` is `"auto"` or a percentage (`90`, `100`, `115`, `130`).
-//! The web build keeps the settings in memory for the session.
+//! The web build keeps the same JSON in the page's localStorage, under
+//! [`SETTINGS_KEY`] (see [`crate::storage::kv`]).
 //!
 //! The load / save API is pure ([`Settings::from_json`],
 //! [`Settings::to_json`], [`Settings::load_in`]); [`SettingsPlugin`]
@@ -24,12 +25,15 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::storage::kv::{self, Place};
 use crate::theme::{Theme, ThemeMode};
 
 /// The settings file, inside [`settings_dir`].
 pub const SETTINGS_FILE: &str = ".settings.json";
 pub const SETTINGS_FORMAT: &str = "gatequest-settings";
 pub const SETTINGS_VERSION: u32 = 1;
+/// The localStorage key of the settings in the web build.
+pub const SETTINGS_KEY: &str = "gatequest.settings";
 
 /// The folder the settings file lives in: next to the demo progress, in
 /// the player's workspaces folder
@@ -37,10 +41,9 @@ pub const SETTINGS_VERSION: u32 = 1;
 /// `workspaces` in the per-user data folder, or `GATEQUEST_DATA_DIR`),
 /// else `./workspaces`.
 pub fn settings_dir() -> PathBuf {
-    crate::editor::workspace::WorkspaceStore::player().map_or_else(
-        || PathBuf::from(crate::WORKSPACE_DIR),
-        |store| store.dir().to_path_buf(),
-    )
+    crate::editor::workspace::WorkspaceStore::player()
+        .dir()
+        .map_or_else(|| PathBuf::from(crate::WORKSPACE_DIR), Path::to_path_buf)
 }
 
 /// The UI scale presets, in percent.
@@ -148,9 +151,10 @@ struct SettingsFile {
 pub struct Settings {
     pub ui_scale: UiScale,
     pub theme: ThemeMode,
-    /// The file the settings are saved to after every change; `None` keeps
-    /// them in memory (the web build, tests, tools).
-    file: Option<PathBuf>,
+    /// Where the settings are saved after every change (a file, or a
+    /// localStorage key on the web); `None` keeps them in memory (tests,
+    /// tools).
+    place: Option<Place>,
 }
 
 impl Settings {
@@ -160,13 +164,32 @@ impl Settings {
     }
 
     /// The player's settings: on native from [`SETTINGS_FILE`] in
-    /// [`settings_dir`], in memory on the web.
+    /// [`settings_dir`], on the web from localStorage ([`SETTINGS_KEY`]).
     pub fn for_player() -> Self {
         if cfg!(target_arch = "wasm32") {
-            Self::in_memory()
+            Self::load_key(SETTINGS_KEY)
         } else {
             Self::load_in(&settings_dir())
         }
+    }
+
+    /// The settings kept under `key` (see [`crate::storage::kv`]), saved
+    /// back there on change. Missing, unreadable or blocked storage gives
+    /// the defaults (logged).
+    pub fn load_key(key: &str) -> Self {
+        let mut settings = match kv::get(key) {
+            Ok(Some(text)) => Self::from_json(&text).unwrap_or_else(|e| {
+                warn!("Ignoring the saved settings: {e}");
+                Self::default()
+            }),
+            Ok(None) => Self::default(),
+            Err(e) => {
+                warn!("Cannot read the saved settings: {e}");
+                Self::default()
+            }
+        };
+        settings.place = Some(Place::Key(key.to_string()));
+        settings
     }
 
     /// The settings in `dir`, saved back there on change. A missing file
@@ -185,7 +208,7 @@ impl Settings {
                 Self::default()
             }
         };
-        settings.file = Some(path);
+        settings.place = Some(Place::File(path));
         settings
     }
 
@@ -204,7 +227,7 @@ impl Settings {
                 Some("night") => ThemeMode::Night,
                 _ => ThemeMode::Day,
             },
-            file: None,
+            place: None,
         })
     }
 
@@ -223,16 +246,28 @@ impl Settings {
         serde_json::to_string_pretty(&file).unwrap_or_default()
     }
 
-    /// Where the settings are saved, if anywhere.
+    /// The file the settings are saved to, if any.
     pub fn file(&self) -> Option<&Path> {
-        self.file.as_deref()
+        match &self.place {
+            Some(Place::File(path)) => Some(path),
+            _ => None,
+        }
     }
 
-    /// Write the settings to their file (atomically); nothing for
+    /// Where the settings are saved, if anywhere.
+    pub fn place(&self) -> Option<&Place> {
+        self.place.as_ref()
+    }
+
+    /// Write the settings to their file (atomically) or key; nothing for
     /// in-memory settings.
     pub fn save(&self) -> io::Result<()> {
-        let Some(path) = &self.file else {
-            return Ok(());
+        let path = match &self.place {
+            None => return Ok(()),
+            Some(Place::Key(key)) => {
+                return kv::set(key, &self.to_json()).map_err(io::Error::other);
+            }
+            Some(Place::File(path)) => path,
         };
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -283,7 +318,7 @@ mod tests {
                 let s = Settings {
                     ui_scale,
                     theme,
-                    file: None,
+                    place: None,
                 };
                 assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
             }
@@ -316,6 +351,24 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         // In memory: nothing is written.
         assert!(Settings::in_memory().save().is_ok());
+    }
+
+    #[test]
+    fn settings_save_and_load_under_a_key() {
+        // The web build's localStorage; natively a map in the process.
+        let key = format!("gq-settings-test-{}", uuid::Uuid::new_v4());
+        let mut s = Settings::load_key(&key);
+        assert_eq!((s.ui_scale, s.theme), (UiScale::Auto, ThemeMode::Day));
+        assert_eq!(s.file(), None);
+        s.ui_scale = UiScale::Percent(90);
+        s.theme = ThemeMode::Night;
+        s.save().unwrap();
+        let back = Settings::load_key(&key);
+        assert_eq!((back.ui_scale, back.theme), (s.ui_scale, s.theme));
+        assert_eq!(back.place(), Some(&Place::Key(key.clone())));
+        // A damaged value gives the defaults.
+        kv::set(&key, "not json").unwrap();
+        assert_eq!(Settings::load_key(&key).theme, ThemeMode::Day);
     }
 
     #[test]

@@ -16,9 +16,10 @@ use crate::sim::{
     ActiveCircuit, CircuitDocument, Demo, LoadWorkspaceEvent, WorkspaceDocument, WorkspaceRevision,
     demos,
 };
+use crate::storage::StorageStatus;
 
 use super::EditorState;
-use super::workspace::{WEB_SAVE_UNAVAILABLE, WorkspaceStore};
+use super::workspace::{WorkspaceStore, name_key};
 
 /// Something that replaces the open circuit.
 #[derive(Debug, Clone)]
@@ -108,9 +109,7 @@ pub fn open_now(
             status,
         } => (name, workspace, read_only, unsaved, status),
         OpenRequest::New => {
-            let name = store
-                .as_ref()
-                .map_or_else(|| "workspace".to_string(), |s| s.unique_name("workspace"));
+            let name = store.unique_name("workspace");
             let root = CircuitDocument::new(name.clone());
             (
                 name,
@@ -125,7 +124,7 @@ pub fn open_now(
                 warn!("No demo {id} to copy");
                 return;
             };
-            let copy = copy_demo(demo, store.as_ref());
+            let copy = copy_demo(demo, &store);
             (
                 copy.name,
                 Arc::new(copy.workspace),
@@ -166,14 +165,22 @@ pub struct DemoCopy {
 /// An editable copy of `demo` under fresh ids, named `"<title> (copy)"`
 /// (or `"(copy 2)"`, ... when that name is taken: an earlier copy is never
 /// overwritten) and saved right away so it is listed with the saved
-/// workspaces. Without a file system (`store` is `None`, the web build) it
-/// is kept in memory only.
-pub fn copy_demo(demo: &Demo, store: Option<&WorkspaceStore>) -> DemoCopy {
+/// workspaces. When `store` cannot save (browser storage that is
+/// unavailable) it is kept in memory for the session, and the status says
+/// why.
+pub fn copy_demo(demo: &Demo, store: &WorkspaceStore) -> DemoCopy {
     let base = format!("{} (copy)", demo.title);
-    let name = store.map_or_else(|| base.clone(), |s| s.unique_name(&base));
+    let name = store.unique_name(&base);
     let workspace = demos::editable_copy(&demo.workspace, &name);
-    let (saved, status) = match store {
-        Some(store) => match store.save(&name, &workspace) {
+    let (saved, status) = match store.availability() {
+        Err(why) => (
+            false,
+            format!(
+                "Copied \"{}\": an editable copy for this session only. {why}",
+                demo.title
+            ),
+        ),
+        Ok(()) => match store.save(&name, &workspace) {
             Ok(_) => (
                 true,
                 format!("Copied \"{}\" to your workspace \"{name}\".", demo.title),
@@ -181,24 +188,45 @@ pub fn copy_demo(demo: &Demo, store: Option<&WorkspaceStore>) -> DemoCopy {
             Err(err) => (
                 false,
                 format!(
-                    "Copied \"{}\" (not saved to disk: {err}). Save it to keep it.",
+                    "Copied \"{}\" (not saved: {err}). Save it to keep it.",
                     demo.title
                 ),
             ),
         },
-        None => (
-            false,
-            format!(
-                "Copied \"{}\": an editable copy for this session. {WEB_SAVE_UNAVAILABLE}",
-                demo.title
-            ),
-        ),
     };
     DemoCopy {
         name,
         workspace,
         saved,
         status,
+    }
+}
+
+/// Tell the player about browser storage (web build): refresh the
+/// workspace list when the stored workspaces change (the storage has been
+/// read, a save or delete), and show failed writes. A failed write of the
+/// open workspace makes it unsaved again, so that nothing is lost
+/// silently: leaving asks first, and the player can save again or export
+/// it.
+pub fn storage_feedback_system(
+    mut status: ResMut<StorageStatus>,
+    mut editor: ResMut<EditorState>,
+    mut revision: ResMut<WorkspaceRevision>,
+    active: Res<ActiveCircuit>,
+    mut seen: Local<u64>,
+) {
+    if status.generation != *seen {
+        *seen = status.generation;
+        editor.saved_workspaces = None;
+    }
+    if status.failures.is_empty() {
+        return;
+    }
+    for failure in std::mem::take(&mut status.failures) {
+        if !failure.delete && failure.key == name_key(&active.name) && !active.read_only {
+            revision.mark_never_saved();
+        }
+        editor.status = Some(failure.describe());
     }
 }
 
@@ -212,23 +240,92 @@ mod tests {
         let store = WorkspaceStore::in_dir(&dir);
         let demo = demos::catalog().unwrap().get("counter").unwrap();
 
-        let first = copy_demo(demo, Some(&store));
+        let first = copy_demo(demo, &store);
         assert!(first.saved, "{}", first.status);
         assert_eq!(first.name, format!("{} (copy)", demo.title));
         let manifest = dir.join(&first.name).join("manifest.json");
         let before = std::fs::read(&manifest).unwrap();
 
-        let second = copy_demo(demo, Some(&store));
+        let second = copy_demo(demo, &store);
         assert_eq!(second.name, format!("{} (copy 2)", demo.title));
         assert_ne!(second.workspace.root.id, first.workspace.root.id);
         assert_eq!(std::fs::read(&manifest).unwrap(), before);
         assert_eq!(store.list().unwrap().len(), 2);
 
-        // Without a file system: in memory, editable, not saved.
-        let web = copy_demo(demo, None);
-        assert!(!web.saved);
-        assert!(web.status.contains(WEB_SAVE_UNAVAILABLE));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn copies_in_the_browser_are_saved_there_or_kept_for_the_session() {
+        use crate::storage::slots::{NoPersist, SharedSlots, Slots};
+        let demo = demos::catalog().unwrap().get("counter").unwrap();
+
+        // Browser storage that works: saved and listed, like on disk.
+        let store = WorkspaceStore::in_browser(SharedSlots::new(Slots::in_memory()), &[]);
+        let first = copy_demo(demo, &store);
+        assert!(first.saved, "{}", first.status);
+        assert!(
+            first.status.contains("to your workspace"),
+            "{}",
+            first.status
+        );
+        assert_eq!(store.list().unwrap(), [first.name.clone()]);
+        let second = copy_demo(demo, &store);
+        assert_eq!(second.name, format!("{} (copy 2)", demo.title));
+
+        // Storage the browser refuses: in memory, editable, not saved,
+        // and the status says why.
+        let mut blocked = Slots::new(Box::new(NoPersist));
+        blocked.unavailable("blocked by the browser");
+        let store = WorkspaceStore::in_browser(SharedSlots::new(blocked), &[]);
+        let web = copy_demo(demo, &store);
+        assert!(!web.saved);
+        assert!(web.status.contains("for this session"), "{}", web.status);
+        assert!(
+            web.status.contains("blocked by the browser"),
+            "{}",
+            web.status
+        );
+        assert!(store.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_failed_write_of_the_open_workspace_makes_it_unsaved_again() {
+        use crate::storage::slots::WriteFailure;
+        let mut app = App::new();
+        app.init_resource::<StorageStatus>()
+            .init_resource::<EditorState>()
+            .init_resource::<WorkspaceRevision>()
+            .insert_resource(ActiveCircuit {
+                name: "Adder".into(),
+                ..default()
+            })
+            .add_systems(Update, storage_feedback_system);
+        app.update();
+        app.world_mut()
+            .resource_mut::<EditorState>()
+            .saved_workspaces = Some(vec![]);
+        let failure = |name: &str| WriteFailure {
+            key: name_key(name),
+            name: name.into(),
+            delete: false,
+            message: "QuotaExceededError".into(),
+        };
+        {
+            let mut status = app.world_mut().resource_mut::<StorageStatus>();
+            status.generation += 1;
+            status.failures = vec![failure("other"), failure("adder")];
+        }
+        app.update();
+        let editor = app.world().resource::<EditorState>();
+        assert!(editor.saved_workspaces.is_none(), "the list is read again");
+        let status = editor.status.clone().unwrap();
+        assert!(
+            status.contains("\"adder\"") && status.contains("Quota"),
+            "{status}"
+        );
+        assert!(app.world().resource::<WorkspaceRevision>().is_dirty());
+        assert!(app.world().resource::<StorageStatus>().failures.is_empty());
     }
 
     #[test]

@@ -1,0 +1,408 @@
+//! Saved workspaces kept as text under a key, in memory, with the writes
+//! to the real storage behind (write-behind).
+//!
+//! The web build keeps the player's workspaces in IndexedDB, which is
+//! asynchronous, while the editor reads and saves workspaces in the frame
+//! that asks (as it does with files). [`Slots`] is the bridge: an
+//! in-memory mirror of what is stored, filled once when the storage has
+//! been read ([`Slots::loaded`]), read synchronously, and updated at once
+//! on every save or delete, which also starts the write to the storage
+//! ([`Persist`]). The write's outcome comes back later
+//! ([`Slots::finish`]): a failed one is kept as a [`WriteFailure`] for the
+//! editor to show (and the mirror still holds the text, for the session).
+//!
+//! Nothing here knows about the browser: the tests drive it with a fake
+//! [`Persist`] on any system.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// One saved workspace: the name it was saved under and its manifest text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slot {
+    pub name: String,
+    pub text: Arc<str>,
+}
+
+/// Whether the storage can be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StorageState {
+    /// Still being opened and read: nothing can be saved yet.
+    Loading,
+    Ready,
+    /// It cannot be used (blocked, private browsing, an old browser): the
+    /// reason, for the player.
+    Unavailable(String),
+}
+
+/// A write to the storage that failed after the save was reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteFailure {
+    pub key: String,
+    pub name: String,
+    /// A delete (the entry may come back on the next visit).
+    pub delete: bool,
+    pub message: String,
+}
+
+impl WriteFailure {
+    /// The message for the player.
+    pub fn describe(&self) -> String {
+        if self.delete {
+            format!(
+                "Could not delete \"{}\" from browser storage: {}. It may come back when the \
+                 page is reloaded.",
+                self.name, self.message
+            )
+        } else {
+            format!(
+                "Could not save \"{}\" to browser storage: {}. It is kept for this session \
+                 only: export it to a file to keep it.",
+                self.name, self.message
+            )
+        }
+    }
+}
+
+/// How a write to the storage began.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Started {
+    /// Already done (in-memory storage, or it failed at once).
+    Done(Result<(), String>),
+    /// Running: its outcome comes through [`Slots::finish`].
+    Pending,
+}
+
+/// The storage behind the mirror.
+pub trait Persist: Send {
+    /// Start writing `slot` under `key` (`None` deletes it). The write is
+    /// numbered `seq`; when it is [`Started::Pending`], its outcome must
+    /// be reported with [`Slots::finish`].
+    fn start(&mut self, seq: u64, key: &str, slot: Option<&Slot>) -> Started;
+}
+
+/// Storage that is only the mirror (tests, a session without storage).
+#[derive(Debug, Default)]
+pub struct NoPersist;
+
+impl Persist for NoPersist {
+    fn start(&mut self, _: u64, _: &str, _: Option<&Slot>) -> Started {
+        Started::Done(Ok(()))
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PendingWrite {
+    key: String,
+    name: String,
+    delete: bool,
+}
+
+/// The mirror of the stored workspaces, by key (see the module docs).
+pub struct Slots {
+    state: StorageState,
+    entries: BTreeMap<String, Slot>,
+    pending: BTreeMap<u64, PendingWrite>,
+    next_seq: u64,
+    failures: Vec<WriteFailure>,
+    generation: u64,
+    persist: Box<dyn Persist>,
+}
+
+impl std::fmt::Debug for Slots {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Slots")
+            .field("state", &self.state)
+            .field("entries", &self.entries.len())
+            .field("pending", &self.pending.len())
+            .field("failures", &self.failures)
+            .finish()
+    }
+}
+
+/// [`Slots`] shared between the editor and the storage's callbacks.
+#[derive(Debug, Clone)]
+pub struct SharedSlots(Arc<Mutex<Slots>>);
+
+impl SharedSlots {
+    pub fn new(slots: Slots) -> Self {
+        Self(Arc::new(Mutex::new(slots)))
+    }
+
+    /// The slots (a poisoned lock is still usable: every change leaves
+    /// them consistent).
+    pub fn lock(&self) -> MutexGuard<'_, Slots> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn same(&self, other: &SharedSlots) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Slots {
+    /// Slots in `Loading` state, written through `persist` once loaded.
+    pub fn new(persist: Box<dyn Persist>) -> Self {
+        Self {
+            state: StorageState::Loading,
+            entries: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            next_seq: 0,
+            failures: Vec::new(),
+            generation: 0,
+            persist,
+        }
+    }
+
+    /// Empty, ready slots kept in memory only.
+    pub fn in_memory() -> Self {
+        let mut slots = Self::new(Box::new(NoPersist));
+        slots.loaded(Vec::new());
+        slots
+    }
+
+    /// The storage has been read: these are the stored entries.
+    pub fn loaded(&mut self, entries: Vec<(String, Slot)>) {
+        self.entries = entries.into_iter().collect();
+        self.state = StorageState::Ready;
+        self.generation += 1;
+    }
+
+    /// The storage cannot be used, for `reason`.
+    pub fn unavailable(&mut self, reason: impl Into<String>) {
+        self.state = StorageState::Unavailable(reason.into());
+        self.generation += 1;
+    }
+
+    pub fn state(&self) -> &StorageState {
+        &self.state
+    }
+
+    /// `Ok` when a save can be made now, else why not (for the player).
+    pub fn writable(&self) -> Result<(), String> {
+        match &self.state {
+            StorageState::Ready => Ok(()),
+            StorageState::Loading => Err("Browser storage is still opening; try again in a \
+                                          moment."
+                .into()),
+            StorageState::Unavailable(reason) => Err(format!(
+                "Browser storage is not available ({reason}), so nothing can be saved in this \
+                 browser. Export the workspace to a file to keep it."
+            )),
+        }
+    }
+
+    /// Changes with every load, save and delete: lists built from the
+    /// slots are out of date when it moves.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Slot> {
+        self.entries.get(key)
+    }
+
+    /// The stored entries, by key.
+    pub fn entries(&self) -> impl Iterator<Item = (&String, &Slot)> {
+        self.entries.iter()
+    }
+
+    /// Save `slot` under `key`: in the mirror at once, in the storage
+    /// behind. An error means nothing changed.
+    pub fn put(&mut self, key: &str, slot: Slot) -> Result<(), String> {
+        self.writable()?;
+        let seq = self.begin(key, &slot.name, false);
+        let started = self.persist.start(seq, key, Some(&slot));
+        self.entries.insert(key.to_string(), slot);
+        self.generation += 1;
+        self.started(seq, started)
+    }
+
+    /// Delete the entry under `key`; `Ok(false)` when there is none.
+    pub fn remove(&mut self, key: &str) -> Result<bool, String> {
+        self.writable()?;
+        let Some(name) = self.entries.get(key).map(|s| s.name.clone()) else {
+            return Ok(false);
+        };
+        let seq = self.begin(key, &name, true);
+        let started = self.persist.start(seq, key, None);
+        self.entries.remove(key);
+        self.generation += 1;
+        self.started(seq, started).map(|()| true)
+    }
+
+    fn begin(&mut self, key: &str, name: &str, delete: bool) -> u64 {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.pending.insert(
+            seq,
+            PendingWrite {
+                key: key.to_string(),
+                name: name.to_string(),
+                delete,
+            },
+        );
+        seq
+    }
+
+    fn started(&mut self, seq: u64, started: Started) -> Result<(), String> {
+        match started {
+            Started::Pending => Ok(()),
+            Started::Done(Ok(())) => {
+                self.pending.remove(&seq);
+                Ok(())
+            }
+            // Failed at once: the mirror keeps the change for the session
+            // and the failure is reported like a late one.
+            Started::Done(Err(message)) => {
+                self.finish(seq, Err(message));
+                Ok(())
+            }
+        }
+    }
+
+    /// The outcome of write `seq` (see [`Persist::start`]).
+    pub fn finish(&mut self, seq: u64, result: Result<(), String>) {
+        let Some(write) = self.pending.remove(&seq) else {
+            return;
+        };
+        if let Err(message) = result {
+            self.failures.push(WriteFailure {
+                key: write.key,
+                name: write.name,
+                delete: write.delete,
+                message,
+            });
+            self.generation += 1;
+        }
+    }
+
+    /// Writes not finished yet.
+    pub fn pending(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// The failed writes since the last call.
+    pub fn take_failures(&mut self) -> Vec<WriteFailure> {
+        std::mem::take(&mut self.failures)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// Storage whose writes stay pending until the test finishes them.
+    #[derive(Clone, Default)]
+    pub struct ManualPersist {
+        pub started: Arc<Mutex<Vec<(u64, String, Option<Slot>)>>>,
+    }
+
+    impl Persist for ManualPersist {
+        fn start(&mut self, seq: u64, key: &str, slot: Option<&Slot>) -> Started {
+            self.started
+                .lock()
+                .unwrap()
+                .push((seq, key.to_string(), slot.cloned()));
+            Started::Pending
+        }
+    }
+
+    fn slot(name: &str, text: &str) -> Slot {
+        Slot {
+            name: name.into(),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn nothing_is_written_before_the_storage_is_read() {
+        let persist = ManualPersist::default();
+        let mut slots = Slots::new(Box::new(persist.clone()));
+        let err = slots.put("a", slot("A", "1")).unwrap_err();
+        assert!(err.contains("still opening"), "{err}");
+        slots.loaded(vec![("b".into(), slot("B", "2"))]);
+        assert_eq!(slots.get("b"), Some(&slot("B", "2")));
+        slots.put("a", slot("A", "1")).unwrap();
+        assert_eq!(slots.get("a").unwrap().text.as_ref(), "1");
+        assert_eq!(persist.started.lock().unwrap().len(), 1);
+
+        let mut gone = Slots::new(Box::new(NoPersist));
+        gone.unavailable("blocked by the browser");
+        let err = gone.put("a", slot("A", "1")).unwrap_err();
+        assert!(err.contains("blocked by the browser"), "{err}");
+        assert!(err.contains("Export"), "{err}");
+        assert!(gone.get("a").is_none());
+    }
+
+    #[test]
+    fn writes_finish_later_and_failures_are_reported_once() {
+        let persist = ManualPersist::default();
+        let mut slots = Slots::new(Box::new(persist.clone()));
+        slots.loaded(Vec::new());
+        let before = slots.generation();
+        slots.put("a", slot("A", "1")).unwrap();
+        slots.put("b", slot("B", "2")).unwrap();
+        assert!(slots.generation() > before);
+        assert_eq!(slots.pending(), 2);
+        let seqs: Vec<u64> = persist
+            .started
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| s.0)
+            .collect();
+        slots.finish(seqs[0], Ok(()));
+        slots.finish(
+            seqs[1],
+            Err("QuotaExceededError: the quota has been exceeded".into()),
+        );
+        assert_eq!(slots.pending(), 0);
+        let failures = slots.take_failures();
+        assert_eq!(failures.len(), 1);
+        assert_eq!((failures[0].key.as_str(), failures[0].delete), ("b", false));
+        let message = failures[0].describe();
+        assert!(message.contains("\"B\""), "{message}");
+        assert!(message.contains("Quota"), "{message}");
+        assert!(message.contains("export it"), "{message}");
+        assert!(slots.take_failures().is_empty(), "reported once");
+        // The session keeps the text.
+        assert_eq!(slots.get("b").unwrap().text.as_ref(), "2");
+        // An unknown or repeated outcome is ignored.
+        slots.finish(seqs[1], Err("again".into()));
+        slots.finish(99, Err("unknown".into()));
+        assert!(slots.take_failures().is_empty());
+    }
+
+    #[test]
+    fn deletes_go_to_the_storage_too() {
+        let persist = ManualPersist::default();
+        let mut slots = Slots::new(Box::new(persist.clone()));
+        slots.loaded(vec![("a".into(), slot("A", "1"))]);
+        assert_eq!(slots.remove("zzz"), Ok(false));
+        assert_eq!(slots.remove("a"), Ok(true));
+        assert!(slots.get("a").is_none());
+        let (seq, key, written) = persist.started.lock().unwrap()[0].clone();
+        assert_eq!((key.as_str(), written), ("a", None));
+        slots.finish(seq, Err("aborted".into()));
+        let failure = &slots.take_failures()[0];
+        assert!(failure.delete);
+        assert!(failure.describe().contains("may come back"));
+    }
+
+    #[test]
+    fn a_write_that_fails_at_once_is_kept_for_the_session_and_reported() {
+        struct Full;
+        impl Persist for Full {
+            fn start(&mut self, _: u64, _: &str, _: Option<&Slot>) -> Started {
+                Started::Done(Err("the browser's storage is full".into()))
+            }
+        }
+        let mut slots = Slots::new(Box::new(Full));
+        slots.loaded(Vec::new());
+        slots.put("a", slot("A", "1")).unwrap();
+        assert_eq!(slots.pending(), 0);
+        assert_eq!(slots.take_failures().len(), 1);
+        assert!(slots.get("a").is_some());
+    }
+}

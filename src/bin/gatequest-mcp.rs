@@ -44,8 +44,8 @@ fn serve(session: Session) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    let store = WorkspaceStore::player().unwrap_or_else(|| WorkspaceStore::in_dir("./workspaces"));
-    eprintln!("gatequest-mcp: workspaces in {}", store.dir().display());
+    let store = WorkspaceStore::player();
+    eprintln!("gatequest-mcp: workspaces in {}", store.location());
     let served = if std::env::args().any(|arg| arg == "--app") {
         // The simulation layer of the game, with no window: its frames
         // run here while the server answers on another thread.

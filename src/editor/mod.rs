@@ -22,10 +22,12 @@
 //! - `systems`: wire-building selection.
 //! - `challenge`: the open build-it challenge, its card and Check.
 //! - `undo`: the undo shortcuts and the file card's Undo and Redo buttons.
-//! - `workspace`: on-disk workspace helpers (the player's data folder,
-//!   safe names, Save As, atomic writes).
+//! - `workspace`: the workspace store (the player's data folder, or
+//!   browser storage in the web build), safe names, Save As, atomic writes.
 //! - `files`: replacing the open circuit, behind the unsaved-changes
-//!   guard.
+//!   guard, and messages about browser storage.
+//! - `transfer`: export the open workspace to a file and import one.
+//! - `hide_save`: the web build's save when the page is hidden.
 //! - `demo_map`: the full-screen demo map ([`crate::GameState::DemoMap`])
 //!   and the record of opened demos.
 //!
@@ -36,9 +38,11 @@ pub mod challenge;
 pub mod chips;
 pub mod demo_map;
 pub mod files;
+pub mod hide_save;
 pub mod hud;
 pub mod parts;
 mod systems;
+pub mod transfer;
 mod ui;
 pub mod undo;
 
@@ -99,6 +103,8 @@ pub struct EditorState {
     pub pending_open: Option<files::PendingOpen>,
     /// The outcome of the last save (set by the save system).
     pub last_save: Option<Result<String, String>>,
+    /// A saved workspace the player asked to delete, waiting for "Yes".
+    pub confirm_delete: Option<String>,
 }
 
 impl Default for EditorState {
@@ -124,6 +130,7 @@ impl Default for EditorState {
             watched: Vec::new(),
             pending_open: None,
             last_save: None,
+            confirm_delete: None,
         }
     }
 }
@@ -166,6 +173,17 @@ impl Plugin for EditorPlugin {
             .init_resource::<chips::MakeChipDialog>()
             .init_resource::<challenge::ActiveChallenge>()
             .add_plugins(demo_map::DemoMapPlugin)
+            .init_resource::<crate::storage::StorageStatus>()
+            .add_message::<transfer::ExportWorkspace>()
+            .add_systems(
+                Update,
+                (
+                    files::storage_feedback_system,
+                    transfer::export_workspace_system,
+                    transfer::import_workspace_system,
+                    hide_save::hide_saved_system,
+                ),
+            )
             .add_systems(Update, challenge::track_challenge_system)
             .add_systems(EguiPrimaryContextPass, challenge::challenge_card_system)
             .add_systems(
@@ -184,5 +202,10 @@ impl Plugin for EditorPlugin {
                     chips::chip_update_prompt_system,
                 ),
             );
+        // The page-hide save (see `hide_save`): only the web build has
+        // pages to hide; natively the save on exit does this.
+        if cfg!(target_arch = "wasm32") {
+            app.add_systems(Last, hide_save::hide_snapshot_system);
+        }
     }
 }

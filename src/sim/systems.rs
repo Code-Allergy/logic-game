@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::camera::{FIT_PADDING, FitView, fit_view_around, scale_for_wpp};
 use crate::editor::parts::{kind_blurb, kind_title};
-use crate::editor::workspace::{OnConflict, WEB_SAVE_UNAVAILABLE, WorkspaceStore, exit_save_plan};
+use crate::editor::workspace::{OnConflict, WorkspaceStore, exit_save_plan};
 use crate::theme::{Family, Theme};
 use crate::ui_style::{
     HudIcon, HudLayout, caption, card, chip, chip_sized, chunky_button, chunky_icon_button,
@@ -1622,7 +1622,7 @@ pub fn save_on_exit_system(
     let workspace = reader.workspace();
     let empty = workspace.root.nodes.is_empty();
     let Some(plan) = exit_save_plan(
-        store.as_ref(),
+        &store,
         &active.name,
         active.uuid,
         active.read_only,
@@ -1631,18 +1631,18 @@ pub fn save_on_exit_system(
     ) else {
         return;
     };
-    let Some(store) = store else { return };
     match store.save_open(&plan.name, &plan.name, workspace, OnConflict::Rename) {
         Ok(saved) => info!(
             "Saved workspace \"{}\" on exit in {}",
             saved.name,
-            store.dir().display()
+            store.location()
         ),
         Err(err) => error!("{err}"),
     }
 }
 
-/// Write the open circuit to disk on [`SaveWorkspaceEvent`]. Saving under
+/// Write the open circuit to the player's store (a folder, or browser
+/// storage) on [`SaveWorkspaceEvent`]. Saving under
 /// another name is a Save As: the saved copy gets a fresh root id and
 /// becomes the open workspace (the old file is left as it was). A name
 /// that holds a different workspace is refused.
@@ -1669,12 +1669,7 @@ pub fn workspace_io_system(
     let result = if reader.active.read_only {
         Err(crate::sim::READ_ONLY_MESSAGE.to_string())
     } else {
-        match WorkspaceStore::player() {
-            Some(store) => {
-                store.save_open(&name, &previous, reader.workspace(), OnConflict::Refuse)
-            }
-            None => Err(WEB_SAVE_UNAVAILABLE.to_string()),
-        }
+        WorkspaceStore::player().save_open(&name, &previous, reader.workspace(), OnConflict::Refuse)
     };
     let outcome = match result {
         Ok(saved) => {

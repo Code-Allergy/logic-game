@@ -9,7 +9,9 @@
 //! A workspace is a folder `<workspaces>/<name>/` holding one
 //! `manifest.json` (and `manifest.json.bak`, the previous save). The
 //! workspaces folder is in the player's data folder (see
-//! [`WorkspaceStore::player`]):
+//! [`WorkspaceStore::player`]). The web build keeps the same manifests in
+//! the browser's storage instead (IndexedDB, see [`crate::storage`]), one
+//! per workspace, keyed by [`name_key`]:
 //!
 //! ```json
 //! {
@@ -31,7 +33,7 @@
 //! names are the same workspace slot when their [`name_key`]s match
 //! (case-insensitively, as on Windows and macOS file systems). A save
 //! never replaces a *different* workspace (another root circuit id): see
-//! [`WorkspaceStore::plan_save`].
+//! [`WorkspaceStore::plan_save`]. Both kinds of store follow these rules.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -48,6 +50,7 @@ use uuid::Uuid;
 use crate::sim::document::CircuitTests;
 use crate::sim::source::{self, Externals};
 use crate::sim::{CircuitDocument, CircuitLibrary, WorkspaceDocument, demos};
+use crate::storage::slots::{SharedSlots, Slot};
 use crate::{DEFAULT_WORKSPACE_EXT, WORKSPACE_DIR};
 
 pub const WORKSPACE_MANIFEST_FILE: &str = "manifest.json";
@@ -137,9 +140,6 @@ struct WorkspaceFile {
 /// workspaces go in its `workspaces` subfolder). Tests and tools use it so
 /// they never touch the player's files.
 pub const DATA_DIR_ENV: &str = "GATEQUEST_DATA_DIR";
-
-/// Message for file operations in the web build.
-pub const WEB_SAVE_UNAVAILABLE: &str = "Saving isn't available in the web version yet.";
 
 /// The player's data folder, from the environment:
 ///
@@ -244,44 +244,147 @@ impl Saved {
     }
 }
 
-/// The player's saved workspaces: a folder of workspace folders, plus,
-/// read-only, the folder older versions used (`./workspaces` in the
-/// launch folder) so that nothing saved there goes missing. Workspaces are
-/// always written to the main folder; one found only in the old folder is
-/// moved over by its next save (the old copy stays where it is).
+/// Where a listed workspace comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Saved by the player.
+    Saved,
+    /// Built into the web build ([`WEB_WORKSPACES`]), not saved.
+    Builtin,
+    /// Saved by the player under the name of a built-in workspace, which
+    /// it hides: deleting the saved copy brings the built-in one back.
+    SavedOverBuiltin,
+}
+
+/// What a delete did (see [`WorkspaceStore::delete`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deleted {
+    Gone,
+    /// The built-in workspace of that name is listed again.
+    BuiltinBack,
+}
+
+/// A save worked out and serialized, not written yet (see
+/// [`WorkspaceStore::prepare_save`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedSave {
+    pub name: String,
+    pub root: Uuid,
+    pub save_as: bool,
+    pub report: SaveReport,
+    /// The manifest text.
+    pub text: String,
+}
+
+/// The player's saved workspaces.
+///
+/// Natively, a folder of workspace folders, plus, read-only, the folder
+/// older versions used (`./workspaces` in the launch folder) so that
+/// nothing saved there goes missing. Workspaces are always written to the
+/// main folder; one found only in the old folder is moved over by its
+/// next save (the old copy stays where it is).
+///
+/// In the web build, the manifests in the browser's storage
+/// ([`crate::storage::slots`]), plus, read-only, the workspaces built into
+/// the page ([`WEB_WORKSPACES`]): a saved workspace hides the built-in one
+/// of the same name, and deleting it brings that one back.
+#[derive(Debug, Clone)]
 pub struct WorkspaceStore {
-    dir: PathBuf,
-    legacy: Option<PathBuf>,
+    kind: StoreKind,
+}
+
+#[derive(Debug, Clone)]
+enum StoreKind {
+    Files {
+        dir: PathBuf,
+        legacy: Option<PathBuf>,
+    },
+    Browser {
+        slots: SharedSlots,
+        builtins: &'static [(&'static str, &'static str)],
+    },
+}
+
+impl PartialEq for WorkspaceStore {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.kind, &other.kind) {
+            (
+                StoreKind::Files { dir, legacy },
+                StoreKind::Files {
+                    dir: d2,
+                    legacy: l2,
+                },
+            ) => dir == d2 && legacy == l2,
+            (
+                StoreKind::Browser { slots, builtins },
+                StoreKind::Browser {
+                    slots: s2,
+                    builtins: b2,
+                },
+            ) => slots.same(s2) && std::ptr::eq(*builtins, *b2),
+            _ => false,
+        }
+    }
+}
+
+/// The text of a workspace found in a browser store.
+enum Found {
+    Saved(Slot),
+    Builtin(&'static str, &'static str),
 }
 
 impl WorkspaceStore {
     /// The workspaces in `dir` only.
     pub fn in_dir(dir: impl Into<PathBuf>) -> Self {
         Self {
-            dir: dir.into(),
-            legacy: None,
+            kind: StoreKind::Files {
+                dir: dir.into(),
+                legacy: None,
+            },
         }
     }
 
     /// The workspaces in `dir`, falling back to `legacy` for reading.
     pub fn with_legacy(dir: impl Into<PathBuf>, legacy: impl Into<PathBuf>) -> Self {
         Self {
-            dir: dir.into(),
-            legacy: Some(legacy.into()),
+            kind: StoreKind::Files {
+                dir: dir.into(),
+                legacy: Some(legacy.into()),
+            },
         }
     }
 
-    /// The player's workspaces: `workspaces/` in [`player_data_dir`] (or
-    /// `./workspaces` when there is no data folder), reading the old
-    /// `./workspaces` too when it exists. `None` in the web build, which
-    /// has no file system.
-    pub fn player() -> Option<Self> {
-        if cfg!(target_arch = "wasm32") {
-            return None;
+    /// The workspaces kept in `slots` (browser storage, or memory in the
+    /// tests), with the read-only `builtins` (name, manifest text) listed
+    /// under them.
+    pub fn in_browser(
+        slots: SharedSlots,
+        builtins: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        Self {
+            kind: StoreKind::Browser { slots, builtins },
         }
+    }
+
+    /// The player's workspaces: natively `workspaces/` in
+    /// [`player_data_dir`] (or `./workspaces` when there is no data
+    /// folder), reading the old `./workspaces` too when it exists; in the
+    /// web build the browser's storage ([`crate::storage::player_slots`])
+    /// and the built-in [`WEB_WORKSPACES`].
+    #[cfg(target_arch = "wasm32")]
+    pub fn player() -> Self {
+        Self::in_browser(crate::storage::player_slots(), WEB_WORKSPACES)
+    }
+
+    /// The player's workspaces: natively `workspaces/` in
+    /// [`player_data_dir`] (or `./workspaces` when there is no data
+    /// folder), reading the old `./workspaces` too when it exists; in the
+    /// web build the browser's storage ([`crate::storage::player_slots`])
+    /// and the built-in [`WEB_WORKSPACES`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn player() -> Self {
         let old = Path::new(WORKSPACE_DIR);
-        Some(match player_data_dir() {
+        match player_data_dir() {
             Some(data) => {
                 let dir = data.join("workspaces");
                 // An explicit data folder (tests, tools) stands alone.
@@ -294,27 +397,85 @@ impl WorkspaceStore {
                 }
             }
             None => Self::in_dir(old),
-        })
+        }
     }
 
-    /// The folder saves go to.
-    pub fn dir(&self) -> &Path {
-        &self.dir
+    /// The folder saves go to (`None` for browser storage).
+    pub fn dir(&self) -> Option<&Path> {
+        match &self.kind {
+            StoreKind::Files { dir, .. } => Some(dir),
+            StoreKind::Browser { .. } => None,
+        }
     }
 
     /// The older folder also read, if any.
     pub fn legacy(&self) -> Option<&Path> {
-        self.legacy.as_deref()
+        match &self.kind {
+            StoreKind::Files { legacy, .. } => legacy.as_deref(),
+            StoreKind::Browser { .. } => None,
+        }
+    }
+
+    /// Where the workspaces are, for messages: the folder, or the
+    /// browser's storage.
+    pub fn location(&self) -> String {
+        match &self.kind {
+            StoreKind::Files { dir, .. } => dir.display().to_string(),
+            StoreKind::Browser { .. } => "this browser's storage".to_string(),
+        }
+    }
+
+    /// The browser store's slots.
+    pub fn slots(&self) -> Option<&SharedSlots> {
+        match &self.kind {
+            StoreKind::Browser { slots, .. } => Some(slots),
+            StoreKind::Files { .. } => None,
+        }
+    }
+
+    /// `Ok` when a save can be tried now; else why not, for the player
+    /// (browser storage that is still opening or cannot be used). A folder
+    /// is always tried: its errors come with the save.
+    pub fn availability(&self) -> Result<(), String> {
+        match &self.kind {
+            StoreKind::Files { .. } => Ok(()),
+            StoreKind::Browser { slots, .. } => slots.lock().writable(),
+        }
+    }
+
+    /// Whether workspaces can be deleted from the game (browser storage,
+    /// which the player cannot reach otherwise; on disk, the file manager
+    /// does that).
+    pub fn can_delete(&self) -> bool {
+        matches!(self.kind, StoreKind::Browser { .. })
     }
 
     fn dirs(&self) -> impl Iterator<Item = &Path> {
-        std::iter::once(self.dir.as_path()).chain(self.legacy.as_deref())
+        let (dir, legacy) = match &self.kind {
+            StoreKind::Files { dir, legacy } => (Some(dir.as_path()), legacy.as_deref()),
+            StoreKind::Browser { .. } => (None, None),
+        };
+        dir.into_iter().chain(legacy)
     }
 
-    /// Workspace names, sorted; a name in both folders is listed once.
+    /// Workspace names, sorted; a name in both folders (or saved and
+    /// built in) is listed once.
     pub fn list(&self) -> io::Result<Vec<String>> {
         let mut keys = HashSet::new();
         let mut names = Vec::new();
+        if let StoreKind::Browser { slots, builtins } = &self.kind {
+            let slots = slots.lock();
+            for (key, slot) in slots.entries() {
+                if keys.insert(key.clone()) {
+                    names.push(slot.name.clone());
+                }
+            }
+            for (name, _) in builtins.iter() {
+                if keys.insert(name_key(name)) {
+                    names.push(name.to_string());
+                }
+            }
+        }
         for (i, dir) in self.dirs().enumerate() {
             let listed = match list_workspaces_in(dir) {
                 Ok(listed) => listed,
@@ -346,49 +507,145 @@ impl WorkspaceStore {
         })
     }
 
+    /// The browser store's entry for `name`: saved first, then built in.
+    fn find_in_browser(&self, name: &str) -> Option<Found> {
+        let StoreKind::Browser { slots, builtins } = &self.kind else {
+            return None;
+        };
+        let key = name_key(name);
+        if let Some(slot) = slots.lock().get(&key) {
+            return Some(Found::Saved(slot.clone()));
+        }
+        builtins
+            .iter()
+            .find(|(n, _)| name_key(n) == key)
+            .map(|(n, text)| Found::Builtin(n, text))
+    }
+
+    /// Where the workspace saved as `name` comes from; `None` when there
+    /// is none.
+    pub fn origin(&self, name: &str) -> Option<Origin> {
+        match &self.kind {
+            StoreKind::Files { .. } => self.find(name).map(|_| Origin::Saved),
+            StoreKind::Browser { slots, builtins } => {
+                let key = name_key(name);
+                let saved = slots.lock().get(&key).is_some();
+                let builtin = builtins.iter().any(|(n, _)| name_key(n) == key);
+                match (saved, builtin) {
+                    (true, true) => Some(Origin::SavedOverBuiltin),
+                    (true, false) => Some(Origin::Saved),
+                    (false, true) => Some(Origin::Builtin),
+                    (false, false) => None,
+                }
+            }
+        }
+    }
+
     /// Whether a workspace (or anything that looks like one) is saved
     /// under `name`.
     pub fn contains(&self, name: &str) -> bool {
-        self.find(name).is_some()
+        match &self.kind {
+            StoreKind::Files { .. } => self.find(name).is_some(),
+            StoreKind::Browser { .. } => self.find_in_browser(name).is_some(),
+        }
     }
 
     pub fn read(&self, name: &str) -> Result<WorkspaceDocument, WorkspaceError> {
-        match self.find(name) {
-            Some((folder, entry)) => read_workspace_at(&folder, &entry),
-            None => Err(WorkspaceError::Io(io::Error::new(
+        let not_found = || {
+            WorkspaceError::Io(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("workspace \"{name}\" not found"),
-            ))),
+            ))
+        };
+        match &self.kind {
+            StoreKind::Files { .. } => match self.find(name) {
+                Some((folder, entry)) => read_workspace_at(&folder, &entry),
+                None => Err(not_found()),
+            },
+            StoreKind::Browser { .. } => match self.find_in_browser(name) {
+                Some(Found::Saved(slot)) => parse_workspace_text(&slot.name, &slot.text),
+                Some(Found::Builtin(name, text)) => parse_workspace_text(name, text),
+                None => Err(not_found()),
+            },
         }
     }
 
     /// What is saved under `name`.
     pub fn stored(&self, name: &str) -> Stored {
-        match self.find(name) {
-            None => Stored::Missing,
-            Some((folder, entry)) => match read_workspace_at(&folder, &entry) {
-                Ok(ws) => Stored::Root(ws.root.id),
-                Err(_) => Stored::Unreadable,
-            },
+        if !self.contains(name) {
+            return Stored::Missing;
+        }
+        match self.read(name) {
+            Ok(ws) => Stored::Root(ws.root.id),
+            Err(_) => Stored::Unreadable,
         }
     }
 
-    /// Write `workspace` under `name` in the main folder, as it is (see
-    /// [`WorkspaceStore::save_open`] for the checks). An existing folder
-    /// whose name differs only in case is reused.
+    /// Write `workspace` under `name` in the main folder (or the browser's
+    /// storage), as it is (see [`WorkspaceStore::save_open`] for the
+    /// checks). An existing entry whose name differs only in case is
+    /// reused.
     pub fn save(
         &self,
         name: &str,
         workspace: &WorkspaceDocument,
     ) -> Result<SaveReport, WorkspaceError> {
+        let (workspace, named_ports) = label_unlabelled_ports(workspace);
+        let text = workspace_json(name, &workspace)?;
+        self.write_text(name, text)?;
+        Ok(SaveReport { named_ports })
+    }
+
+    /// Write the manifest `text` under `name`.
+    fn write_text(&self, name: &str, text: String) -> Result<(), WorkspaceError> {
         let key = name_key(name);
-        let existing = list_workspaces_in(&self.dir)
-            .ok()
-            .and_then(|names| names.into_iter().find(|entry| name_key(entry) == key))
-            .map(|entry| self.dir.join(entry))
-            .filter(|path| path.is_dir());
-        let folder = existing.unwrap_or_else(|| workspace_path_in(&self.dir, name));
-        save_workspace_at(&folder, name, workspace)
+        match &self.kind {
+            StoreKind::Files { dir, .. } => {
+                let existing = list_workspaces_in(dir)
+                    .ok()
+                    .and_then(|names| names.into_iter().find(|entry| name_key(entry) == key))
+                    .map(|entry| dir.join(entry))
+                    .filter(|path| path.is_dir());
+                let folder = existing.unwrap_or_else(|| workspace_path_in(dir, name));
+                write_manifest_at(&folder, &text)
+            }
+            StoreKind::Browser { slots, .. } => {
+                let mut slots = slots.lock();
+                // As a folder keeps its name: the first save's spelling.
+                let listed = slots
+                    .get(&key)
+                    .map_or_else(|| sanitize_workspace_name(name), |s| s.name.clone());
+                slots
+                    .put(
+                        &key,
+                        Slot {
+                            name: listed,
+                            text: text.into(),
+                        },
+                    )
+                    .map_err(|e| WorkspaceError::Io(io::Error::other(e)))
+            }
+        }
+    }
+
+    /// Delete the saved workspace `name` (browser storage only: see
+    /// [`WorkspaceStore::can_delete`]). A built-in workspace of that name
+    /// is listed again; a built-in one alone cannot be deleted.
+    pub fn delete(&self, name: &str) -> Result<Deleted, String> {
+        let StoreKind::Browser { slots, builtins } = &self.kind else {
+            return Err(format!(
+                "Workspaces are files: delete \"{name}\" in {}.",
+                self.location()
+            ));
+        };
+        let key = name_key(name);
+        match slots.lock().remove(&key)? {
+            true if builtins.iter().any(|(n, _)| name_key(n) == key) => Ok(Deleted::BuiltinBack),
+            true => Ok(Deleted::Gone),
+            false => Err(format!(
+                "\"{name}\" is not a saved workspace (built-in ones cannot be deleted)."
+            )),
+        }
     }
 
     /// `base`, or the first free name after it: `"Adder (2)"`, or for a
@@ -449,17 +706,18 @@ impl WorkspaceStore {
         }
     }
 
-    /// Save the open workspace `workspace` (named `current`) under
-    /// `requested` following [`WorkspaceStore::plan_save`]: a Save As
-    /// gives the root a fresh id, and the root takes the name it is saved
-    /// under.
-    pub fn save_open(
+    /// Work out a save of the open workspace `workspace` (named `current`)
+    /// under `requested` following [`WorkspaceStore::plan_save`], and
+    /// serialize it, without writing anything: a Save As gives the root a
+    /// fresh id, and the root takes the name it is saved under.
+    pub fn prepare_save(
         &self,
         requested: &str,
         current: &str,
         mut workspace: WorkspaceDocument,
         on_conflict: OnConflict,
-    ) -> Result<Saved, String> {
+    ) -> Result<PreparedSave, String> {
+        self.availability()?;
         let plan = self.plan_save(requested, current, workspace.root.id, on_conflict)?;
         if plan.fresh_root {
             let old = workspace.root.id;
@@ -470,15 +728,43 @@ impl WorkspaceStore {
             }
         }
         workspace.root.name = plan.name.clone();
-        let report = self
-            .save(&plan.name, &workspace)
+        let (labelled, named_ports) = label_unlabelled_ports(&workspace);
+        let text = workspace_json(&plan.name, &labelled)
             .map_err(|e| format!("Could not save \"{}\": {e}", plan.name))?;
-        Ok(Saved {
+        Ok(PreparedSave {
             name: plan.name,
             root: workspace.root.id,
             save_as: plan.fresh_root,
-            report,
+            report: SaveReport { named_ports },
+            text,
         })
+    }
+
+    /// Write a save made by [`WorkspaceStore::prepare_save`].
+    pub fn commit_save(&self, prepared: PreparedSave) -> Result<Saved, String> {
+        self.write_text(&prepared.name, prepared.text)
+            .map_err(|e| format!("Could not save \"{}\": {e}", prepared.name))?;
+        Ok(Saved {
+            name: prepared.name,
+            root: prepared.root,
+            save_as: prepared.save_as,
+            report: prepared.report,
+        })
+    }
+
+    /// Save the open workspace `workspace` (named `current`) under
+    /// `requested` following [`WorkspaceStore::plan_save`]: a Save As
+    /// gives the root a fresh id, and the root takes the name it is saved
+    /// under.
+    pub fn save_open(
+        &self,
+        requested: &str,
+        current: &str,
+        workspace: WorkspaceDocument,
+        on_conflict: OnConflict,
+    ) -> Result<Saved, String> {
+        let prepared = self.prepare_save(requested, current, workspace, on_conflict)?;
+        self.commit_save(prepared)
     }
 }
 
@@ -515,21 +801,21 @@ pub fn unique_name_among(base: &str, taken: impl Fn(&str) -> bool) -> String {
         .unwrap_or_else(|| candidate(format!(" ({})", Uuid::new_v4())))
 }
 
-/// Whether the open workspace must be saved when the app exits, and
-/// where: `None` when nothing would be lost (no file system, a read-only
-/// demo, no unsaved change, or an empty workspace that was never saved).
-/// A name that holds a different workspace is never overwritten: the save
-/// goes to a free name instead.
+/// Whether the open workspace must be saved when the app exits (or, in
+/// the web build, when the page is hidden), and where: `None` when nothing
+/// would be lost (a read-only demo, no unsaved change, or an empty
+/// workspace that was never saved) or nothing can be saved (browser
+/// storage that cannot be used). A name that holds a different workspace
+/// is never overwritten: the save goes to a free name instead.
 pub fn exit_save_plan(
-    store: Option<&WorkspaceStore>,
+    store: &WorkspaceStore,
     name: &str,
     root: Uuid,
     read_only: bool,
     dirty: bool,
     empty: bool,
 ) -> Option<SavePlan> {
-    let store = store?;
-    if read_only || !dirty {
+    if read_only || !dirty || store.availability().is_err() {
         return None;
     }
     let name = if name.trim().is_empty() {
@@ -543,36 +829,87 @@ pub fn exit_save_plan(
     store.plan_save(name, name, root, OnConflict::Rename).ok()
 }
 
-/// Workspaces built into the web build, which has no file system: listed
-/// and opened like saved ones (saving them is still unavailable). The NES
-/// is the committed `nes` workspace, with nestest in its NROM cartridge.
+/// Workspaces built into the web build: listed and opened like saved ones,
+/// read-only underneath (saving one keeps the player's copy, which hides
+/// it until deleted; see [`WorkspaceStore::in_browser`]). The NES is the
+/// committed `nes` workspace, with nestest in its NROM cartridge.
 #[cfg(target_arch = "wasm32")]
 pub const WEB_WORKSPACES: &[(&str, &str)] =
     &[("nes", include_str!("../../nes/workspace/manifest.json"))];
 #[cfg(not(target_arch = "wasm32"))]
 pub const WEB_WORKSPACES: &[(&str, &str)] = &[];
 
-/// The player's saved workspace names (in the web build, the built-in
-/// [`WEB_WORKSPACES`]).
+/// The player's saved workspace names (see [`WorkspaceStore::player`]).
 pub fn load_saved_workspace_names() -> io::Result<Vec<String>> {
-    match WorkspaceStore::player() {
-        Some(store) => store.list(),
-        None => Ok(WEB_WORKSPACES.iter().map(|(n, _)| n.to_string()).collect()),
-    }
+    WorkspaceStore::player().list()
 }
 
 /// Read one of the player's saved workspaces (or a built-in one).
 pub fn read_workspace(name: &str) -> Result<WorkspaceDocument, WorkspaceError> {
-    match WorkspaceStore::player() {
-        Some(store) => store.read(name),
-        None => match WEB_WORKSPACES.iter().find(|(n, _)| *n == name) {
-            Some((name, text)) => parse_workspace_text(name, text),
-            None => Err(WorkspaceError::Io(io::Error::new(
-                io::ErrorKind::Unsupported,
-                WEB_SAVE_UNAVAILABLE,
-            ))),
-        },
-    }
+    WorkspaceStore::player().read(name)
+}
+
+/// The file name an exported workspace is offered under:
+/// `<safe name>.gatequest.json`.
+pub fn export_file_name(name: &str) -> String {
+    format!("{}.gatequest.json", sanitize_workspace_name(name))
+}
+
+/// A workspace read from a file the player picked (see
+/// [`import_workspace_file`]).
+#[derive(Debug, Clone)]
+pub struct ImportedWorkspace {
+    /// The name to open it under.
+    pub name: String,
+    pub workspace: WorkspaceDocument,
+    /// What to tell the player.
+    pub status: String,
+}
+
+/// Read a workspace manifest from the file `file_name` (its `bytes`), as
+/// exported by the game (or any version 5 or 6 manifest), to open as an
+/// unsaved workspace. It is named as in the file (else after the file);
+/// when that name holds a *different* workspace in `store`, it gets a free
+/// name, so that saving it never replaces other work. The same workspace
+/// (the same root id) keeps its name: saving it restores the exported
+/// version.
+pub fn import_workspace_file(
+    store: &WorkspaceStore,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<ImportedWorkspace, String> {
+    let cannot = |e: &dyn fmt::Display| format!("Cannot import \"{file_name}\": {e}");
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| cannot(&"it is not a text file (a GateQuest workspace is JSON)"))?;
+    let stem = file_name
+        .trim_end_matches(".json")
+        .trim_end_matches(".gatequest")
+        .trim();
+    let named = serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string))
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| stem.to_string());
+    let mut workspace = parse_workspace_text(&named, text).map_err(|e| cannot(&e))?;
+    let name = match store.stored(&named) {
+        Stored::Missing => named.trim().to_string(),
+        Stored::Root(root) if root == workspace.root.id => named.trim().to_string(),
+        _ => store.unique_name(&named),
+    };
+    workspace.root.name = name.clone();
+    let status = if name_key(&name) == name_key(&named) {
+        format!("Imported \"{name}\" from {file_name}. Save it to keep it.")
+    } else {
+        format!(
+            "Imported \"{named}\" from {file_name} as \"{name}\" (a different workspace has \
+             that name). Save it to keep it."
+        )
+    };
+    Ok(ImportedWorkspace {
+        name,
+        workspace,
+        status,
+    })
 }
 
 /// Names of the workspaces in `dir`: folders with a manifest, and legacy
@@ -751,13 +1088,20 @@ pub fn save_workspace_at(
     workspace: &WorkspaceDocument,
 ) -> Result<SaveReport, WorkspaceError> {
     let (workspace, named_ports) = label_unlabelled_ports(workspace);
+    let json = workspace_json(name, &workspace)?;
+    write_manifest_at(folder, &json)?;
+    Ok(SaveReport { named_ports })
+}
+
+/// Write the manifest `text` into the workspace folder `folder` (made if
+/// needed; a legacy file in its place is removed), atomically.
+fn write_manifest_at(folder: &Path, text: &str) -> Result<(), WorkspaceError> {
     if folder.is_file() {
         fs::remove_file(folder)?;
     }
     fs::create_dir_all(folder)?;
-    let json = workspace_json(name, &workspace)?;
-    write_atomic(&folder.join(WORKSPACE_MANIFEST_FILE), json.as_bytes())?;
-    Ok(SaveReport { named_ports })
+    write_atomic(&folder.join(WORKSPACE_MANIFEST_FILE), text.as_bytes())?;
+    Ok(())
 }
 
 /// Write `data` to `path` without ever leaving a half-written file: write
@@ -1013,7 +1357,185 @@ mod tests {
 
     use super::*;
     use crate::sim::{DocNode, GateKind};
+    use crate::storage::slots::{NoPersist, Slots};
     use bevy::math::Vec2;
+
+    /// A browser store over in-memory slots, with `builtins`.
+    fn browser(builtins: &'static [(&'static str, &'static str)]) -> WorkspaceStore {
+        WorkspaceStore::in_browser(SharedSlots::new(Slots::in_memory()), builtins)
+    }
+
+    /// A built-in workspace list holding `ws` as `name` (leaked: the
+    /// store takes `'static` text, as the page's built-ins are).
+    fn builtins(
+        name: &'static str,
+        ws: &WorkspaceDocument,
+    ) -> &'static [(&'static str, &'static str)] {
+        let text: &'static str = Box::leak(workspace_to_json(name, ws).unwrap().into_boxed_str());
+        Box::leak(vec![(name, text)].into_boxed_slice())
+    }
+
+    #[test]
+    fn browser_saves_follow_the_same_rules_as_folders() {
+        let store = browser(&[]);
+        assert!(store.list().unwrap().is_empty());
+        let ws = workspace("Adder");
+        let root = ws.root.id;
+        let first = store
+            .save_open("Adder", "Adder", ws.clone(), OnConflict::Refuse)
+            .unwrap();
+        assert_eq!((first.root, first.save_as), (root, false));
+        assert_eq!(store.read("adder").unwrap().root.id, root, "any case");
+        assert_eq!(store.origin("Adder"), Some(Origin::Saved));
+
+        // Save As: a fresh root under the new name; the old one stays.
+        let copy = store
+            .save_open("Adder v2", "Adder", ws.clone(), OnConflict::Refuse)
+            .unwrap();
+        assert!(copy.save_as && copy.root != root);
+        assert_eq!(store.list().unwrap(), ["Adder", "Adder v2"]);
+        assert_eq!(store.read("Adder").unwrap().root.id, root);
+
+        // A different workspace under a saved name: refused, or on exit a
+        // free name.
+        let other = workspace("Adder");
+        let err = store
+            .save_open("ADDER", "Adder", other.clone(), OnConflict::Refuse)
+            .unwrap_err();
+        assert!(err.contains("different workspace"), "{err}");
+        let renamed = store
+            .save_open("Adder", "Adder", other, OnConflict::Rename)
+            .unwrap();
+        assert_eq!(renamed.name, "Adder (2)");
+        assert_eq!(store.read("Adder").unwrap().root.id, root);
+
+        // Saving again under another case keeps the first spelling.
+        store.save("ADDER", &ws).unwrap();
+        assert!(store.list().unwrap().contains(&"Adder".to_string()));
+        // Anything unreadable is never overwritten.
+        store
+            .slots()
+            .unwrap()
+            .lock()
+            .put(
+                &name_key("future"),
+                Slot {
+                    name: "future".into(),
+                    text: r#"{"format":"gatequest-workspace","version":99}"#.into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(store.stored("future"), Stored::Unreadable);
+        assert!(
+            store
+                .save_open("future", "future", workspace("future"), OnConflict::Refuse)
+                .is_err()
+        );
+        assert_eq!(store.dir(), None);
+        assert!(store.can_delete());
+    }
+
+    #[test]
+    fn a_saved_workspace_hides_the_built_in_one_until_it_is_deleted() {
+        let nes = workspace("nes");
+        let store = browser(builtins("nes", &nes));
+        assert_eq!(store.list().unwrap(), ["nes"]);
+        assert_eq!(store.origin("nes"), Some(Origin::Builtin));
+        assert_eq!(store.stored("NES"), Stored::Root(nes.root.id));
+        let err = store.delete("nes").unwrap_err();
+        assert!(err.contains("built-in"), "{err}");
+
+        // Editing and saving the built-in one: the same workspace, so a
+        // plain save, which hides it.
+        let mut edited = store.read("nes").unwrap();
+        edited
+            .root
+            .add(DocNode::labeled(GateKind::Output { w: 1 }, Vec2::ZERO, "Y"));
+        store
+            .save_open("nes", "nes", edited.clone(), OnConflict::Refuse)
+            .unwrap();
+        assert_eq!(store.list().unwrap(), ["nes"], "listed once");
+        assert_eq!(store.origin("nes"), Some(Origin::SavedOverBuiltin));
+        assert_eq!(store.read("nes").unwrap().root.nodes.len(), 2);
+
+        // A different workspace cannot take a built-in name either.
+        let err = store
+            .save_open("nes", "x", workspace("x"), OnConflict::Refuse)
+            .unwrap_err();
+        assert!(err.contains("different workspace"), "{err}");
+
+        // Reset: the built-in one is back.
+        assert_eq!(store.delete("NES"), Ok(Deleted::BuiltinBack));
+        assert_eq!(store.origin("nes"), Some(Origin::Builtin));
+        assert_eq!(store.read("nes").unwrap().root.nodes.len(), 1);
+
+        // A plain saved workspace is simply gone.
+        store.save("mine", &workspace("mine")).unwrap();
+        assert_eq!(store.delete("mine"), Ok(Deleted::Gone));
+        assert!(!store.contains("mine"));
+        assert!(store.delete("mine").is_err());
+        // Folders are not deleted from the game.
+        assert!(WorkspaceStore::in_dir(temp_dir()).delete("x").is_err());
+    }
+
+    #[test]
+    fn browser_storage_that_cannot_be_used_refuses_saves_with_the_reason() {
+        let mut slots = Slots::new(Box::new(NoPersist));
+        slots.unavailable("SecurityError: blocked");
+        let store = WorkspaceStore::in_browser(SharedSlots::new(slots), &[]);
+        let err = store
+            .save_open("a", "a", workspace("a"), OnConflict::Refuse)
+            .unwrap_err();
+        assert!(err.contains("SecurityError"), "{err}");
+        assert!(store.availability().is_err());
+        assert!(store.list().unwrap().is_empty());
+        assert!(store.delete("a").is_err());
+    }
+
+    #[test]
+    fn exported_files_import_under_their_name_or_a_free_one() {
+        let store = browser(&[]);
+        let ws = workspace("Adder");
+        store.save("Adder", &ws).unwrap();
+        let text = workspace_to_json("Adder", &ws).unwrap();
+        assert_eq!(export_file_name("Adder"), "Adder.gatequest.json");
+        assert_eq!(export_file_name("a/b"), "a_b.gatequest.json");
+
+        // The same workspace: its own name (saving restores it).
+        let back = import_workspace_file(&store, "Adder.gatequest.json", text.as_bytes()).unwrap();
+        assert_eq!(back.name, "Adder");
+        assert_eq!(back.workspace.root.id, ws.root.id);
+        assert!(back.status.contains("Save it"), "{}", back.status);
+        let saved = store
+            .save_open(&back.name, &back.name, back.workspace, OnConflict::Refuse)
+            .unwrap();
+        assert!(!saved.save_as);
+
+        // A different workspace of that name: a free name.
+        let other = workspace("Adder");
+        let text = workspace_to_json("Adder", &other).unwrap();
+        let imported = import_workspace_file(&store, "x.json", text.as_bytes()).unwrap();
+        assert_eq!(imported.name, "Adder (2)");
+        assert_eq!(imported.workspace.root.name, "Adder (2)");
+        assert!(
+            imported.status.contains("as \"Adder (2)\""),
+            "{}",
+            imported.status
+        );
+
+        // Into an empty store: the name in the file.
+        let fresh = import_workspace_file(&browser(&[]), "y.json", text.as_bytes()).unwrap();
+        assert_eq!(fresh.name, "Adder");
+
+        // Not a workspace: refused with the file's name.
+        let err = import_workspace_file(&store, "photo.png", &[0xff, 0xd8, 0xff]).unwrap_err();
+        assert!(
+            err.contains("photo.png") && err.contains("not a text file"),
+            "{err}"
+        );
+        let err = import_workspace_file(&store, "a.json", b"{\"format\":\"other\"}").unwrap_err();
+        assert!(err.contains("a.json"), "{err}");
+    }
 
     fn temp_dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("gatequest-ws-{}", Uuid::new_v4()));
@@ -1223,7 +1745,7 @@ mod tests {
         let store = WorkspaceStore::in_dir(&dir);
         let root = Uuid::new_v4();
         let plan = |name: &str, read_only, dirty, empty| {
-            exit_save_plan(Some(&store), name, root, read_only, dirty, empty)
+            exit_save_plan(&store, name, root, read_only, dirty, empty)
         };
         let save = |name: &str| SavePlan {
             name: name.to_string(),
@@ -1238,10 +1760,21 @@ mod tests {
             "an empty workspace that was never saved"
         );
         assert_eq!(plan("  ", false, true, false), Some(save("workspace")));
+        // Browser storage that cannot be used (web): nothing to save to.
+        let mut blocked = Slots::new(Box::new(NoPersist));
+        blocked.unavailable("blocked");
+        let browser = WorkspaceStore::in_browser(SharedSlots::new(blocked), &[]);
         assert_eq!(
-            exit_save_plan(None, "mine", root, false, true, false),
+            exit_save_plan(&browser, "mine", root, false, true, false),
             None,
-            "no file system (web)"
+            "no storage (web)"
+        );
+        // Still opening: nothing yet either.
+        let opening =
+            WorkspaceStore::in_browser(SharedSlots::new(Slots::new(Box::new(NoPersist))), &[]);
+        assert_eq!(
+            exit_save_plan(&opening, "mine", root, false, true, false),
+            None
         );
 
         // Emptied after a save: that is an edit to keep.
@@ -1252,7 +1785,7 @@ mod tests {
         // Another workspace holds the name: a free one.
         let other = Uuid::new_v4();
         assert_eq!(
-            exit_save_plan(Some(&store), "Mine", other, false, true, false),
+            exit_save_plan(&store, "Mine", other, false, true, false),
             Some(save("Mine (2)"))
         );
         fs::remove_dir_all(dir).ok();

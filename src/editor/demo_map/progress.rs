@@ -20,23 +20,28 @@
 //! most recently; `completed` holds the ids of the challenges whose check
 //! passed (sorted, added in version 2; version 1 files still load, with
 //! none completed). Ids that are no longer in the catalog are kept but not
-//! counted. The web build has no file system and the app has no browser
-//! storage helper, so there the record lives in memory for the session.
+//! counted. The web build keeps the same JSON in the page's localStorage
+//! under [`PROGRESS_KEY`] (see [`crate::storage::kv`]); a value that
+//! cannot be read is kept under `<key>.corrupt` there.
 //!
 //! [`road_status`] turns the record into what the map draws: which stops
 //! were visited, where "You are here" is, and the next stop.
 
 use std::collections::BTreeSet;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
+
+use crate::storage::kv::{self, Place};
 
 /// The progress file, inside the workspaces folder.
 pub const PROGRESS_FILE: &str = ".demo-progress.json";
 pub const PROGRESS_FORMAT: &str = "gatequest-progress";
 pub const PROGRESS_VERSION: u32 = 2;
+/// The localStorage key of the record in the web build.
+pub const PROGRESS_KEY: &str = "gatequest.progress";
 /// Older versions this build still reads.
 const READABLE_VERSIONS: [u32; 2] = [1, 2];
 
@@ -59,9 +64,10 @@ pub struct DemoProgress {
     last: Option<String>,
     /// Challenges whose check passed.
     completed: BTreeSet<String>,
-    /// The file the record is saved to after every change; `None` keeps it
-    /// in memory (the web build, tests, tools).
-    file: Option<PathBuf>,
+    /// Where the record is saved after every change (a file, or a
+    /// localStorage key on the web); `None` keeps it in memory (tests,
+    /// tools).
+    place: Option<Place>,
 }
 
 impl DemoProgress {
@@ -81,17 +87,44 @@ impl DemoProgress {
 
     /// The player's record: on native from [`PROGRESS_FILE`] in the
     /// player's workspaces folder (read from the old `./workspaces` when
-    /// only that one has it), in memory on the web.
+    /// only that one has it), on the web from localStorage
+    /// ([`PROGRESS_KEY`]).
     pub fn for_player() -> Self {
-        match crate::editor::workspace::WorkspaceStore::player() {
-            Some(store) => match store.legacy() {
-                Some(old) if !store.dir().join(PROGRESS_FILE).exists() => {
-                    Self::load_from(&old.join(PROGRESS_FILE), store.dir())
-                }
-                _ => Self::load_in(store.dir()),
-            },
-            None => Self::in_memory(),
+        if cfg!(target_arch = "wasm32") {
+            return Self::load_key(PROGRESS_KEY);
         }
+        let store = crate::editor::workspace::WorkspaceStore::player();
+        let Some(dir) = store.dir() else {
+            return Self::in_memory();
+        };
+        match store.legacy() {
+            Some(old) if !dir.join(PROGRESS_FILE).exists() => {
+                Self::load_from(&old.join(PROGRESS_FILE), dir)
+            }
+            _ => Self::load_in(dir),
+        }
+    }
+
+    /// The record kept under `key` (see [`crate::storage::kv`]), saved
+    /// back there on change. A value that cannot be read is logged, kept
+    /// under `<key>.corrupt`, and the record starts empty.
+    pub fn load_key(key: &str) -> Self {
+        let mut progress = match kv::get(key) {
+            Ok(Some(text)) => Self::from_json(&text).unwrap_or_else(|e| {
+                warn!("Ignoring the saved demo progress: {e}");
+                if let Err(e) = kv::set(&format!("{key}.corrupt"), &text) {
+                    warn!("Cannot back up the demo progress: {e}");
+                }
+                Self::default()
+            }),
+            Ok(None) => Self::default(),
+            Err(e) => {
+                warn!("Cannot read the saved demo progress: {e}");
+                Self::default()
+            }
+        };
+        progress.place = Some(Place::Key(key.to_string()));
+        progress
     }
 
     /// The record in `dir`, saved back there on change. A missing file is
@@ -123,7 +156,7 @@ impl DemoProgress {
                 Self::default()
             }
         };
-        progress.file = Some(dir.join(PROGRESS_FILE));
+        progress.place = Some(Place::File(dir.join(PROGRESS_FILE)));
         progress
     }
 
@@ -139,7 +172,7 @@ impl DemoProgress {
             opened: file.opened.into_iter().collect(),
             last: file.last,
             completed: file.completed.into_iter().collect(),
-            file: None,
+            place: None,
         })
     }
 
@@ -155,16 +188,28 @@ impl DemoProgress {
         serde_json::to_string_pretty(&file).unwrap_or_default()
     }
 
-    /// Where the record is saved, if anywhere.
+    /// The file the record is saved to, if any.
     pub fn file(&self) -> Option<&Path> {
-        self.file.as_deref()
+        match &self.place {
+            Some(Place::File(path)) => Some(path),
+            _ => None,
+        }
     }
 
-    /// Write the record to its file (atomically); nothing for an in-memory
-    /// record.
+    /// Where the record is saved, if anywhere.
+    pub fn place(&self) -> Option<&Place> {
+        self.place.as_ref()
+    }
+
+    /// Write the record to its file (atomically) or key; nothing for an
+    /// in-memory record.
     pub fn save(&self) -> io::Result<()> {
-        let Some(path) = &self.file else {
-            return Ok(());
+        let path = match &self.place {
+            None => return Ok(()),
+            Some(Place::Key(key)) => {
+                return kv::set(key, &self.to_json()).map_err(io::Error::other);
+            }
+            Some(Place::File(path)) => path,
         };
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -320,7 +365,7 @@ pub fn road_status(levels: &[u32], demos: &[(u32, &str)], progress: &DemoProgres
 mod tests {
     use super::*;
 
-    fn temp_dir() -> PathBuf {
+    fn temp_dir() -> std::path::PathBuf {
         std::env::temp_dir().join(format!("gatequest-progress-{}", uuid::Uuid::new_v4()))
     }
 
@@ -431,6 +476,32 @@ mod tests {
 
         assert_eq!(DemoProgress::in_memory().file(), None);
         assert!(DemoProgress::in_memory().save().is_ok());
+    }
+
+    #[test]
+    fn progress_round_trips_under_a_key_and_keeps_a_bad_value() {
+        // The web build's localStorage; natively a map in the process.
+        let key = format!("gq-progress-test-{}", uuid::Uuid::new_v4());
+        let mut p = DemoProgress::load_key(&key);
+        assert!(p.is_empty());
+        assert_eq!(p.place(), Some(&Place::Key(key.clone())));
+        p.mark_opened("gates");
+        p.mark_completed("half_adder");
+        p.save().unwrap();
+        let again = DemoProgress::load_key(&key);
+        assert_eq!(again, p);
+        assert!(again.is_completed("half_adder"));
+
+        kv::set(&key, "not json").unwrap();
+        let mut fresh = DemoProgress::load_key(&key);
+        assert!(fresh.is_empty());
+        assert_eq!(
+            kv::get(&format!("{key}.corrupt")).unwrap().as_deref(),
+            Some("not json")
+        );
+        fresh.mark_opened("counter");
+        fresh.save().unwrap();
+        assert_eq!(DemoProgress::load_key(&key).last(), Some("counter"));
     }
 
     const LEVELS: [u32; 4] = [1, 2, 3, 4];

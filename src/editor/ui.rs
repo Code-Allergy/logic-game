@@ -30,15 +30,11 @@ use crate::{
 
 use super::files::{OpenRequest, PendingOpen, open_now, request_open};
 use super::hud::hud_layout;
-use super::workspace::{
-    WEB_SAVE_UNAVAILABLE, load_saved_workspace_names, name_key, read_workspace,
-};
+use super::transfer::{ExportWorkspace, request_import};
+use super::workspace::{Deleted, Origin, WorkspaceStore, name_key};
 use super::{EditorState, LoadWorkspaceEvent, SaveWorkspaceEvent};
 use crate::sim::HistoryCommand;
-
-/// The web build has no file system (yet): no saving, loading or placing
-/// saved workspaces there.
-const CAN_SAVE: bool = cfg!(not(target_arch = "wasm32"));
+use crate::storage::{StorageState, StorageStatus, file_io};
 
 fn gate_name(label: &GateLabel, ty: &GateType) -> String {
     if label.value.trim().is_empty() {
@@ -133,13 +129,25 @@ pub struct EditorWriters<'w> {
     register_definitions: MessageWriter<'w, RegisterDefinitions>,
     load: MessageWriter<'w, LoadWorkspaceEvent>,
     save: MessageWriter<'w, SaveWorkspaceEvent>,
+    export: MessageWriter<'w, ExportWorkspace>,
 }
 
 /// The save state and the keyboard (Ctrl+S / Cmd+S).
 #[derive(SystemParam)]
-pub struct FileParams<'w> {
-    revision: Res<'w, WorkspaceRevision>,
+pub struct FileParams<'w, 's> {
+    revision: ResMut<'w, WorkspaceRevision>,
     keys: Option<Res<'w, ButtonInput<KeyCode>>>,
+    storage: Option<Res<'w, StorageStatus>>,
+    /// The player's store, made once (natively it looks at folders).
+    store: Local<'s, Option<WorkspaceStore>>,
+}
+
+impl FileParams<'_, '_> {
+    fn store(&mut self) -> WorkspaceStore {
+        self.store
+            .get_or_insert_with(WorkspaceStore::player)
+            .clone()
+    }
 }
 
 /// Ctrl+S (Cmd+S on macOS; either in the browser) was pressed.
@@ -171,6 +179,7 @@ fn confirm_card(
     palette: &crate::theme::Palette,
     name: &str,
     pending: &PendingOpen,
+    cannot_save: Option<&str>,
 ) -> Option<Answer> {
     let mut answer = None;
     let modal = egui::Modal::new(egui::Id::new("hud_unsaved_changes"))
@@ -183,11 +192,11 @@ fn confirm_card(
                 "\"{name}\" has changes that are not saved. Save them before you {}?",
                 pending.request.describe()
             ));
-            if !CAN_SAVE {
+            if let Some(why) = cannot_save {
                 ui.add_space(4.0);
                 ui.colored_label(
                     egui_color(palette.text_secondary),
-                    format!("{WEB_SAVE_UNAVAILABLE} Discarding loses the changes."),
+                    format!("{why} Discarding loses the changes."),
                 );
             }
             if let Some(error) = &pending.error {
@@ -197,13 +206,12 @@ fn confirm_card(
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                if CAN_SAVE
-                    && ui
-                        .add_enabled_ui(!pending.awaiting_save, |ui| {
-                            chunky_button(ui, palette, "Save", true)
-                        })
-                        .inner
-                        .clicked()
+                if ui
+                    .add_enabled_ui(!pending.awaiting_save && cannot_save.is_none(), |ui| {
+                        chunky_button(ui, palette, "Save", true)
+                    })
+                    .inner
+                    .clicked()
                 {
                     answer = Some(Answer::Save);
                 }
@@ -225,6 +233,27 @@ fn confirm_card(
         answer = Some(Answer::Cancel);
     }
     answer
+}
+
+/// What the Library says about browser storage: `(is a warning, text)`.
+fn storage_note(state: &StorageState, pending: usize) -> (bool, String) {
+    match state {
+        StorageState::Loading => (false, "Opening browser storage…".to_string()),
+        StorageState::Ready if pending > 0 => (false, "Saving to browser storage…".to_string()),
+        StorageState::Ready => (
+            false,
+            "Workspaces are saved in this browser. Browser data can be cleared: export \
+             important work to a file."
+                .to_string(),
+        ),
+        StorageState::Unavailable(why) => (
+            true,
+            format!(
+                "Browser storage is not available ({why}): edits last until the page is \
+                 closed. Export to a file to keep them."
+            ),
+        ),
+    }
 }
 
 /// Where the open circuit comes from, for the file card's breadcrumb.
@@ -454,7 +483,7 @@ pub fn editor_ui_system(
     q_camera: Query<(&Camera, &GlobalTransform)>,
     button_input: Res<ButtonInput<MouseButton>>,
     (game_state, active): (Res<State<GameState>>, Res<ActiveCircuit>),
-    files: FileParams,
+    mut files: FileParams,
     library: Res<CircuitLibrary>,
     gates: Query<(&GateIdentity, &GateType, &GateLabel)>,
     mut theme: ResMut<Theme>,
@@ -510,7 +539,7 @@ pub fn editor_ui_system(
         *seen_active = Some(identity);
     }
     if editor_state.saved_workspaces.is_none() {
-        editor_state.saved_workspaces = Some(load_saved_workspace_names().unwrap_or_default());
+        editor_state.saved_workspaces = Some(files.store().list().unwrap_or_default());
     }
 
     // ── Unsaved changes ────────────────────────────────────────────────
@@ -529,7 +558,14 @@ pub fn editor_ui_system(
                 _ => {}
             }
         }
-        match confirm_card(ctx, &palette, &active.name, &pending) {
+        let cannot_save = files.store().availability().err();
+        match confirm_card(
+            ctx,
+            &palette,
+            &active.name,
+            &pending,
+            cannot_save.as_deref(),
+        ) {
             Some(Answer::Save) => {
                 pending.awaiting_save = true;
                 pending.error = None;
@@ -553,13 +589,9 @@ pub fn editor_ui_system(
         && files.keys.as_deref().is_some_and(save_shortcut)
         && !ctx.egui_wants_keyboard_input()
     {
-        if CAN_SAVE {
-            writers.save.write(SaveWorkspaceEvent {
-                name: active.name.clone(),
-            });
-        } else {
-            editor_state.status = Some(WEB_SAVE_UNAVAILABLE.to_string());
-        }
+        writers.save.write(SaveWorkspaceEvent {
+            name: active.name.clone(),
+        });
     }
 
     let catalog = demos::catalog();
@@ -571,6 +603,12 @@ pub fn editor_ui_system(
     let mut import_rtl = false;
     let mut load_saved: Option<String> = None;
     let mut place_saved: Option<String> = None;
+    let mut export = false;
+    let mut import = false;
+    let mut ask_delete: Option<Option<String>> = None;
+    let mut delete_saved: Option<String> = None;
+    let store = files.store();
+    let storage = files.storage.as_deref().cloned().unwrap_or_default();
     let mut close_requested: Option<bool> = None;
     let mut open_definition: Option<Uuid> = None;
     let mut open_map = false;
@@ -702,41 +740,58 @@ pub fn editor_ui_system(
                     }
                 });
             }
-            if CAN_SAVE {
-                ui.horizontal(|ui| {
-                    ui.label("Name");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut editor_state.workspace_file_name)
-                            .desired_width(f32::INFINITY),
-                    );
-                });
-            }
             ui.horizontal(|ui| {
-                if CAN_SAVE {
-                    let typed = editor_state.workspace_file_name.trim().to_string();
-                    let save_as = name_key(&typed) != name_key(&active.name);
-                    let (label, hint) = if save_as {
-                        ("Save as new", "Save a copy under this name; it becomes the open workspace")
-                    } else {
-                        ("Save", "Save this workspace (Ctrl+S)")
-                    };
-                    if ui
-                        .add_enabled(!active.read_only && !typed.is_empty(), egui::Button::new(label))
-                        .on_hover_text(hint)
-                        .clicked()
-                    {
-                        writers.save.write(SaveWorkspaceEvent { name: typed });
-                    }
+                ui.label("Name");
+                ui.add(
+                    egui::TextEdit::singleline(&mut editor_state.workspace_file_name)
+                        .desired_width(f32::INFINITY),
+                );
+            });
+            ui.horizontal(|ui| {
+                let typed = editor_state.workspace_file_name.trim().to_string();
+                let save_as = name_key(&typed) != name_key(&active.name);
+                let (label, hint) = if save_as {
+                    ("Save as new", "Save a copy under this name; it becomes the open workspace")
+                } else {
+                    ("Save", "Save this workspace (Ctrl+S)")
+                };
+                if ui
+                    .add_enabled(!active.read_only && !typed.is_empty(), egui::Button::new(label))
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    writers.save.write(SaveWorkspaceEvent { name: typed });
                 }
                 if ui.button("New empty workspace").clicked() {
                     new_workspace = true;
                 }
             });
-            if !CAN_SAVE {
-                ui.colored_label(
-                    info,
-                    format!("{WEB_SAVE_UNAVAILABLE} Your edits last until you close the page."),
-                );
+            // Browser storage (web build): where the work is, and whether
+            // it can be saved.
+            if let Some(state) = &storage.state {
+                let (color, note) = storage_note(state, storage.pending);
+                ui.colored_label(if color { warn } else { info }, note);
+            }
+            if file_io::AVAILABLE {
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Export to file")
+                        .on_hover_text(
+                            "Download this workspace as a .json file: a backup, or to move it to \
+                             another browser or the desktop game",
+                        )
+                        .clicked()
+                    {
+                        export = true;
+                    }
+                    if ui
+                        .button("Import from file…")
+                        .on_hover_text("Open a workspace .json file exported from GateQuest")
+                        .clicked()
+                    {
+                        import = true;
+                    }
+                });
             }
             // Import RTL… (native only: the web build has no file system).
             if cfg!(not(target_arch = "wasm32")) {
@@ -830,23 +885,48 @@ pub fn editor_ui_system(
             if ui.small_button("Refresh").clicked() {
                 editor_state.saved_workspaces = None;
             }
-            if !CAN_SAVE {
-                ui.label(WEB_SAVE_UNAVAILABLE);
-            }
             match editor_state.saved_workspaces.as_deref() {
-                // The web build lists only its built-in workspaces.
-                Some([]) | None if !CAN_SAVE => {}
                 Some([]) | None => {
-                    ui.label("No saved workspace files yet.");
+                    ui.label("No saved workspaces yet.");
                 }
                 Some(saved) => {
                     for name in saved {
+                        // Only browser storage deletes (and resets
+                        // built-in workspaces); on disk, the file manager.
+                        let origin = store.can_delete().then(|| store.origin(name)).flatten();
+                        let confirming = editor_state.confirm_delete.as_deref() == Some(name);
                         ui.horizontal(|ui| {
                             if ui.button(format!("Load {name}")).clicked() {
                                 load_saved = Some(name.clone());
                             }
                             if ui.small_button("Place").on_hover_text("Place it as a chip").clicked() {
                                 place_saved = Some(name.clone());
+                            }
+                            let reset = origin == Some(Origin::SavedOverBuiltin);
+                            match origin {
+                                Some(Origin::Builtin) => {
+                                    ui.label(caption(&palette, "built in"));
+                                }
+                                Some(Origin::Saved | Origin::SavedOverBuiltin) if confirming => {
+                                    ui.label(if reset { "Reset to the built-in one?" } else { "Delete it?" });
+                                    if ui.small_button("Yes").clicked() {
+                                        delete_saved = Some(name.clone());
+                                    }
+                                    if ui.small_button("No").clicked() {
+                                        ask_delete = Some(None);
+                                    }
+                                }
+                                Some(Origin::Saved | Origin::SavedOverBuiltin) => {
+                                    let (label, hint) = if reset {
+                                        ("Reset", "Delete your saved copy: the built-in workspace comes back")
+                                    } else {
+                                        ("Delete", "Delete this workspace from this browser")
+                                    };
+                                    if ui.small_button(label).on_hover_text(hint).clicked() {
+                                        ask_delete = Some(Some(name.clone()));
+                                    }
+                                }
+                                None => {}
                             }
                         });
                     }
@@ -904,6 +984,41 @@ pub fn editor_ui_system(
             });
     }
 
+    if export {
+        writers.export.write(ExportWorkspace);
+    }
+    if import {
+        request_import(&mut editor_state);
+    }
+    if let Some(ask) = ask_delete {
+        editor_state.confirm_delete = ask;
+    }
+    if let Some(name) = delete_saved {
+        editor_state.confirm_delete = None;
+        editor_state.saved_workspaces = None;
+        let open = !active.read_only && name_key(&name) == name_key(&active.name);
+        editor_state.status = Some(match store.delete(&name) {
+            Ok(deleted) => {
+                if open {
+                    // Its work is open and now saved nowhere.
+                    files.revision.mark_never_saved();
+                }
+                let keep = if open {
+                    " Your version is still open: save it to keep it."
+                } else {
+                    ""
+                };
+                match deleted {
+                    Deleted::BuiltinBack => {
+                        format!("Deleted your saved \"{name}\": the built-in one is back.{keep}")
+                    }
+                    Deleted::Gone => format!("Deleted \"{name}\" from this browser.{keep}"),
+                }
+            }
+            Err(err) => err,
+        });
+    }
+
     if open_map {
         editor_state.library_open = false;
         next_state.set(GameState::DemoMap);
@@ -944,7 +1059,7 @@ pub fn editor_ui_system(
         place(&mut editor_state, demo.title.clone(), &demo.workspace);
     }
     if let Some(name) = place_saved {
-        match read_workspace(&name) {
+        match store.read(&name) {
             Ok(ws) => {
                 editor_state.status = None;
                 place(&mut editor_state, name, &ws);
@@ -1009,8 +1124,8 @@ pub fn editor_ui_system(
     }
 
     if let Some(name) = load_saved {
-        // Reads the disk once, on the click.
-        match read_workspace(&name) {
+        // Reads the store once, on the click.
+        match store.read(&name) {
             Ok(ws) => {
                 request = Some(OpenRequest::Workspace {
                     name,
