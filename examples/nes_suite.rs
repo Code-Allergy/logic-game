@@ -19,6 +19,7 @@
 //!   beside the config).
 //! - `--unoptimized`: compile with function matching, word lifting and
 //!   word cleanup off, to tell a design bug from a compiler bug.
+//! - `--jit`: run a program suite on the JIT (with `--features jit`).
 //!
 //! It prints a short summary and writes `report.md`, `report.json` and,
 //! when a Harte case failed, `repro.json` (a `run` script for the MCP
@@ -31,7 +32,7 @@ use std::process::ExitCode;
 use gate_quest::mcp::suite::{self, Config, RunOptions};
 
 const USAGE: &str = "usage: nes_suite <workspace> <suite config> [--jobs N] [--only P[,P..]] \
-                     [--limit N] [--stop-after N] [--out DIR] [--unoptimized]";
+                     [--limit N] [--stop-after N] [--out DIR] [--unoptimized] [--jit]";
 
 struct Args {
     workspace: PathBuf,
@@ -77,6 +78,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 i += 1;
             }
             "--unoptimized" => options.unoptimized = true,
+            "--jit" => options.jit = true,
             "--help" | "-h" => return Err(USAGE.into()),
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}\n{USAGE}")),
             _ => positional.push(PathBuf::from(a)),

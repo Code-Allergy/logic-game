@@ -1172,6 +1172,145 @@ fn blargg_reads_the_status_and_text_at_6000() {
     );
 }
 
+#[test]
+fn serial_ends_at_the_pass_or_fail_bytes_of_the_log() {
+    let ws = scripted_writer();
+    let dir = scratch("suite-serial");
+    // Tick t writes byte t of the text at address t; `t` counts them.
+    let config = |text: &[u8], pass: Value| {
+        let list: Vec<(u64, u64)> = text
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (i as u64, u64::from(*b)))
+            .collect();
+        json!({
+            "kind": "serial",
+            "memory": "sram",
+            "count": "t",
+            "pass": pass,
+            "fail": "Failed",
+            "start": [{"load": {"part": "script", "data": writes(&list)}}],
+            "max_cycles": 100,
+        })
+    };
+    let report = run_suite(
+        &ws,
+        &dir,
+        config(b"01-special\n\nPassed\n", json!("Passed")),
+        &options(1),
+    );
+    let p = program_result(&report);
+    assert!(p.passed, "{} {}", p.verdict, p.details);
+    assert_eq!(p.details, "01-special\n\nPassed");
+
+    let report = run_suite(
+        &ws,
+        &dir,
+        config(b"x\nFailed #2\n", json!("Passed")),
+        &options(1),
+    );
+    let p = program_result(&report);
+    assert!(!p.passed);
+    assert_eq!(p.details, "x\nFailed");
+
+    // The same on the JIT (or the interpreter, in a build without it).
+    let jit = RunOptions {
+        jit: true,
+        ..options(1)
+    };
+    let report = run_suite(&ws, &dir, config(b"x\nFailed #2\n", json!("Passed")), &jit);
+    assert_eq!(program_result(&report).details, "x\nFailed");
+
+    // Bytes that are not text, as a list; shown escaped.
+    let report = run_suite(
+        &ws,
+        &dir,
+        config(&[3, 5, 8, 13, 21, 34], json!([3, 5, 8, 13, 21, 34])),
+        &options(1),
+    );
+    let p = program_result(&report);
+    assert!(p.passed, "{} {}", p.verdict, p.details);
+    assert_eq!(p.details, "\\x03\\x05\\x08\\x0D\\x15\"");
+
+    // Neither: the run ends at max_cycles and says what was sent.
+    let report = run_suite(&ws, &dir, config(b"hm", json!("Passed")), &options(1));
+    let p = program_result(&report);
+    assert!(!p.passed);
+    assert!(
+        p.verdict.starts_with("neither the pass nor the fail bytes"),
+        "{}",
+        p.verdict
+    );
+}
+
+#[test]
+fn image_compares_a_memory_with_a_file_when_done() {
+    let ws = scripted_writer();
+    let dir = scratch("suite-image");
+    std::fs::write(dir.join("want.bin"), [7u8, 8, 9]).unwrap();
+    let config = |bytes: [u64; 3], done: &str| {
+        json!({
+            "kind": "image",
+            "memory": "sram",
+            "done": done,
+            "expect": "want.bin",
+            "start": [{"load": {"part": "script",
+                                "data": writes(&[(0, bytes[0]), (1, bytes[1]), (2, bytes[2])])}}],
+            "max_cycles": 100,
+        })
+    };
+    let report = run_suite(&ws, &dir, config([7, 8, 9], "t == 3"), &options(1));
+    let p = program_result(&report);
+    assert!(p.passed, "{} {}", p.verdict, p.details);
+
+    let report = run_suite(&ws, &dir, config([7, 1, 9], "t == 3"), &options(1));
+    let p = program_result(&report);
+    assert!(!p.passed);
+    assert!(
+        p.verdict.starts_with("1 of 3 words differ"),
+        "{}",
+        p.verdict
+    );
+    assert_eq!(p.details, "  word 0x0001: expected 8, got 1\n");
+
+    // Looked at too early, the last byte is not there yet.
+    let report = run_suite(&ws, &dir, config([7, 8, 9], "t == 2"), &options(1));
+    assert!(!program_result(&report).passed);
+    let report = run_suite(&ws, &dir, config([7, 8, 9], "t == 200"), &options(1));
+    let p = program_result(&report);
+    assert_eq!(p.verdict, "\"done\" never held in 100 cycles (max_cycles)");
+}
+
+/// The SM83 suite's cycle kinds: "r-m" reads, "-wm" writes, and "---" is
+/// an idle cycle, whose address and value are not compared.
+#[test]
+fn harte_cases_take_the_sm83_cycle_kinds() {
+    let names = vec!["pc".to_string()];
+    let cases = suite::parse_cases(
+        &json!([{"name": "x", "initial": {"pc": 1, "ram": []}, "final": {"pc": 2, "ram": []},
+                 "cycles": [[1, 2, "r-m"], [1, null, "---"], [3, 4, "-wm"], [5, 6, "read"]]}]),
+        &names,
+        &[],
+        None,
+    )
+    .unwrap();
+    let c = &cases[0].cycles;
+    assert_eq!(
+        c.iter().map(|c| (c.read, c.idle)).collect::<Vec<_>>(),
+        [(true, false), (true, true), (false, false), (true, false)]
+    );
+    assert_eq!((c[2].addr, c[2].data), (3, 4));
+    assert!(
+        suite::parse_cases(
+            &json!([{"initial": {"pc": 1}, "final": {"pc": 2}, "cycles": [[1, 2, "rw"]]}]),
+            &names,
+            &[],
+            None
+        )
+        .is_err()
+    );
+}
+
 /// The example configs for the 6502 are configs the runner reads.
 #[test]
 fn the_example_configs_for_the_6502_parse() {
