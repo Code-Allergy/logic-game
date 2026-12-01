@@ -1,7 +1,7 @@
 # A small RISC-V computer (the `riscv` workspace)
 
-Status: plan, kept up to date as milestones land ("Where it stands" at the
-end). The NES (`docs/nes-plan.md`) is the showcase for scale; this one is
+Status: milestones 1 to 4 are built; the M extension is not ("Where it
+stands" and "Next steps" at the end). The NES (`docs/nes-plan.md`) is the showcase for scale; this one is
 the showcase for **reading**: a 32-bit computer a player can open chip by
 chip, and then write software for in C or Rust.
 
@@ -72,10 +72,10 @@ register file is one two-read-port memory (`Ram2`), not 992 flip-flops.
 | `adder` | a + b or a - b (invert and carry in), with carry out |
 | `shift_left`, `shift_right` | barrel shifters: five mux stages of 1, 2, 4, 8, 16 |
 | `comparator` | `eq`, `lt` (signed), `ltu` from the subtraction |
-| `logic_unit` | AND, OR, XOR |
-| `alu` | the four above and the result mux |
+| `alu` | the four above, AND, OR, XOR, and the result mux |
 | `branch_unit` | `funct3` and the comparator flags to `taken` |
 | `next_pc` | pc + 4, the jump/branch target adder, the mux between them |
+| `lanes_up`, `lanes_down` | shift a word by 0 to 3 whole bytes |
 | `store_unit` | moves a byte, half or word into its lane of the 32-bit bus and makes the write mask |
 | `load_unit` | picks the byte, half or word back out and sign- or zero-extends it |
 | `cpu` | all of the above, laid out left to right in the order an instruction flows |
@@ -90,6 +90,8 @@ register file is one two-read-port memory (`Ram2`), not 992 flip-flops.
 | `timer` | a 32-bit counter of ticks |
 | `random` | a 32-bit xorshift generator, stepping every tick |
 | `console_port` | the last byte written and a strobe: test output |
+| `io` | the four above and the LEDs register: the words at `0x4000_0000` |
+| `pick_byte` | the byte a store put in its lane, for the screens |
 | `main` (root) | CPU, ROM, RAM, screen, terminal and the devices |
 
 ## Memory map
@@ -124,12 +126,13 @@ assuming the **nominal clock of 1 MHz** (the transport's "…" rate set to
   -march=rv32i -mabi=ilp32`, `ld.lld`, `llvm-objcopy -O binary`). It is
   one package on every platform, needs no cross GCC, and is what is
   installed here (clang 18). Rust works too: `rustup target add
-  riscv32i-unknown-none-elf` and `rustc --target …` with the same linker
-  script; one demo is in Rust to show it.
+  riscv32i-unknown-none-elf`, `rustc --emit obj` and the same runtime and
+  linker script; one demo is in Rust to show it.
 - **Runtime** (`riscv/sw/rt/`): `crt0.S` (stack, copy `.data`, zero
   `.bss`, call `main`, `ebreak`), `link.ld`, `gq.h` (the map above as
-  C, pixel/rect/text helpers, keys, `wait_until`), `libc.c` (`memcpy`,
-  `memset`, multiply and divide helpers).
+  C), `gq.c` (pixel, rectangle and text helpers, the terminal,
+  `wait_frame`), `libc.c` (`memcpy`, `memset`, multiply and divide
+  helpers).
 - **Build**: `riscv/sw/build.sh [program]` writes `riscv/sw/build/<name>.bin`,
   a flat little-endian image of the ROM from address 0.
 - **Loading**: `python3 riscv/gen/rom.py insert <workspace> game.bin`
@@ -147,6 +150,7 @@ assuming the **nominal clock of 1 MHz** (the transport's "…" rate set to
 | `snake` | steer, eat, grow |
 | `blocks` | falling blocks |
 | `hello_rs` | the Rust example |
+| `selftest` | loads, stores, arithmetic and the devices, checked from C |
 
 ## Verification
 
@@ -157,8 +161,8 @@ assuming the **nominal clock of 1 MHz** (the transport's "…" rate set to
    3-clause, fetched into the gitignored `riscv/tests/riscv-tests/`, not
    vendored), built with our own small environment header
    (`riscv/tests/env/`: pass and fail are two fixed trap addresses) and
-   run through the native suite runner (`klaus` kind) on the `cpu_tb`
-   circuit. `fence_i` (self-modifying code, Zifencei) and `ma_data`
+   run through the native suite runner (`klaus` kind) on the root
+   circuit, the whole computer. `fence_i` (self-modifying code, Zifencei) and `ma_data`
    (misaligned access) are outside RV32I-without-traps and not built.
 3. **Co-simulation**: the Python model writes a PC trace of a program;
    the suite runner's log comparison (`nestest` kind) checks the circuit
@@ -179,21 +183,75 @@ assuming the **nominal clock of 1 MHz** (the transport's "…" rate set to
 
 ## Speed
 
-Measured with `logi-sim/examples/engine_bench.rs`; the numbers go in
-`riscv/README.md` and below once M2 exists. Target: at least 1 M
-instructions per second natively, so the nominal 1 MHz clock holds with
-room to spare.
+Measured with `logi-sim/examples/engine_bench.rs` on `riscv/workspace`
+(JIT, one thread of a shared 4-core x86 machine): the computer is 223
+simulator instructions per tick and runs **19 to 22 million ticks a
+second** unpaced (24 million per CPU-second), so about 20 million RISC-V
+instructions a second; paced at the nominal 1 MHz it holds 1.00 million
+using 6% of a core. At 1 MHz `snake` steps every 120 to 50 ms, `blocks`
+runs 50 frames a second and `plasma` 12 (83 000 instructions a frame).
+The target was 1 million.
 
 ## Milestones
 
-| | What | Done when |
+| | What | State |
 |---|---|---|
-| M1 | CPU | chip tests and the rv32ui suite pass |
-| M2 | computer | memory map, screen, terminal, keypad, timer; `hello` and `plasma` run |
-| M3 | software | runtime, build script, ROM tool, two games playable |
-| M4 | reading | layout pass, player guide, speed numbers, web build entry |
-| M5 | M extension | `muldiv` unit, rv32um suite |
+| M1 | CPU | done: chip tests, 40 of 40 rv32ui programs |
+| M2 | computer | done: memory map, screen, terminal, keypad, timer, random, console; `hello`, `plasma` |
+| M3 | software | done: runtime, build script, ROM tool, `snake` and `blocks`, a Rust example |
+| M4 | reading | done: layout on a grid with a check, the player guide, speed numbers, the web build entry |
+| M5 | M extension | not started (below) |
 
 ## Where it stands
 
-Nothing built yet.
+Built as planned, with these differences from the plan above:
+
+- The chip list grew two helpers, `lanes_up` and `lanes_down` (shift by
+  whole bytes; the store and load units and `pick_byte` use them), and
+  `io` (the registers at `0x4000_0000` in one chip). There is no
+  `logic_unit`: AND, OR and XOR are three parts inside `alu`.
+- `halt` is "not one of the ten known opcodes", so an empty ROM (all
+  zeros) halts at once instead of running through 64 KiB of nothing.
+- Reads of I/O words 3 and up return `RANDOM` or `KEYS` again (the read
+  mux looks at two address bits); the model does the same.
+
+Verification, all re-runnable:
+
+| Suite | How | Result |
+|---|---|---|
+| stored tests | `python3 riscv/gen/build.py` (the MCP server's `test`), and `cargo test the_committed_riscv_workspace` in CI | 57 of 57 in 30 circuits |
+| rv32ui | `riscv/tests/build.sh && riscv/tests/run.sh` | 40 of 40, also with `--unoptimized` |
+| co-simulation | the same scripts (`cosim-*`): the PC of every instruction against the model | 3 of 3 (hello 6923, selftest 7475, hello_rs 86 951 instructions) |
+| layout | `riscv/gen/check_layout.py` (run by `build.py`) | no overlaps, all on the grid |
+
+The root's stored tests run `selftest`, `hello`, `hello_rs` to their halt
+and `plasma` for 250 000 ticks, and compare the console bytes, the PC,
+the LEDs, the tick counter, the terminal's characters and 200 of the
+screen's pixels with the model.
+
+## Next steps
+
+1. **M5, the M extension**: a `muldiv` chip (shift-and-add multiply,
+   restoring divide, 32 ticks each, signs fixed before and after) that
+   holds the CPU through an internal "busy" joined with `ready`; `is_op`
+   with `funct7 = 1` selects it; `rv32um` through `riscv/tests/build.sh
+   rv32um` (the script already takes the set name); `ARCH=rv32im
+   riscv/sw/build.sh` for the programs; the model's `step` needs the
+   eight instructions and their tick counts. With the measured headroom
+   a single-tick array multiplier is also affordable (about 60 more
+   instructions per tick for the low word); the multi-tick unit is still
+   the better thing to look at.
+2. **Seen in the game.** Everything here was checked on private
+   simulations and on PNGs of the model's screen; nobody has yet watched
+   the workspace in the game window. Things to look at there: the two
+   screens' place beside the circuit, the keys, and how the editor routes
+   the wires of `cpu` and `control` (their tiles have many pins).
+3. **Loading a program in the game**: with `claude/rom-load` merged,
+   check that `game.bin` loads into `program/rom` as 32-bit little-endian
+   words (the format `riscv/sw/build.sh` writes), and replace the
+   `rom.py insert` step of the guide with it.
+4. **The tick rate**: the games assume 1 MHz and the workspace cannot
+   say so; a way to store a rate with a workspace (or a "real time"
+   device) would let it open ready to play.
+5. More software: sound has no device; a second player's keys; a text
+   adventure on the terminal.

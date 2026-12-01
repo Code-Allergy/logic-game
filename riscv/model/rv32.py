@@ -204,9 +204,8 @@ def png(path, pixels, width, height, scale=4):
     import zlib
     rows = b""
     for y in range(height):
-        row = b"".join(bytes((p >> 5) * 255 // 7 for _ in "r") + bytes(((p >> 2 & 7) * 255 // 7,))
-                       + bytes(((p & 3) * 255 // 3,)) for p in pixels[y * width:(y + 1) * width]
-                       for _ in range(scale))
+        row = b"".join(bytes(((p >> 5) * 255 // 7, (p >> 2 & 7) * 255 // 7, (p & 3) * 255 // 3)) * scale
+                       for p in pixels[y * width:(y + 1) * width])
         rows += (b"\0" + row) * scale
 
     def chunk(kind, data):

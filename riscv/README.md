@@ -323,7 +323,27 @@ Things to know:
 
 ## Speed
 
-SPEED_NUMBERS
+The whole computer compiles to 223 simulator instructions per tick, and
+a tick is a CPU instruction. Measured with `engine_bench` (the JIT, one
+thread of a shared 4-core x86 machine, `cargo run -p logi-sim --release
+--features jit --example engine_bench -- riscv/workspace`):
+
+| | |
+|---|---|
+| unlimited rate ("Max") | 19 to 22 million ticks a second (about 24 million per CPU-second): a 20 MIPS RISC-V |
+| paced at the nominal 1 MHz | 1.00 million ticks a second, using 6% of one core |
+
+So the nominal 1 MHz clock holds with a factor of twenty to spare, and
+the games run as they were timed:
+
+| Program | At 1 MHz | At "Max" |
+|---|---|---|
+| `snake` | a step every 120 ms, down to 50 ms | 20 times too fast to play |
+| `blocks` | 50 frames a second | 20 times too fast to play |
+| `plasma` | 12 frames a second (83 000 instructions redraw 4096 blocks) | about 250 frames a second |
+
+A program that wants to run at "Max" on any machine cannot: `TICKS` is
+the only clock, and it counts instructions, not seconds.
 
 ## How it is built and tested
 
