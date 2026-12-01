@@ -1,0 +1,221 @@
+# A Game Boy (DMG) as a showcase workspace
+
+Status: see "Where it stands" at the end; that section and "Next steps"
+are kept current as milestones land.
+
+The NES (`docs/nes-plan.md`, `nes/`) showed that the simulator can run a
+whole console near real time. This is the same exercise for the original
+Game Boy, as the stepping stone to a Game Boy Advance. It is a
+**showcase**: the chips are imported from hand-written Verilog
+(`import_rtl`) wherever that is fastest, and readability inside a chip
+comes second to correctness and speed. Nothing is built from gates by hand.
+
+Everything is under `gb/`, mirroring `nes/`:
+
+| Folder | Holds |
+|---|---|
+| `gb/rtl/` | The Verilog: `sm83.v` (the CPU), `gb.v` (timer, PPU, the console), `mbc.v` (cartridge mappers) |
+| `gb/gen/` | Generators of the workspace (`console.py`), the build script, the MCP client (`mcp.py`), `cartridge.py` (insert a `.gb` file), suite config generators |
+| `gb/tests/` | Suite runner configs, one per test program, and `fetch.sh` (downloads the test programs) |
+| `gb/workspace/` | The committed workspace (version 5), cartridge empty |
+| `gb/roms/` | Downloads (ignored by git): nothing copyrighted or of unclear licence is committed |
+
+## Architecture
+
+```
+root
+├── clk        Clock, period 4: `ce`, the last dot of each M-cycle
+├── gb         gameboy (gb/rtl/gb.v)
+│   ├── cpu    sm83: the CPU, one bus access per M-cycle
+│   ├── ppu    gb_ppu: registers, video RAM, OAM, timing, the pixel
+│   │   ├── dec     gb_ppu_decode: dot and line predicates from two ROMs
+│   │   └── s0..s9  gb_obj_slot: the ten sprites of a line, sorted by X
+│   ├── timer  gb_timer: DIV, TIMA, TMA, TAC
+│   └── (in gameboy itself) joypad, serial port, IF/IE, OAM DMA, work RAM,
+│       high RAM, the start-up ROM, the address decode
+├── cart       cart_rom | cart_mbc1 | cart_mbc3 | cart_mbc5 (same ports)
+├── screen     Screen, Scanline mode, 256 x 256, Gray (the picture is the
+│              160 x 144 corner; the rest stays black)
+├── printer    serial_printer: logs the bytes the serial port sends
+└── inputs     reset, and the eight buttons on keyboard keys
+```
+
+### Tick granularity: one tick is one dot
+
+The machine has two natural clocks: 4,194,304 Hz dots (T-cycles) and
+1,048,576 Hz M-cycles. The CPU, the timer and every memory access are
+exact at M-cycle granularity (each M-cycle is at most one bus access, and
+the timer's visible behaviour, falling-edge glitches included, can be
+stated per M-cycle). The PPU cannot: it puts out one pixel per dot, and the
+`Screen` takes one pixel per tick in every mode. So **one tick is one
+dot**, as one tick is one PPU dot in the NES, and real time is 4.19 M
+ticks/s (the NES needs 5.37 M and reaches about 80%).
+
+The CPU side runs on a clock enable, `ce`, one tick in four, from a
+`Clock` primitive (a function of the tick count, so the compiler knows the
+CPU's registers hold on the other three ticks and skips their logic, as
+`div3` does in the NES). Only the PPU's dot counter, the pixel path, the
+interrupt flags and the screen are live on every tick.
+
+### CPU (`sm83.v`)
+
+M-cycle exact: the address, data and direction of every cycle match the
+real CPU's, which is what the SingleStepTests vectors check. The real core
+overlaps fetch and execute (the last step of an instruction happens during
+the next opcode fetch); this one decodes `din` in the fetch cycle instead,
+so a one-cycle instruction completes in its own fetch and no state carries
+over. The bus cannot tell the difference. `addr`, `dout`, `rd`, `wr` are
+Moore outputs (state only), which keeps the combinational read path
+CPU → decode → memory → CPU free of loops (NES design rule 3).
+
+Interrupts: `irq` = IE & IF; a dispatch is the dropped fetch plus four
+cycles, the vector is chosen in the last one (so a push that overwrites IE
+cancels to $0000, as on hardware), `iack` clears the flag. HALT (with the
+"halt bug" when an interrupt is already pending with IME off), EI's
+one-instruction delay. STOP is treated as HALT. The eleven undefined
+opcodes do nothing (hardware locks up).
+
+### Memory map and the bus (`gameboy`)
+
+| Range | What |
+|---|---|
+| $0000-$7FFF | cartridge ROM (the start-up ROM over $0000-$00FF until $FF50 is written) |
+| $8000-$9FFF | video RAM (in the PPU) |
+| $A000-$BFFF | cartridge RAM |
+| $C000-$DFFF, echo to $FDFF | work RAM |
+| $FE00-$FE9F | OAM (in the PPU); $FEA0-$FEFF reads 0 |
+| $FF00-$FF7F | I/O: P1, SB/SC, DIV/TIMA/TMA/TAC, IF, the PPU's $FF40-$FF4B, DMA, $FF50 |
+| $FF80-$FFFE, $FFFF | high RAM, IE |
+
+Each M-cycle is "peripherals tick, then the CPU's access", so reads of the
+timer and IF return the values after that cycle's tick (the convention the
+mooneye timing tests are written against).
+
+OAM DMA: one idle cycle after the write, then 160 cycles; while it runs
+the memory bus carries the DMA's address, the CPU can use only
+$FF00-$FFFF, and OAM reads $FF.
+
+Not built: the APU. The game has no audio output (the NES has none
+either; its APU exists only as a timer), so $FF10-$FF3F are plain
+storage that reads back what was written. Also not built: the link cable
+(a transfer with the internal clock completes with $FF), CGB features,
+OAM corruption, the STOP mode.
+
+### PPU (`gb_ppu`)
+
+160 x 144, four shades, background, window and sprites (8x8 and 8x16, ten
+per line, DMG priority: lower X first, then OAM order), LY/LYC, STAT with
+its four interrupt sources on one edge-detected line, vertical blank.
+
+Line timing is fixed: OAM scan (mode 2) in dots 0-79, drawing (mode 3) in
+80-251, horizontal blank after; pixel x is put out at dot 92 + x. The real
+mode 3 is 172 to 289 dots long depending on sprites, scroll and window;
+here it is always 172. That is exact enough for `dmg-acid2` (which is
+written to need only line-accurate rendering) and for games; it is not
+enough for the mooneye and mealybug PPU timing tests, which are out of
+scope for now.
+
+There is no pixel FIFO. The simulator's RAM has up to eight combinational
+read ports, so a background or window pixel is computed in its own dot
+(tile number, then both bit planes: three reads), with the scroll
+registers as they are in that dot. Sprites are found during mode 2, one
+OAM entry per two dots; a match reads its two bytes of tile row at once
+and is inserted into ten slots kept sorted by X, so priority is "first
+slot that has an opaque pixel here".
+
+Dot and line predicates come from two ROMs (`gb_ppu_decode`), the NES's
+`ppu_decode` trick, from the start.
+
+Video: `Screen` in Scanline mode with the Gray palette (3 = white, so a
+shade is inverted). The beam gets one sync per visible line at dot 91
+(`vsync` on line 0, `hsync` on the others) and paints black outside the
+picture. The screen component has only power-of-two sizes, so the 160 x
+144 picture is the top-left corner of a 256 x 256 screen (see "Open
+questions").
+
+### Cartridges
+
+Four chips with the same ports (`a[16] d[8] wr res` in, `q[8]` out), so
+the slot `cart` in the root takes any of them: `cart_rom` (32 KiB),
+`cart_mbc1`, `cart_mbc3` (no real-time clock), `cart_mbc5`. Each holds
+`rom` (a `Rom`, up to 1 MiB, the simulator's limit for one memory),
+`ram`, and two one-word ROMs `rom_mask` and `ram_mask`: the board's
+bank-number masks, which follow from the image's size. They are ROMs
+rather than constants so that a suite config can `load` them along with
+the image. The mapper logic is `gb/rtl/mbc.v`.
+
+`gb/gen/cartridge.py insert <workspace> <file.gb>` reads the header
+(type at $0147, sizes at $0148/$0149), fills the right chip and plugs it
+in. The in-game "load ROM from file" flow being added for the NES
+(`claude/rom-load`) can do the same for `.gb` files: pick the chip by
+header byte $0147, write `rom`, set the two masks, point the root's
+`cart` at it.
+
+### Boot
+
+No Nintendo boot ROM (it is copyrighted, logo included). `gameboy` has 32
+bytes of our own at $0000: they set SP, LCDC, BGP, IF and the CPU
+registers to the values the DMG boot ROM leaves, then write $FF50 at
+$00FE and fall into the cartridge at $0100. It takes 21 M-cycles instead
+of the real ROM's couple of seconds, so DIV and LY at $0100 are not the
+real ones (mooneye's `boot_*` tests are out of scope).
+
+## Verification ladder
+
+Only freely licensed programs, downloaded by `gb/tests/fetch.sh` into
+`gb/roms/` (ignored by git); none is committed.
+
+| Step | Suite | Licence | Runner kind |
+|---|---|---|---|
+| CPU | SingleStepTests `sm83` v1: 500 opcodes x 1000 cases, every M-cycle's bus | MIT | `harte` (with the suite's `r-m`/`-wm`/`---` cycle kinds; idle cycles are not compared) |
+| CPU | blargg `cpu_instrs` (11 singles), `instr_timing`, `mem_timing` | none stated; freely distributed, not committed | `serial`: pass when the serial output contains `Passed` |
+| System | mooneye-test-suite `acceptance`: timer, interrupts, instruction timing, OAM DMA, `bits`; `emulator-only/mbc1`, `mbc5` | MIT | `serial`: pass on the bytes 3, 5, 8, 13, 21, 34 |
+| PPU | `dmg-acid2` | MIT | `image`: the screen memory against the reference picture when the program reaches `LD B,B` |
+| Game | a freely distributable homebrew cartridge | per game | by eye, plus a frame digest |
+
+The suite runner (`docs/suite-runner.md`) gained what this needs: idle
+cycles in Harte cases, and the `serial` and `image` program kinds.
+
+## Milestones
+
+1. **M1 CPU.** `sm83` imported; `cpu_tb` (CPU on 64 KiB of RAM); the
+   single-step vectors at 100%; blargg `cpu_instrs` on the console.
+2. **M2 System.** Bus, timer, interrupts, joypad, serial, OAM DMA,
+   cartridge slot with ROM-only and MBC1; mooneye acceptance.
+3. **M3 PPU.** `dmg-acid2` pixel-exact.
+4. **M4 Game.** A homebrew cartridge playable in the game window with the
+   keyboard; `cartridge.py`; MBC3 and MBC5.
+5. **M5 Speed.** Operations per tick, ticks/s raw and through the engine,
+   percent of real time; the cheap NES lessons applied.
+
+## Risks
+
+- **Importer limits.** No port or cell wider than 64 bits (the sprite
+  slots are ten small chips rather than one wide register); memories with
+  one write port only (OAM's CPU and DMA writes are muxed outside it).
+- **Speed.** The pixel path is combinational every dot: three video RAM
+  reads and ten sprite comparisons. If that is too slow, the comparisons
+  can move behind an enable (no sprite on this line), or the sprites into
+  a line buffer.
+- **Fixed mode 3 length.** Games that time raster effects by polling STAT
+  for mode 0 see it up to 117 dots early on lines with many sprites. Few
+  care; the fix is a real fetcher and FIFO.
+- **No APU.** A game that waits on a sound register's status bits would
+  hang; none is known among the candidates.
+
+## Open questions (product decisions)
+
+- **Screen size.** `Screen` sizes are powers of two, so the picture sits
+  in the corner of a 256 x 256 screen. A `Screen` that shows only a
+  rectangle of its memory (160 x 144) would fix that, here and for the
+  NES (256 x 240); it is an editor change, not a simulator one.
+- **Audio.** Out of scope until the game has an audio output.
+
+## Where it stands
+
+Plan written; the CPU and the console are in Verilog and pass Yosys.
+Nothing has run yet.
+
+## Next steps
+
+Milestones 1 to 5, in order.
