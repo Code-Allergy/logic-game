@@ -9,7 +9,8 @@
    makes a new workspace `riscv` and applies them;
 3. puts a program in the ROM (`--rom`, default: none, an empty ROM halts);
 4. runs every stored test;
-5. saves, and copies the saved file to riscv/workspace/manifest.json.
+5. saves, copies the saved file to riscv/workspace/manifest.json and
+   checks its layout (check_layout.py).
 
 The programs the root's tests run are read from riscv/sw/build/ (run
 riscv/sw/build.sh first); their words are stored in the tests, so the
@@ -43,22 +44,28 @@ def rom_words(data):
     return [int.from_bytes(data[i:i + 4], "little") for i in range(0, len(data), 4)]
 
 
-def program_test(name, max_ticks, console=True):
-    """A stored test of the root: run a program to its halt and compare
-    what it did with the reference model."""
+def program_test(name, max_ticks, ticks=None):
+    """A stored test of the root: run a program to its halt (or for
+    `ticks` ticks) and compare what it did with the reference model: the
+    console bytes, the PC, the LEDs, the tick counter, the terminal's
+    characters and a sample of the screen's pixels."""
     data = image(name)
     m = rv32.Machine(data)
-    while m.step():
+    while m.step() and (ticks is None or m.tick < ticks):
         pass
-    assert m.halted and m.tick < max_ticks, name
+    assert m.tick < max_ticks and (m.halted or ticks), name
     steps = [{"load": {"part": "program/rom", "data": rom_words(data)}}]
-    if console and m.console:
+    if m.console:
         steps += [{"record": ["console"], "when": "console_write"},
                   {"compare": {"rows": [[b] for b in m.console]}}]
-    # The model has run the halting instruction; the circuit's tick count
-    # at the moment `halted` shows is the same.
-    steps += [{"until": "halted", "max_ticks": max_ticks},
-              {"expect": {"cpu/pc": m.pc, "devices/leds_reg": m.leds, "devices/time/count": m.tick}}]
+    # A halted model has run the halting instruction; the circuit's tick
+    # count at the moment `halted` shows is the same.
+    steps.append({"until": "halted", "max_ticks": max_ticks} if m.halted else {"ticks": m.tick})
+    expect = {"cpu/pc": m.pc, "devices/leds_reg": m.leds, "devices/time/count": m.tick}
+    expect.update({f"terminal@{i}": c for i, c in enumerate(m.terminal) if c})
+    lit = [i for i, c in enumerate(m.screen) if c]
+    expect.update({f"screen@{i}": m.screen[i] for i in lit[::max(1, len(lit) // 200)]})
+    steps.append({"expect": expect})
     return {"name": f"runs {name}", "script": {"steps": steps}}
 
 
@@ -70,11 +77,14 @@ def main():
     for gen in ("cpu", "computer"):
         with open(os.path.join(BUILD, gen + ".json"), "w") as f:
             subprocess.run([sys.executable, os.path.join(HERE, gen + ".py")], stdout=f, check=True, env=env)
-    tests = [program_test(n, t) for n, t in (("selftest", 200000), ("hello", 100000))]
+    tests = [program_test("selftest", 200000), program_test("hello", 100000), program_test("hello_rs", 200000),
+             program_test("plasma", 300000, ticks=250000)]
     with open(os.path.join(BUILD, "tests.json"), "w") as f:
         json.dump({"edits": [{"circuit": "main", "ops": [{"tests": tests}]}]}, f)
 
     with mcp.Server() as gq:
+        # The server's copy is build output: start from nothing each time.
+        shutil.rmtree(os.path.join(gq.data_dir, "workspaces", "riscv"), ignore_errors=True)
         print(gq.call("workspace", action="new", name="riscv", discard=True))
         for request in ("cpu", "computer", "tests"):
             print(gq.call("edit", file=os.path.join(BUILD, request + ".json")))
@@ -93,7 +103,7 @@ def main():
         saved = os.path.join(gq.data_dir, "workspaces", "riscv", "manifest.json")
     shutil.copyfile(saved, os.path.join(ROOT, "riscv", "workspace", "manifest.json"))
     print("riscv/workspace/manifest.json:", os.path.getsize(saved), "bytes")
-    return 0
+    return subprocess.run([sys.executable, os.path.join(HERE, "check_layout.py")]).returncode
 
 
 if __name__ == "__main__":

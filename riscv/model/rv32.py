@@ -3,11 +3,15 @@
 docs/riscv-plan.md, tick for tick (a load from the program ROM takes two
 ticks, `TICKS` and `RANDOM` step every tick).
 
-    python3 riscv/model/rv32.py program.bin [--max N] [--trace out.log] [--keys N]
+    python3 riscv/model/rv32.py program.bin [--max N] [--trace out.log]
+        [--keys N | --press TICK:KEYS,TICK:KEYS,...] [--screen out.png] [--terminal]
 
 Prints what the program wrote to the console port and how it stopped.
 `--trace` writes the PC of every instruction, one hex value per line, for
-the suite runner's log comparison (riscv/tests/README.md).
+the suite runner's log comparison (riscv/tests/README.md). `--press`
+holds the buttons KEYS (the bits of the `KEYS` register) from each TICK
+on; `--screen` writes the screen as a PNG and `--terminal` prints the
+terminal when the run ends.
 
 The pure functions (`imm`, `alu`, `branch_taken`, `load_value`,
 `store_lanes`) are also what the chip tests are generated from
@@ -194,24 +198,54 @@ class Machine:
         return True
 
 
+def png(path, pixels, width, height, scale=4):
+    """Write RGB332 `pixels` as a PNG, each pixel `scale` wide."""
+    import struct
+    import zlib
+    rows = b""
+    for y in range(height):
+        row = b"".join(bytes((p >> 5) * 255 // 7 for _ in "r") + bytes(((p >> 2 & 7) * 255 // 7,))
+                       + bytes(((p & 3) * 255 // 3,)) for p in pixels[y * width:(y + 1) * width]
+                       for _ in range(scale))
+        rows += (b"\0" + row) * scale
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width * scale, height * scale,
+                                                                  8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
 def main():
     args = sys.argv[1:]
-    opt = {"--max": "10000000", "--trace": None, "--keys": "0"}
+    opt = {"--max": "10000000", "--trace": None, "--keys": "0", "--press": "", "--screen": None}
+    flags = set()
     files = []
     while args:
         a = args.pop(0)
-        if a in opt:
+        if a == "--terminal":
+            flags.add(a)
+        elif a in opt:
             opt[a] = args.pop(0)
         else:
             files.append(a)
     m = Machine(open(files[0], "rb").read())
     m.keys = int(opt["--keys"], 0)
     trace = open(opt["--trace"], "w") if opt["--trace"] else None
+    presses = sorted((int(t, 0), int(k, 0)) for t, k in (p.split(":") for p in opt["--press"].split(",") if p))
     for _ in range(int(opt["--max"])):
+        while presses and presses[0][0] <= m.tick:
+            m.keys = presses.pop(0)[1]
         if trace:
             trace.write(f"{m.pc:08x}\n")
         if not m.step():
             break
+    if opt["--screen"]:
+        png(opt["--screen"], m.screen, 128, 128)
+    if "--terminal" in flags:
+        for row in range(16):
+            print("".join(chr(c & 0x7F) if 32 <= c & 0x7F < 127 else " " for c in m.terminal[row * 32:row * 32 + 32]))
     sys.stdout.write(m.console.decode("latin-1"))
     print(f"\n[{'halted' if m.halted else 'running'} at pc={m.pc:08x}, tick {m.tick}, "
           f"a0={m.x[10]:08x}, leds={m.leds:08x}]")

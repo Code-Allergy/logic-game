@@ -169,9 +169,9 @@ parts += [
     # The two screens take one byte per store.
     (4, 6, use("stored_byte", "pick_byte")), (4, 7, part("write_screen", "And")),
     (4, 8, part("write_terminal", "And")),
-    (6, 6, part("screen", "Screen", mode="Framebuffer", width=128, height=128, palette="Rgb332", scale=3)),
-    (6, 11, part("terminal", "Screen", mode="Text", width=32, height=16, scale=2)),
-    (4, 10, part("write_io", "And")), (5, 12, use("devices", "io")),
+    (10, 3, part("screen", "Screen", mode="Framebuffer", width=128, height=128, palette="Rgb332", scale=3)),
+    (10.5, 8, part("terminal", "Screen", mode="Text", width=32, height=16, scale=2)),
+    (4, 10, part("write_io", "And")), (5, 11, use("devices", "io")),
     # What a load reads.
     (6, 2, part("read_ram_or_rom", "Mux", 32)), (7, 2, part("read_io", "Mux", 32)),
     (7, 0, part("pc", "Display", 32)), (7, 13, out("halted")), (7, 14, part("leds", "Display", 32)),

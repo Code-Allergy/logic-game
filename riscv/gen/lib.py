@@ -18,8 +18,9 @@ EDITS = []
 
 
 def at(part, col, row):
-    """Place `part` at grid cell (col, row); halves are allowed."""
-    part["at"] = [round(col * CX / 20) * 20, round(row * CY / 20) * 20]
+    """Place `part` at grid cell (col, row), row 0 at the top (the editor's
+    y axis points up); fractions are allowed."""
+    part["at"] = [round(col * CX / 20) * 20, -round(row * CY / 20) * 20]
     return part
 
 
