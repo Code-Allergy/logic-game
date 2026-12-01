@@ -55,6 +55,14 @@ python3 nes/gen/cartridge.py insert .gatequest/workspaces/nes nes/roms/smb3.nes
 python3 nes/gen/cartridge.py strip .gatequest/workspaces/nes --rom nes/roms/other/nestest.nes   # after changes
 ```
 
+The game does what `insert` does too (`src/editor/cartridge.rs`): with
+the NES console open, the Library drawer's "NES cartridge" section
+inserts an iNES file (a typed path natively, a file picker in the web
+build), or drop a `.nes` file on the window. It also sets `vertical` for
+NROM and resets the console. A workspace saved by the game keeps only the
+plugged-in cartridge (unused chips are not saved), so to switch mappers
+in a saved copy, `install` it again first.
+
 `examples/nes_bench.rs` measures a workspace (interpreter, JIT, clock-phase
 variants, tick fusion) and with `--compare` checks the JIT against the
 interpreter.
