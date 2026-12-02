@@ -857,11 +857,13 @@ pub fn exit_save_plan(
 /// Workspaces built into the web build: listed and opened like saved ones,
 /// read-only underneath (saving one keeps the player's copy, which hides
 /// it until deleted; see [`WorkspaceStore::in_browser`]). The NES is the
-/// committed `nes` workspace, with nestest in its NROM cartridge; `riscv`
-/// is the RISC-V computer (`riscv/README.md`), with a game in its ROM.
+/// committed `nes` workspace, with nestest in its NROM cartridge; the Game
+/// Boy the committed `gb` workspace, with Libbet in its slot; `riscv` is
+/// the RISC-V computer (`riscv/README.md`), with a game in its ROM.
 #[cfg(target_arch = "wasm32")]
 pub const WEB_WORKSPACES: &[(&str, &str)] = &[
     ("nes", include_str!("../../nes/workspace/manifest.json")),
+    ("gb", include_str!("../../gb/workspace/manifest.json")),
     ("riscv", include_str!("../../riscv/workspace/manifest.json")),
 ];
 #[cfg(not(target_arch = "wasm32"))]

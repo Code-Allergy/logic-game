@@ -19,6 +19,12 @@ __pycache__/
 nes/build/
 nes/tests/*.report/
 
+# Game Boy project (gb/): downloads, generated requests, suite reports.
+gb/roms/
+gb/build/
+gb/tests/*.report/
+gb/tests/**/*.report/
+
 # RISC-V computer (riscv/): generated requests, built programs, fetched ISA tests, suite reports.
 riscv/build/
 riscv/sw/build/

@@ -345,6 +345,12 @@ pub fn run_test(ws: &WorkspaceDocument, place: Place, test: &Value) -> Result<u6
                     .find("first difference")
                     .or_else(|| text.rfind("FAILED"));
                 Err(text[from.unwrap_or(0)..].to_string())
+            } else if let Some(line) = outcome.unfinished.first() {
+                // A test passes when everything it expects was checked.
+                Err(format!(
+                    "{line}: the rest was never checked; record every expected row, or expect \
+                     fewer"
+                ))
             } else {
                 Ok(script
                     .get("steps")

@@ -30,6 +30,7 @@ use crate::{
 
 use super::files::{OpenRequest, PendingOpen, open_now, request_open};
 use super::hud::hud_layout;
+use super::romload;
 use super::transfer::{ExportWorkspace, request_import};
 use super::workspace::{Deleted, Origin, WorkspaceStore, name_key};
 use super::{EditorState, LoadWorkspaceEvent, SaveWorkspaceEvent};
@@ -50,6 +51,9 @@ type ChangedRootGate = (
     Allow<Disabled>,
 );
 
+/// A root gate's id, kind and label.
+type RootGateRow = (&'static GateIdentity, &'static GateType, &'static GateLabel);
+
 /// The open view and the messages that change it, plus the root circuit's
 /// gates (also while parked behind a subcircuit view).
 #[derive(SystemParam)]
@@ -57,7 +61,7 @@ pub struct EditorViewParams<'w, 's> {
     view: Res<'w, CircuitView>,
     close: MessageWriter<'w, CloseView>,
     open_definition: MessageWriter<'w, OpenDefinitionView>,
-    root_gates: Query<'w, 's, &'static GateType, (Without<InstanceViewItem>, Allow<Disabled>)>,
+    root_gates: Query<'w, 's, RootGateRow, (Without<InstanceViewItem>, Allow<Disabled>)>,
     changed_root_gates: Query<'w, 's, (), ChangedRootGate>,
     removed_gates: RemovedComponents<'w, 's, GateType>,
     /// The definition table, rebuilt only when the root's gates or the
@@ -74,7 +78,7 @@ impl EditorViewParams<'_, '_> {
             || !self.changed_root_gates.is_empty()
         {
             *self.table = Some(definition_table(
-                self.root_gates.iter().map(|t| &t.kind),
+                self.root_gates.iter().map(|(_, t, _)| &t.kind),
                 library,
             ));
         }
@@ -335,6 +339,65 @@ const FILE_TEXT_MAX: f32 = 300.0;
 const FILE_PATH_MIN: f32 = 40.0;
 /// The Library button keeps its word while the text keeps this much.
 const FILE_TEXT_WITH_LIBRARY_WORD: f32 = 200.0;
+
+/// The NES console's cartridge in the Library drawer: what is plugged
+/// in, and "Insert cartridge…" (a picker in the browser, a typed path
+/// natively; see [`romload`]).
+fn cartridge_ui(
+    ui: &mut egui::Ui,
+    palette: &crate::theme::Palette,
+    plugged: String,
+    editable: bool,
+    at_root: bool,
+    editor_state: &mut EditorState,
+) {
+    ui.label(caption(palette, "NES cartridge"));
+    ui.label(plugged);
+    let can = editable && at_root;
+    let hint = "An iNES file (.nes), mapper 0 (NROM) or 4 (MMC3). It replaces the \
+                cartridge's ROM, plugs in the cartridge for its mapper, and resets the console.";
+    #[cfg(target_arch = "wasm32")]
+    if ui
+        .add_enabled(can, egui::Button::new("Insert cartridge…"))
+        .on_hover_text(hint)
+        .clicked()
+    {
+        romload::pick(romload::FileTarget::Cartridge);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    ui.horizontal(|ui| {
+        let path = editor_state.cartridge_path.trim().to_string();
+        if ui
+            .add_enabled(
+                can && !path.is_empty(),
+                egui::Button::new("Insert cartridge"),
+            )
+            .on_hover_text(hint)
+            .clicked()
+        {
+            romload::read_path(romload::FileTarget::Cartridge, std::path::Path::new(&path));
+        }
+        ui.add(
+            egui::TextEdit::singleline(&mut editor_state.cartridge_path)
+                .hint_text("path/to/game.nes")
+                .desired_width(f32::INFINITY),
+        );
+    });
+    #[cfg(target_arch = "wasm32")]
+    let _ = editor_state;
+    let note = if !editable {
+        "Copy the workspace to change its cartridge."
+    } else if !at_root {
+        "Go back to the root circuit to insert a cartridge."
+    } else {
+        "Mapper 0 or 4; the console resets. Or drop a .nes file on the window."
+    };
+    ui.label(
+        egui::RichText::new(note)
+            .size(12.0)
+            .color(egui_color(palette.text_secondary)),
+    );
+}
 
 /// The file card's contents (top left), at most `layout.file_rect()`
 /// wide: the badge, the title and subtitle (shortened to fit, the save
@@ -620,6 +683,19 @@ pub fn editor_ui_system(
     let mut open_map = false;
     let mut open_challenge = None;
     let table = views.definition_table(&library);
+    // The NES console's cartridge slot, for the drawer (looked for only
+    // while it is open).
+    let console = if editor_state.library_open {
+        romload::console_of(
+            views
+                .root_gates
+                .iter()
+                .map(|(id, ty, label)| (id.uuid, &ty.kind, label.value.as_str())),
+            &library,
+        )
+    } else {
+        None
+    };
     let breadcrumb = views.view.breadcrumb(&active.name);
     let view_note = views.view.frames().last().map(|frame| {
         let instances = table
@@ -812,6 +888,16 @@ pub fn editor_ui_system(
                     egui::TextEdit::singleline(&mut editor_state.rtl_import_path)
                         .hint_text("path/to/netlist.json")
                         .desired_width(f32::INFINITY),
+                );
+            }
+            if let Some(console) = &console {
+                cartridge_ui(
+                    ui,
+                    &palette,
+                    console.describe(&library),
+                    !active.read_only,
+                    views.view.is_root(),
+                    &mut editor_state,
                 );
             }
             if let Some(status) = &editor_state.status {

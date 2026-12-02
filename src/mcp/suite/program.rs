@@ -15,6 +15,14 @@
 //!   that is the result (0 passes), and the text at `$6004` is what the
 //!   test printed.
 //!
+//! - `serial`: the design logs the bytes its serial port sends into a
+//!   memory (`memory`) and counts them (`count`). The program ends when
+//!   the bytes so far contain `pass` (passed) or `fail`; the text is what
+//!   it sent. Game Boy test ROMs report this way.
+//! - `image`: the program runs until `done` holds at a boundary; then
+//!   the words of `memory` (a screen) are compared with the bytes of the
+//!   `expect` file.
+//!
 //! The shared part, [`drive`], loads and starts the machine (through
 //! [`Machine::new`]: inputs and `start` steps) and runs until a check
 //! says the program is done or `max_cycles` pass.
@@ -110,10 +118,15 @@ pub(super) fn run(
     match config.kind {
         Kind::Nestest => names.extend(config.record.iter().cloned()),
         Kind::Klaus => names.push(config.pc.clone()),
+        Kind::Serial => names.extend(config.count.iter().cloned()),
+        Kind::Image => names.extend(names_of(config.done.as_deref().unwrap_or(""))?),
         _ => {}
     }
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let mut m = Machine::new(ws, place, config, options_of(options), &refs)?;
+    if options.jit {
+        m.rig.set_sim_options(logi_sim::sim::SimOptions::jit())?;
+    }
     let boundary = config
         .boundary
         .as_deref()
@@ -132,6 +145,24 @@ pub(super) fn run(
             Box::new(Blargg {
                 at: config.status_at,
                 running: false,
+            })
+        }
+        Kind::Serial => {
+            m.locate(0)?;
+            Box::new(Serial {
+                count: m.probe(config, config.count.as_deref().unwrap_or(""))?,
+                pass: config.pass.clone(),
+                fail: config.fail.clone(),
+                seen: Vec::new(),
+            })
+        }
+        Kind::Image => {
+            m.locate(0)?;
+            let path = config.expect.as_ref().ok_or("no \"expect\"")?;
+            Box::new(Image {
+                done: m.cond(config, config.done.as_deref().unwrap_or(""))?,
+                expect: std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?,
+                what: path.display().to_string(),
             })
         }
         Kind::Harte => return Err("a harte suite is not a program".into()),
@@ -447,6 +478,124 @@ impl Check for Blargg {
                 )
             },
             details: self.text(m),
+        }
+    }
+}
+
+// ── serial ───────────────────────────────────────────────────────────────
+
+struct Serial {
+    count: Probe,
+    pass: Vec<u8>,
+    fail: Vec<u8>,
+    /// The bytes logged so far.
+    seen: Vec<u8>,
+}
+
+impl Serial {
+    /// The log as text: printable bytes as they are, others as `\xNN`.
+    fn text(&self) -> String {
+        let mut out = String::new();
+        for &b in &self.seen {
+            if b == b'\n' || (0x20..0x7F).contains(&b) {
+                out.push(b as char);
+            } else {
+                let _ = write!(out, "\\x{b:02X}");
+            }
+        }
+        out
+    }
+
+    fn holds(&self, run: &[u8]) -> bool {
+        !run.is_empty() && self.seen.windows(run.len()).any(|w| w == run)
+    }
+}
+
+impl Check for Serial {
+    fn boundary(&mut self, m: &Machine, _: u64) -> Result<Option<Verdict>, String> {
+        let n = m.value(&self.count) as usize;
+        if n <= self.seen.len() {
+            return Ok(None);
+        }
+        for at in self.seen.len()..n {
+            self.seen.push(m.read(at as u64)? as u8);
+        }
+        let passed = self.holds(&self.pass);
+        if !passed && !self.holds(&self.fail) {
+            return Ok(None);
+        }
+        Ok(Some(Verdict {
+            passed,
+            text: format!(
+                "the serial port sent the bytes of a {} ({} byte(s) in all)",
+                if passed { "pass" } else { "failure" },
+                self.seen.len()
+            ),
+            details: self.text(),
+        }))
+    }
+
+    fn timeout(&self, _: &Machine, cycles: u64) -> Verdict {
+        Verdict {
+            passed: false,
+            text: format!(
+                "neither the pass nor the fail bytes in {cycles} cycles (max_cycles); {} byte(s) \
+                 sent",
+                self.seen.len()
+            ),
+            details: self.text(),
+        }
+    }
+}
+
+// ── image ────────────────────────────────────────────────────────────────
+
+struct Image {
+    done: super::Cond,
+    expect: Vec<u8>,
+    what: String,
+}
+
+impl Check for Image {
+    fn boundary(&mut self, m: &Machine, cycle: u64) -> Result<Option<Verdict>, String> {
+        if !m.holds(&self.done) {
+            return Ok(None);
+        }
+        let mut wrong = 0;
+        let mut details = String::new();
+        for (at, &want) in self.expect.iter().enumerate() {
+            let got = m.read(at as u64)?;
+            if got != u64::from(want) {
+                wrong += 1;
+                if wrong <= 16 {
+                    let _ = writeln!(details, "  word 0x{at:04X}: expected {want}, got {got}");
+                }
+            }
+        }
+        Ok(Some(Verdict {
+            passed: wrong == 0,
+            text: if wrong == 0 {
+                format!(
+                    "all {} words match {} (at cycle {cycle})",
+                    self.expect.len(),
+                    self.what
+                )
+            } else {
+                format!(
+                    "{wrong} of {} words differ from {} (at cycle {cycle})",
+                    self.expect.len(),
+                    self.what
+                )
+            },
+            details,
+        }))
+    }
+
+    fn timeout(&self, _: &Machine, cycles: u64) -> Verdict {
+        Verdict {
+            passed: false,
+            text: format!("\"done\" never held in {cycles} cycles (max_cycles)"),
+            details: String::new(),
         }
     }
 }

@@ -57,7 +57,7 @@ use std::sync::Arc;
 
 use logi_sim::compile::{NodePath, Op, Options, Program, StateLoc};
 use logi_sim::netlist::{DefId, Design, NetId, NodeId, NodeKind};
-use logi_sim::sim::{Sim, StateSnapshot};
+use logi_sim::sim::{Sim, SimOptions, StateSnapshot};
 use uuid::Uuid;
 
 use super::batch::{Names, Place, circuit_at, names_of};
@@ -216,6 +216,8 @@ pub struct Rig {
     design: Design,
     map: DesignMap,
     sim: Sim,
+    /// The runtime options of `sim`, kept for every recompile.
+    sim_options: SimOptions,
     /// Nets the program keeps readable.
     probes: Vec<(Vec<NodeId>, NetId)>,
     /// Every net is readable (the fallback when probes do not suffice).
@@ -288,6 +290,7 @@ impl Rig {
             design,
             map,
             sim,
+            sim_options: SimOptions::default(),
             probes: Vec::new(),
             debug: false,
             names: HashMap::new(),
@@ -389,6 +392,20 @@ impl Rig {
 
     pub fn run(&mut self, ticks: u64) {
         self.sim.run(ticks);
+    }
+
+    /// Run the simulation with these runtime options from now on (the
+    /// JIT, for a long program): the same results, another speed. State,
+    /// tick and inputs are kept.
+    pub fn set_sim_options(&mut self, options: SimOptions) -> Result<(), String> {
+        let state = self.sim.export_state();
+        let (settled, staged) = self.input_values();
+        let mut sim = Sim::try_with_options(Arc::clone(self.sim.program()), options.clone())
+            .map_err(|e| e.0)?;
+        import(&mut sim, &state, &settled, &staged);
+        self.sim = sim;
+        self.sim_options = options;
+        Ok(())
     }
 
     /// Back to power-on: state cleared, tick 0, inputs kept.
@@ -739,7 +756,8 @@ impl Rig {
             ..self.options.clone()
         };
         let program = compile(&self.ws, &self.design, &self.map, &options)?;
-        let mut sim = Sim::try_new(Arc::new(program)).map_err(|e| e.0)?;
+        let mut sim =
+            Sim::try_with_options(Arc::new(program), self.sim_options.clone()).map_err(|e| e.0)?;
         // The same design: the same root inputs, in the same order.
         let (settled, staged) = self.input_values();
         import(&mut sim, &state, &settled, &staged);

@@ -102,39 +102,45 @@ embed-resource = "3"
 # feature above.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 logi-sim = { path = "logi-sim", features = ["jit"] }
-# Browser storage (IndexedDB for workspaces, localStorage for settings and
-# progress), file export and import, and the page lifecycle events
-# (src/storage/web.rs). Already in the tree through Bevy and winit.
+# Already in the tree through Bevy and winit; listed for their features:
+# browser storage (IndexedDB for workspaces, localStorage for settings and
+# progress), workspace export and import, and the page lifecycle events
+# (src/storage/web.rs); files from the page (a ROM image, a cartridge): a
+# hidden file input and drops, read with a FileReader
+# (src/editor/romload.rs).
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = [
-    "Window",
-    "Document",
-    "Element",
-    "HtmlElement",
-    "Node",
-    "Event",
-    "EventTarget",
     "BeforeUnloadEvent",
-    "VisibilityState",
-    "Storage",
-    "Navigator",
-    "StorageManager",
-    "DomException",
-    "IdbFactory",
-    "IdbOpenDbRequest",
-    "IdbDatabase",
-    "IdbTransaction",
-    "IdbTransactionMode",
-    "IdbObjectStore",
-    "IdbRequest",
     "Blob",
     "BlobPropertyBag",
-    "Url",
-    "HtmlAnchorElement",
-    "HtmlInputElement",
-    "FileList",
+    "DataTransfer",
+    "Document",
+    "DomException",
+    "DragEvent",
+    "Element",
+    "Event",
+    "EventTarget",
     "File",
+    "FileList",
+    "FileReader",
+    "HtmlAnchorElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "IdbDatabase",
+    "IdbFactory",
+    "IdbObjectStore",
+    "IdbOpenDbRequest",
+    "IdbRequest",
+    "IdbTransaction",
+    "IdbTransactionMode",
+    "Navigator",
+    "Node",
+    "Storage",
+    "StorageManager",
+    "Url",
+    "VisibilityState",
+    "Window",
 ] }
 
 # The browser benchmark (`examples/web_sim_bench.rs`).

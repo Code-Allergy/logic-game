@@ -24,6 +24,9 @@
 //! - `undo`: the undo shortcuts and the file card's Undo and Redo buttons.
 //! - `workspace`: the workspace store (the player's data folder, or
 //!   browser storage in the web build), safe names, Save As, atomic writes.
+//! - `romload`: memory contents and NES cartridges from files (the
+//!   inspector's "Load from file…", the drawer's "Insert cartridge…",
+//!   files dropped on the window); `cartridge`: the iNES side of it.
 //! - `files`: replacing the open circuit, behind the unsaved-changes
 //!   guard, and messages about browser storage.
 //! - `transfer`: export the open workspace to a file and import one.
@@ -34,6 +37,7 @@
 //! The editor never mutates the circuit directly: it sends the authoring
 //! messages of [`crate::sim::authoring`].
 
+pub mod cartridge;
 pub mod challenge;
 pub mod chips;
 pub mod demo_map;
@@ -41,6 +45,7 @@ pub mod files;
 pub mod hide_save;
 pub mod hud;
 pub mod parts;
+pub mod romload;
 mod systems;
 pub mod transfer;
 mod ui;
@@ -82,6 +87,12 @@ pub struct EditorState {
     pub status: Option<String>,
     /// Path typed into "Import RTL…" (a Yosys JSON netlist).
     pub rtl_import_path: String,
+    /// Path typed into the inspector's memory "Load" (native only).
+    pub rom_path: String,
+    /// Leading bytes a memory file load skips (the inspector's "Skip").
+    pub rom_skip: usize,
+    /// Path typed into the drawer's "Insert cartridge" (native only).
+    pub cartridge_path: String,
     /// First gate picked in connection mode.
     pub connection_source: Option<Entity>,
     /// Output pin on the source gate.
@@ -123,6 +134,9 @@ impl Default for EditorState {
             saved_workspaces: None,
             status: None,
             rtl_import_path: String::new(),
+            rom_path: String::new(),
+            rom_skip: 0,
+            cartridge_path: String::new(),
             connection_source: None,
             connection_source_pin: 0,
             connection_sink: None,
@@ -188,6 +202,7 @@ impl Plugin for EditorPlugin {
                     hide_save::hide_saved_system,
                 ),
             )
+            .add_plugins(romload::RomLoadPlugin)
             .add_systems(Update, challenge::track_challenge_system)
             .add_systems(EguiPrimaryContextPass, challenge::challenge_card_system)
             .add_systems(

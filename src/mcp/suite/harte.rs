@@ -35,12 +35,15 @@ use crate::mcp::batch::Place;
 use crate::mcp::rig::{Signal, StateTarget};
 use crate::sim::WorkspaceDocument;
 
-/// One bus cycle: address, data, and whether it is a read.
+/// One bus cycle: address, data, and whether it is a read. An `idle`
+/// cycle has no bus access: it is run and counted, and its address and
+/// data (whatever the case file repeats there) are not compared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cycle {
     pub addr: u64,
     pub data: u64,
     pub read: bool,
+    pub idle: bool,
 }
 
 /// One case, its registers in the config's order.
@@ -128,20 +131,35 @@ pub fn parse_cases(
                 Some(Value::Array(cycles)) => cycles
                     .iter()
                     .map(|c| match c.as_array().map(Vec::as_slice) {
-                        Some([a, d, rw]) => Ok(Cycle {
-                            addr: number(a)?,
-                            data: number(d)?,
-                            read: match rw.as_str() {
-                                Some("read") => true,
-                                Some("write") => false,
+                        Some([a, d, rw]) => {
+                            // "r-m", "-wm" and "---" are the SM83 suite's
+                            // pin lists (read, write, memory request).
+                            let (read, idle) = match rw.as_str() {
+                                Some("read" | "r-m") => (true, false),
+                                Some("write" | "-wm") => (false, false),
+                                Some("idle" | "---") => (true, true),
                                 _ => {
-                                    return Err(
-                                        "a cycle's third item is \"read\" or \"write\"".into()
-                                    );
+                                    return Err("a cycle's third item is \"read\", \"write\" \
+                                                or \"idle\" (or \"r-m\", \"-wm\", \"---\")"
+                                        .into());
                                 }
-                            },
-                        }),
-                        _ => Err("a cycle is [address, value, \"read\" or \"write\"]".into()),
+                            };
+                            // An idle cycle's address and value are not
+                            // compared, so they need not be numbers.
+                            let value = |v: &Value| match (idle, number(v)) {
+                                (true, Err(_)) => Ok(0),
+                                (_, n) => n,
+                            };
+                            Ok(Cycle {
+                                addr: value(a)?,
+                                data: value(d)?,
+                                read,
+                                idle,
+                            })
+                        }
+                        _ => Err(
+                            "a cycle is [address, value, \"read\", \"write\" or \"idle\"]".into(),
+                        ),
                     })
                     .collect::<Result<_, String>>()
                     .map_err(at)?,
@@ -335,6 +353,7 @@ impl Worker {
             data,
             // Unknown without `rw`; set by the caller from the case.
             read: read.unwrap_or(true),
+            idle: false,
         }
     }
 
@@ -374,6 +393,10 @@ impl Worker {
                     let mut c = self.cycle(bus);
                     if bus.rw.is_none() {
                         c.read = want.read;
+                    }
+                    if want.idle {
+                        // Nothing on the bus to compare.
+                        c = *want;
                     }
                     cycles.push(c);
                     self.m.rig.run(t.ticks_per_cycle - t.sample);
@@ -418,6 +441,9 @@ impl Worker {
 }
 
 fn cycle_text(c: &Cycle) -> String {
+    if c.idle {
+        return "idle".into();
+    }
     format!(
         "0x{:04X} 0x{:02X} {}",
         c.addr,
@@ -797,6 +823,7 @@ fn repro(config: &Config, story: &Story, rw_width: Option<u8>, unoptimized: bool
     }
     for c in &case.cycles {
         match &config.bus {
+            Some(_) if c.idle => steps.push(serde_json::json!({ "ticks": t.ticks_per_cycle })),
             Some(b) => {
                 steps.push(serde_json::json!({ "ticks": t.sample }));
                 let mut expect = serde_json::Map::new();

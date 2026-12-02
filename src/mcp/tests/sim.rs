@@ -501,6 +501,88 @@ fn snapshots_rewind_and_sessions_continue() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A comparison that ends before its last expected row matched only so
+/// far: an experiment says so, and a stored test fails on it (it used to
+/// pass with rows never checked). A new recording or comparison ends the
+/// one before, whose rows were those of its own recording (a recording of
+/// more columns used to index past them).
+#[test]
+fn an_unfinished_comparison_is_said_and_fails_a_stored_test() {
+    let ws = machine();
+    let steps = json!([
+        {"set": {"Go": 1}}, {"record": ["Count"]},
+        {"compare": {"rows": [[0], [99]]}},
+        {"ticks": 1}
+    ]);
+    // As an experiment: not failed, and the line says what was not checked.
+    let out = script(&ws, json!({"steps": steps}));
+    assert!(!out.failed, "{}", out.text);
+    assert_eq!(out.unfinished.len(), 1, "{}", out.text);
+    assert!(
+        out.text
+            .contains("compared 1 of 2 rows of rows: all match so far (the run ended first)"),
+        "{}",
+        out.text
+    );
+    // As a stored test: failed.
+    let (stored, _) = edit(
+        &ws,
+        json!({"ops": [{"tests": [{"name": "short", "script": {"steps": steps}}]}]}),
+    );
+    let suite = testing::run_suite(&stored, None, None).unwrap();
+    assert_eq!(suite.failed(), 1, "{}", suite.text());
+    assert!(
+        suite.text().contains("the rest was never checked"),
+        "{}",
+        suite.text()
+    );
+    // The same test with every expected row recorded passes.
+    let (stored, _) = edit(
+        &ws,
+        json!({"ops": [{"tests": [{"name": "whole", "script": {"steps": [
+            {"set": {"Go": 1}}, {"record": ["Count"]},
+            {"compare": {"rows": [[0], [1]]}},
+            {"ticks": 2}
+        ]}}]}]}),
+    );
+    let suite = testing::run_suite(&stored, None, None).unwrap();
+    assert_eq!(suite.failed(), 0, "{}", suite.text());
+
+    // Another recording (of more columns) ends the comparison; so does
+    // another comparison.
+    let out = script(
+        &ws,
+        json!({"steps": [
+            {"set": {"Go": 1}}, {"record": ["Count"]},
+            {"compare": {"rows": [[0], [1], [2]]}},
+            {"ticks": 1},
+            {"record": ["Count", "Data"]},
+            {"ticks": 3},
+            {"compare": {"rows": [[4, 0], [5, 0], [6, 0]]}},
+            {"ticks": 1},
+            {"compare": {"rows": [[5, 0]]}},
+            {"ticks": 1}
+        ]}),
+    );
+    assert!(!out.failed, "{}", out.text);
+    assert_eq!(out.unfinished.len(), 2, "{}", out.text);
+    assert!(
+        out.text.contains("(another recording began)"),
+        "{}",
+        out.text
+    );
+    assert!(
+        out.text.contains("(another comparison began)"),
+        "{}",
+        out.text
+    );
+    assert!(
+        out.text.contains("compared 1 rows with rows: all match"),
+        "{}",
+        out.text
+    );
+}
+
 /// An edit that moves a wired port past the 256th drops its wire and says
 /// so: the wire used to be rebound to the wrapped pin (pin 0).
 #[test]
