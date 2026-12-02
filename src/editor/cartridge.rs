@@ -48,6 +48,9 @@ const NROM_CHR: usize = 8 * 1024;
 /// MMC3: at most 512 KiB of PRG and 256 KiB of CHR.
 const MMC3_PRG: usize = 512 * 1024;
 const MMC3_CHR: usize = 256 * 1024;
+/// The CHR RAM of an MMC3 board without CHR ROM: 8 KiB (eight 1 KiB
+/// banks).
+const MMC3_CHR_RAM: usize = 8 * 1024;
 
 /// A parsed iNES file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -312,7 +315,14 @@ pub fn insert(
             set_memories(&mut doc, prg.clone(), words(&rom.chr));
             if mapper == 4 {
                 set_const(&mut doc, "prg_mask", (prg_len / 8192) as u64 - 1);
-                set_const(&mut doc, "chr_mask", (chr_len / 1024).max(1) as u64 - 1);
+                // No CHR ROM: the board has CHR RAM, whose banks must not
+                // all be one (a mask of 0 would alias them).
+                let chr_banks = if chr_len == 0 {
+                    MMC3_CHR_RAM / 1024
+                } else {
+                    chr_len / 1024
+                };
+                set_const(&mut doc, "chr_mask", chr_banks as u64 - 1);
             }
         } else {
             set_memories(&mut doc, Vec::new(), Vec::new());
@@ -543,7 +553,8 @@ mod tests {
         apply(&mut lib, &ins);
         let mmc3_new = by_name(&lib, "cart_mmc3");
         assert_eq!(constant(&mmc3_new, "prg_mask"), 63);
-        assert_eq!(constant(&mmc3_new, "chr_mask"), 0);
+        // Eight 1 KiB banks of CHR RAM (a mask of 0 would make them one).
+        assert_eq!(constant(&mmc3_new, "chr_mask"), 7);
         assert!(memories(&mmc3_new).1.is_empty());
     }
 

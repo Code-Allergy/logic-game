@@ -121,7 +121,8 @@ def insert(args):
         if prg_len > 512 * 1024 or chr_len > 256 * 1024:
             raise SystemExit("MMC3 is at most 512 KiB of PRG and 256 KiB of CHR")
         part(cart, "prg_mask")["kind"]["value"] = prg_len // 8192 - 1
-        part(cart, "chr_mask")["kind"]["value"] = max(chr_len // 1024, 1) - 1
+        # No CHR ROM: 8 KiB of CHR RAM, whose eight banks must not alias.
+        part(cart, "chr_mask")["kind"]["value"] = (chr_len or 8192) // 1024 - 1
     part(cart, "prg_rom")["kind"]["contents"] = prg
     part(cart, "chr")["kind"]["init"] = chr_
     slot = part(root(doc), "cart")
