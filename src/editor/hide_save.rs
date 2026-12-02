@@ -294,6 +294,23 @@ pub fn hide_snapshot_system(
     with_page(|page| page.set_snapshot(generation, prepared));
 }
 
+/// The name the open workspace, as it is now (`live`: root, name,
+/// revision, dirty; `replaced` since the last look), has been stored under
+/// by a save on hide: `None` unless a durable slot carries its current
+/// generation. The generation is brought up to date first, so a change
+/// in the same frame as the write's completion is never taken as saved.
+fn stored_now(
+    page: &mut HideSaver,
+    store: &WorkspaceStore,
+    live: (Uuid, String, u64, bool),
+    replaced: bool,
+    now: f64,
+) -> Option<String> {
+    let (root, name, revision, dirty) = live;
+    page.observe(store, root, &name, revision, dirty, replaced, now);
+    page.stored_as(store)
+}
+
 /// Take in a save on hide once the browser has stored it: the open
 /// workspace is saved, under the name it was saved as. (It reads the
 /// slots each frame: there is no queue of completions to go stale.)
@@ -301,15 +318,18 @@ pub fn hide_saved_system(
     mut revision: ResMut<WorkspaceRevision>,
     mut active: ResMut<ActiveCircuit>,
     editor: Option<ResMut<EditorState>>,
+    time: Res<Time<Real>>,
 ) {
     let store = WorkspaceStore::player();
-    let Some(name) = with_page(|page| page.stored_as(&store)) else {
+    // The open workspace as it is now: an edit or a load earlier in this
+    // frame moves the generation here, before the save is applied.
+    let dirty = !active.read_only && revision.is_dirty();
+    let live = (active.uuid, active.name.clone(), revision.current, dirty);
+    let replaced = active.is_changed();
+    let now = time.elapsed_secs_f64();
+    let Some(name) = with_page(|page| stored_now(page, &store, live, replaced, now)) else {
         return;
     };
-    // Only for the state the page last saw (the generation it saved).
-    if !revision.is_dirty() {
-        return;
-    }
     revision.mark_saved();
     let mut editor = editor;
     if name != active.name {
@@ -600,5 +620,71 @@ mod tests {
         assert!(!store.contains("mine"));
         assert!(page.leaving_asks());
         assert!(before_unload(&mut page.page, &store));
+    }
+
+    /// A save on hide stored, then the frame where its completion is
+    /// taken in: `edit_first` is the order of the change and the system.
+    fn stored_with_a_change_in_the_same_frame(
+        edit_first: bool,
+        load: bool,
+    ) -> (Page, Option<String>) {
+        let (store, slots, persist) = manual_store();
+        let mut page = Page::new(store.clone(), workspace("mine"));
+        page.settle(2);
+        page.hide();
+        slots.lock().finish(last_seq(&persist), Ok(()));
+        let root = page.ws.root.id;
+        // The change: an edit (revision 3) or the workspace opened again
+        // (revision 0, saved).
+        let (revision, dirty, replaced) = if load {
+            (0, false, true)
+        } else {
+            (3, true, false)
+        };
+        let live = |revision| (root, "mine".to_string(), revision, dirty);
+        let stored = if edit_first {
+            stored_now(&mut page.page, &store, live(revision), replaced, page.now)
+        } else {
+            let stored = stored_now(
+                &mut page.page,
+                &store,
+                (root, "mine".into(), 2, true),
+                false,
+                page.now,
+            );
+            page.frame(revision, dirty, replaced);
+            stored
+        };
+        (page, stored)
+    }
+
+    /// Finding: the completion was applied with the previous frame's
+    /// generation, so an edit or a load landing in the same frame was
+    /// marked saved.
+    #[test]
+    fn an_edit_in_the_frame_of_the_completion_is_not_marked_saved() {
+        // The edit runs first: the completion is of an earlier state.
+        let (page, stored) = stored_with_a_change_in_the_same_frame(true, false);
+        assert_eq!(stored, None);
+        assert!(page.leaving_asks(), "revision 3 is not stored");
+        // The completion runs first: it is that state, then the edit.
+        let (mut page, stored) = stored_with_a_change_in_the_same_frame(false, false);
+        assert_eq!(stored.as_deref(), Some("mine"));
+        assert!(page.leaving_asks(), "revision 3 is not stored");
+        page.now += SNAPSHOT_DELAY + 0.1;
+        assert!(page.frame(3, true, false), "a save of it is made ready");
+    }
+
+    #[test]
+    fn a_load_in_the_frame_of_the_completion_is_not_marked_saved() {
+        let (page, stored) = stored_with_a_change_in_the_same_frame(true, true);
+        assert_eq!(
+            stored, None,
+            "the loaded workspace is not renamed or marked"
+        );
+        assert!(!page.leaving_asks(), "it is saved as loaded");
+        let (page, stored) = stored_with_a_change_in_the_same_frame(false, true);
+        assert_eq!(stored.as_deref(), Some("mine"), "applied to the old one");
+        assert!(!page.leaving_asks());
     }
 }
