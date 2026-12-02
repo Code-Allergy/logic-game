@@ -55,6 +55,9 @@ type ChangedRootGate = (
     Allow<Disabled>,
 );
 
+/// A root gate's id, kind and label.
+type RootGateRow = (&'static GateIdentity, &'static GateType, &'static GateLabel);
+
 /// The open view and the messages that change it, plus the root circuit's
 /// gates (also while parked behind a subcircuit view).
 #[derive(SystemParam)]
@@ -62,12 +65,7 @@ pub struct EditorViewParams<'w, 's> {
     view: Res<'w, CircuitView>,
     close: MessageWriter<'w, CloseView>,
     open_definition: MessageWriter<'w, OpenDefinitionView>,
-    root_gates: Query<
-        'w,
-        's,
-        (&'static GateIdentity, &'static GateType, &'static GateLabel),
-        (Without<InstanceViewItem>, Allow<Disabled>),
-    >,
+    root_gates: Query<'w, 's, RootGateRow, (Without<InstanceViewItem>, Allow<Disabled>)>,
     changed_root_gates: Query<'w, 's, (), ChangedRootGate>,
     removed_gates: RemovedComponents<'w, 's, GateType>,
     /// The definition table, rebuilt only when the root's gates or the

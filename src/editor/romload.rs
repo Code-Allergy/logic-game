@@ -307,6 +307,15 @@ type GateRow<'a> = (
     Has<InstanceViewItem>,
 );
 
+/// The open circuit, the view, the selection (for drops) and the
+/// editor's skip.
+type ContextParams<'w> = (
+    Res<'w, ActiveCircuit>,
+    Res<'w, CircuitView>,
+    Option<Res<'w, SelectedGate>>,
+    Option<Res<'w, super::EditorState>>,
+);
+
 /// The NES console in the open workspace (root view only: the root's
 /// gates are parked behind a subcircuit view).
 pub fn console_of<'a>(
@@ -328,12 +337,7 @@ pub fn apply_picked_files_system(
     mut revision: ResMut<WorkspaceRevision>,
     mut reset: ResMut<CartridgeReset>,
     mut picked: ResMut<PickedFiles>,
-    (active, view, selected, editor): (
-        Res<ActiveCircuit>,
-        Res<CircuitView>,
-        Option<Res<SelectedGate>>,
-        Option<Res<super::EditorState>>,
-    ),
+    (active, view, selected, editor): ContextParams,
 ) {
     let files: Vec<PickedFile> = picked.0.drain(..).chain(take_delivered()).collect();
     for file in files {
