@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""The chips made of primitives, and the root circuit of the `gb`
+workspace (docs/gameboy-plan.md).
+
+    python3 gb/gen/console.py > gb/build/console.json
+
+Needs the imported chips `sm83`, `gameboy`, `gb_mbc1`, `gb_mbc3`,
+`gb_mbc5` (gb/rtl). Makes:
+
+- `cpu_tb`: the CPU on 64 KiB of RAM, one tick per M-cycle with `ce` 1
+  (the single-step vectors run on it).
+- `cart_rom`, `cart_mbc1`, `cart_mbc3`, `cart_mbc5`: the cartridges, with
+  the same ports. Their memories are `rom`, `ram`, and the one-word ROMs
+  `rom_mask` and `ram_mask` (bank counts - 1).
+- `serial_printer`: logs every byte the serial port sends into `log`,
+  counting them in `count`.
+- the root: clock enable, console, cartridge slot, screen, buttons; and
+  `tb_rom`, `tb_mbc1`, `tb_mbc3`, `tb_mbc5`, the same with a known
+  cartridge in the slot, for suite configs (which cannot swap the root's).
+"""
+
+import json
+import sys
+
+EDITS = []
+
+
+def chip(name, parts, wires):
+    EDITS.append({"circuit": name, "ops": [{"add": parts}, {"wire": wires}]})
+
+
+def inp(name, w=1):
+    return {"name": name, "type": "Input", "w": w}
+
+
+def out(name, w=1):
+    return {"name": name, "type": "Output", "w": w}
+
+
+def const(name, value, w=1):
+    return {"name": name, "type": "Const", "w": w, "value": value}
+
+
+def use(name, cell):
+    return {"name": name, "use": cell}
+
+
+chip("cpu_tb",
+     [inp("ce"), inp("res"), inp("irq", 5), use("cpu", "sm83"),
+      {"name": "ram", "type": "Ram", "addr_bits": 16, "w": 8},
+      {"name": "we", "type": "And"},
+      out("addr", 16), out("data", 8), out("wr"), out("sync")],
+     [["ce", "cpu.ce", "we.a"], ["res", "cpu.res"], ["irq", "cpu.irq"],
+      ["cpu.addr", "ram.addr", "addr"], ["cpu.dout", "ram.wdata"], ["cpu.wr", "we.b", "wr"],
+      ["we", "ram.we"], ["ram.data", "cpu.din", "data"], ["cpu.sync", "sync"]])
+
+CART_PORTS = [inp("a", 16), inp("d", 8), inp("wr"), inp("res"), out("q", 8)]
+
+# ROM only: 32 KiB at $0000-$7FFF, nothing at $A000.
+chip("cart_rom",
+     CART_PORTS + [
+         {"name": "rom", "type": "Rom", "addr_bits": 15, "w": 8, "contents": []},
+         {"name": "rom_mask", "type": "Rom", "addr_bits": 1, "w": 8, "contents": [1]},
+         {"name": "ram_mask", "type": "Rom", "addr_bits": 1, "w": 8, "contents": [0]},
+         const("open", 0xFF, 8), const("zero", 0), {"name": "sel", "type": "Mux", "w": 8}],
+     [["a:0..15", "rom.addr"], ["rom.data", "sel.a"], ["open", "sel.b"], ["a:15", "sel.sel"],
+      ["sel", "q"], ["zero", "rom_mask.addr", "ram_mask.addr"]])
+
+
+def mapper_cart(name, mapper, ram_bits):
+    """ROM up to 2 MiB: `rom` is the first MiB, `rom_hi` the second (one
+    memory holds at most 2^20 words)."""
+    chip(name,
+         CART_PORTS + [
+             {"name": "rom", "type": "Rom", "addr_bits": 20, "w": 8, "contents": []},
+             {"name": "rom_hi", "type": "Rom", "addr_bits": 20, "w": 8, "contents": []},
+             {"name": "half", "type": "Mux", "w": 8},
+             {"name": "ram", "type": "Ram", "addr_bits": ram_bits, "w": 8},
+             {"name": "rom_mask", "type": "Rom", "addr_bits": 1, "w": 8, "contents": [1]},
+             {"name": "ram_mask", "type": "Rom", "addr_bits": 1, "w": 8, "contents": [0]},
+             const("zero", 0), use("mbc", mapper)],
+         [["a", "mbc.a"], ["d", "mbc.d", "ram.wdata"], ["wr", "mbc.wr"], ["res", "mbc.res"],
+          ["zero", "rom_mask.addr", "ram_mask.addr"],
+          ["rom_mask.data", "mbc.rom_mask"], ["ram_mask.data", "mbc.ram_mask"],
+          ["mbc.rom_a:0..20", "rom.addr", "rom_hi.addr"], ["mbc.rom_a:20", "half.sel"],
+          ["rom.data", "half.a"], ["rom_hi.data", "half.b"], ["half", "mbc.rom_q"],
+          [f"mbc.ram_a:0..{ram_bits}", "ram.addr"], ["ram.data", "mbc.ram_q"],
+          ["mbc.ram_we", "ram.we"], ["mbc.q", "q"]])
+
+
+mapper_cart("cart_mbc1", "gb_mbc1", 15)
+mapper_cart("cart_mbc3", "gb_mbc3", 15)
+mapper_cart("cart_mbc5", "gb_mbc5", 17)
+
+chip("serial_printer",
+     [inp("byte", 8), inp("stb"),
+      {"name": "log", "type": "Ram", "addr_bits": 12, "w": 8},
+      {"name": "count", "type": "Register", "w": 12},
+      {"name": "inc", "type": "Add", "w": 12}, const("one", 1, 12), out("sent", 12)],
+     [["byte", "log.wdata"], ["stb", "log.we", "count.en"], ["count", "log.addr", "inc.a", "sent"],
+      ["one", "inc.b"], ["inc.sum", "count.d"]])
+
+# Keyboard keys while the simulation runs, the NES's layout; in the order
+# of the console's `keys` bits.
+KEYS = [("right", "ArrowRight"), ("left", "ArrowLeft"), ("up", "ArrowUp"), ("down", "ArrowDown"),
+        ("a", "KeyX"), ("b", "KeyZ"), ("select", "ShiftRight"), ("start", "Enter")]
+
+
+
+def console(cart):
+    return [
+        {"add": [
+            inp("reset"),
+            *[dict(inp(name), key=key) for name, key in KEYS],
+            # One M-cycle per four dots: ce at ticks 3, 7, 11, ...
+            {"name": "clk", "type": "Clock", "period": 4, "duty": 1, "phase": 1},
+            use("gb", "gameboy"), use("cart", cart), use("printer", "serial_printer"),
+            {"name": "screen", "type": "Screen", "mode": "Scanline", "width": 256, "height": 256,
+             "palette": "Gray", "scale": 3},
+        ]},
+        {"wire": [
+            ["clk", "gb.ce"], ["reset", "gb.res", "cart.res"],
+            *[[name, f"gb.keys:{i}"] for i, (name, _) in enumerate(KEYS)],
+            ["gb.cart_a", "cart.a"], ["gb.cart_d", "cart.d"], ["gb.cart_wr", "cart.wr"],
+            ["cart.q", "gb.cart_q"],
+            ["gb.colour", "screen.colour"], ["gb.hsync", "screen.hsync"],
+            ["gb.vsync", "screen.vsync"],
+            ["gb.ser_byte", "printer.byte"], ["gb.ser_stb", "printer.stb"],
+        ]},
+    ]
+
+
+# Test benches: the console with a known cartridge in the slot.
+for tb_cart in ("rom", "mbc1", "mbc3", "mbc5"):
+    EDITS.append({"circuit": f"tb_{tb_cart}", "ops": console(f"cart_{tb_cart}")})
+EDITS.append({"circuit": "main", "ops": console("cart_mbc1")})
+
+if __name__ == "__main__":
+    json.dump({"edits": EDITS}, sys.stdout, indent=1)
+    print()
