@@ -174,13 +174,13 @@ module sm83 (input clk, input ce, input res, input [7:0] din, input [4:0] irq,
     if (fetch) begin
       // ── The fetch cycle: decode din. ─────────────────────────────────
       rd = ~halted;
-      if (halted) begin
-        done = 1'b1;
-        if (any_irq) halted_n = 1'b0;
-      end else if (ime & any_irq & ~cb) begin
+      if (halted & ~any_irq) done = 1'b1;       // asleep: nothing happens
+      else if (ime & any_irq & ~cb) begin
+        halted_n = 1'b0;
         isr_n = 1'b1;                           // the opcode read is dropped
         ime_n = 1'b0;
       end else begin
+        halted_n = 1'b0;                        // (a pending interrupt ends HALT)
         ir_n = din;
         if (hbug) hbug_n = 1'b0; else pc_n = pc1;
         if (ei) begin ime_n = 1'b1; ei_n = 1'b0; end
@@ -192,7 +192,7 @@ module sm83 (input clk, input ce, input res, input [7:0] din, input [4:0] irq,
           end
         end else casez (din)
           8'h00: done = 1'b1;
-          8'h10: begin done = 1'b1; halted_n = 1'b1; end
+          8'h10: begin done = 1'b1; halted_n = ~any_irq; end
           8'h76: begin
             done = 1'b1;
             if (~any_irq) halted_n = 1'b1;

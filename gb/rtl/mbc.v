@@ -66,13 +66,14 @@ module gb_mbc5 (input clk, input res, input [15:0] a, input [7:0] d, input wr,
                 input [7:0] rom_mask, input [7:0] ram_mask, input [7:0] rom_q, input [7:0] ram_q,
                 output [20:0] rom_a, output [16:0] ram_a, output ram_we, output [7:0] q);
   reg ram_en;
-  reg [7:0] bank;
+  reg [7:0] bankx;                   // the bank, xor 1: power-on (0) is bank 1
   reg [3:0] rbank;
+  wire [7:0] bank = bankx ^ 8'd1;
   always @(posedge clk) begin
-    if (res) begin ram_en <= 1'b0; bank <= 8'd1; rbank <= 4'd0; end
+    if (res) begin ram_en <= 1'b0; bankx <= 8'd0; rbank <= 4'd0; end
     else if (wr & ~a[15]) case (a[14:12])
       3'd0, 3'd1: ram_en <= d[3:0] == 4'hA;
-      3'd2: bank <= d;
+      3'd2: bankx <= d ^ 8'd1;
       3'd4, 3'd5: rbank <= d[3:0];
       default: ;
     endcase

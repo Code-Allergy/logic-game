@@ -2,8 +2,10 @@
 """The committed Game Boy workspace and its cartridges.
 
 `gb/workspace/manifest.json` is the whole `gb` workspace (version 5, as
-the editor saves it) with every cartridge empty: ROM images are never
-committed. This script moves between it and a playable copy.
+the editor saves it). The only ROM image in it is "Libbet and the Magic
+Floor" by Damian Yerrick (zlib licence, 32 KiB), in `cart_rom`, plugged
+in; the other cartridges are empty. No other ROM is ever committed. This
+script moves between it and a playable copy.
 
     # A playable copy for the game (or the suite runner), then a ROM in it:
     python3 gb/gen/cartridge.py install [--into .gatequest/workspaces/gb]
@@ -11,7 +13,7 @@ committed. This script moves between it and a playable copy.
 
     # After changing the workspace (a rebuild, MCP edits): update the
     # committed copy from a saved one, its cartridges emptied.
-    python3 gb/gen/cartridge.py strip .gatequest/workspaces/gb
+    python3 gb/gen/cartridge.py strip .gatequest/workspaces/gb --rom gb/roms/games/libbet.gb
 
 `insert` reads the cartridge header: the type at $0147 picks the chip
 (`cart_rom`, `cart_mbc1`, `cart_mbc3` without its clock, `cart_mbc5`), the
@@ -96,6 +98,9 @@ def strip(args):
     root(doc)["name"] = "gb"
     save(COMMITTED, doc)
     print(f"wrote {COMMITTED}/manifest.json (cartridges empty)")
+    if args.rom:
+        args.workspace = COMMITTED
+        insert(args)
 
 
 def install(args):
@@ -105,7 +110,7 @@ def install(args):
     if os.path.exists(target):
         shutil.copy(target, target + ".bak")
     save(args.into, load(COMMITTED))
-    print(f"installed the committed workspace in {args.into} (no cartridge; insert puts one in)")
+    print(f"installed the committed workspace in {args.into} (Libbet in the slot; insert puts another ROM in)")
 
 
 def insert(args):
@@ -142,6 +147,8 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("strip", help="update gb/workspace from a saved workspace, cartridges emptied")
     s.add_argument("workspace")
+    s.add_argument("--rom", help="then insert this ROM into the committed copy (only one whose "
+                                 "licence allows redistribution)")
     s.set_defaults(fn=strip)
     i = sub.add_parser("install", help="copy gb/workspace to a workspace folder")
     i.add_argument("--into", default=".gatequest/workspaces/gb")

@@ -65,11 +65,12 @@ endmodule
 //   d[5] dot 0   d[6] dot 252 (the line's end)   d[7] dot >= 4
 //   d[8] dot 1   d[16:9] the pixel's column (dot - 92)
 //   d[24:17] column + 8 (what sprite X positions are compared with)
+//   d[25] a sprite row fetch (dots 80-89), d[29:26] for which slot
 //   l[0] lines 0-143   l[1] line 144   l[2] line 153   l[3] line 0
-module gb_ppu_decode (input [8:0] dot, input [7:0] line, output [24:0] d, output [3:0] l);
-  function [24:0] dflags(input integer n);
+module gb_ppu_decode (input [8:0] dot, input [7:0] line, output [29:0] d, output [3:0] l);
+  function [29:0] dflags(input integer n);
     begin
-      dflags = 25'd0;
+      dflags = 30'd0;
       dflags[0] = n < 80;
       dflags[1] = n >= 80 && n < 252;
       dflags[2] = n >= 92 && n < 252;
@@ -81,6 +82,8 @@ module gb_ppu_decode (input [8:0] dot, input [7:0] line, output [24:0] d, output
       dflags[8] = n == 1;
       dflags[16:9] = n - 92;
       dflags[24:17] = n - 84;
+      dflags[25] = n >= 80 && n < 90;
+      dflags[29:26] = n - 80;
     end
   endfunction
   function [3:0] lflags(input integer n);
@@ -91,7 +94,7 @@ module gb_ppu_decode (input [8:0] dot, input [7:0] line, output [24:0] d, output
       lflags[3] = n == 0;
     end
   endfunction
-  reg [24:0] drom [0:511];
+  reg [29:0] drom [0:511];
   reg [3:0] lrom [0:255];
   integer i;
   initial begin
@@ -102,26 +105,31 @@ module gb_ppu_decode (input [8:0] dot, input [7:0] line, output [24:0] d, output
   assign l = lrom[line];
 endmodule
 
-// One of the ten sprites of a line: {valid, behind-BG, palette, high
-// bits, low bits, X}, the bits already mirrored for a flipped sprite. The
-// slots are kept sorted by X (ties in OAM order), which is the DMG's
-// priority: `insert` puts `nw` in after every slot whose X is not larger
-// (`le`), moving the later ones down.
+// One of the ten sprites of a line. The OAM scan keeps `m`: {valid,
+// behind-BG, palette, X flip, tile, row, X}; the slots stay sorted by X
+// (ties in OAM order), which is the DMG's priority: `insert` puts `nw` in
+// after every slot whose X is not larger (`le`), moving the later ones
+// down. At the start of drawing, `load` gives the slot its row of pixels
+// (`data`: high and low bit planes, already mirrored for an X flip).
 module gb_obj_slot (input clk, input clear, input insert, input le_prev,
-                    input [26:0] nw, input [26:0] prev, input [7:0] px8,
-                    output [26:0] cur, output le, output hit, output [3:0] pix);
-  reg [26:0] s;
-  assign cur = s;
-  assign le = s[26] & (s[7:0] <= nw[7:0]);
-  always @(posedge clk)
-    if (clear) s <= 27'd0;
-    else if (insert & ~le) s <= le_prev ? nw : prev;
-  wire [7:0] dx = px8 - s[7:0];
+                    input [23:0] nw, input [23:0] prev, input load, input [15:0] data,
+                    input [7:0] px8,
+                    output [23:0] cur, output le, output hit, output [3:0] pix);
+  reg [23:0] m;
+  reg [15:0] bits;
+  assign cur = m;
+  assign le = m[23] & (m[7:0] <= nw[7:0]);
+  always @(posedge clk) begin
+    if (clear) m <= 24'd0;
+    else if (insert & ~le) m <= le_prev ? nw : prev;
+    if (load) bits <= data;
+  end
+  wire [7:0] dx = px8 - m[7:0];
   wire [2:0] n = ~dx[2:0];
-  wire [7:0] lo = s[15:8], hi = s[23:16];
+  wire [7:0] lo = bits[7:0], hi = bits[15:8];
   wire [1:0] col = {hi[n], lo[n]};
-  assign hit = s[26] & (dx < 8'd8) & (col != 2'd0);
-  assign pix = {s[25:24], col};
+  assign hit = m[23] & (dx < 8'd8) & (col != 2'd0);
+  assign pix = {m[22:21], col};
 endmodule
 
 // The PPU: registers $FF40-$FF4B (but $FF46, the console's), video RAM,
@@ -134,8 +142,9 @@ endmodule
 //
 // There is no pixel FIFO. Video RAM has a read port for each fetch, so a
 // background or window pixel is computed in its own dot (tile number,
-// then the tile row), with the scroll registers as they are in that dot. Sprites are found in mode 2, one OAM entry per two dots; a match
-// reads its two bytes of tile row at once and joins the ten sorted slots.
+// then the tile row), with the scroll registers as they are in that dot.
+// Sprites are found in mode 2, one OAM entry per two dots, into ten slots
+// sorted by X; the first ten dots of mode 3 read their tile rows.
 //
 // `rw` is a CPU write of `wd` to register $FF40 + `ra`; `vram_we` and
 // `oam_we` write the memories (the console qualifies all three with its
@@ -158,7 +167,7 @@ module gb_ppu (input clk, input res,
   reg [31:0] oam [0:39];
 
   wire on = lcdc[7];
-  wire [24:0] d;
+  wire [29:0] d;
   wire [3:0] l;
   gb_ppu_decode dec (.dot(dot), .line(line), .d(d), .l(l));
   wire visible = on & l[0];
@@ -253,36 +262,52 @@ module gb_ppu (input clk, input res,
   wire [2:0] tb = ~bx[2:0];
   wire [1:0] bgc = lcdc[0] ? {thi[tb], tlo[tb]} : 2'd0;
 
-  // ── OAM scan. ──────────────────────────────────────────────────────
+  // ── Sprites: the OAM scan in mode 2 (one entry per two dots) fills
+  // the slots; the first ten dots of mode 3 read each slot's tile row,
+  // with the object size as it is then. ─────────────────────────────
   wire [5:0] si = dot[6:1];
   wire [31:0] sword = oam[si];
   wire [7:0] oy = sword[7:0], ox = sword[15:8], ot = sword[23:16], oat = sword[31:24];
   wire [7:0] dy = line + 8'd16 - oy;
   wire [3:0] row = oat[6] ? ~dy[3:0] : dy[3:0];
-  wire [7:0] stile = lcdc[2] ? {ot[7:1], row[3]} : ot;
-  wire [15:0] oword2 = vram[{1'b0, stile, row[2:0]}];
-  wire [7:0] slo = oword2[7:0], shi = oword2[15:8];
-  function [7:0] mirror(input [7:0] v);
-    mirror = {v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]};
-  endfunction
-  wire [26:0] nw = {1'b1, oat[7], oat[4], oat[5] ? mirror(shi) : shi,
-                    oat[5] ? mirror(slo) : slo, ox};
-  wire [26:0] c0, c1, c2, c3, c4, c5, c6, c7, c8, c9;
+  wire [23:0] nw = {1'b1, oat[7], oat[4], oat[5], ot, row, ox};
+  wire [23:0] c0, c1, c2, c3, c4, c5, c6, c7, c8, c9;
   wire [9:0] le, hit;
   wire [3:0] p0, p1, p2, p3, p4, p5, p6, p7, p8, p9;
   wire clear = d[5] | ~on;
-  wire insert = visible & d[4] & (dy < (lcdc[2] ? 8'd16 : 8'd8)) & ~c9[26];
+  wire insert = visible & d[4] & (dy < (lcdc[2] ? 8'd16 : 8'd8)) & ~c9[23];
   wire [7:0] px8 = d[24:17];
-  gb_obj_slot s0 (clk, clear, insert, 1'b1, nw, 27'd0, px8, c0, le[0], hit[0], p0);
-  gb_obj_slot s1 (clk, clear, insert, le[0], nw, c0, px8, c1, le[1], hit[1], p1);
-  gb_obj_slot s2 (clk, clear, insert, le[1], nw, c1, px8, c2, le[2], hit[2], p2);
-  gb_obj_slot s3 (clk, clear, insert, le[2], nw, c2, px8, c3, le[3], hit[3], p3);
-  gb_obj_slot s4 (clk, clear, insert, le[3], nw, c3, px8, c4, le[4], hit[4], p4);
-  gb_obj_slot s5 (clk, clear, insert, le[4], nw, c4, px8, c5, le[5], hit[5], p5);
-  gb_obj_slot s6 (clk, clear, insert, le[5], nw, c5, px8, c6, le[6], hit[6], p6);
-  gb_obj_slot s7 (clk, clear, insert, le[6], nw, c6, px8, c7, le[7], hit[7], p7);
-  gb_obj_slot s8 (clk, clear, insert, le[7], nw, c7, px8, c8, le[8], hit[8], p8);
-  gb_obj_slot s9 (clk, clear, insert, le[8], nw, c8, px8, c9, le[9], hit[9], p9);
+  wire [3:0] fk = d[29:26];
+  reg [23:0] fm;                                // the slot being fetched
+  always @* case (fk)
+    4'd0: fm = c0;
+    4'd1: fm = c1;
+    4'd2: fm = c2;
+    4'd3: fm = c3;
+    4'd4: fm = c4;
+    4'd5: fm = c5;
+    4'd6: fm = c6;
+    4'd7: fm = c7;
+    4'd8: fm = c8;
+    default: fm = c9;
+  endcase
+  wire [7:0] stile = lcdc[2] ? {fm[19:13], fm[11]} : fm[19:12];
+  wire [15:0] fword = vram[{1'b0, stile, fm[10:8]}];
+  function [7:0] mirror(input [7:0] v);
+    mirror = {v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]};
+  endfunction
+  wire [15:0] fdata = fm[20] ? {mirror(fword[15:8]), mirror(fword[7:0])} : fword;
+  wire [9:0] ld = d[25] ? (10'd1 << fk) : 10'd0;
+  gb_obj_slot s0 (clk, clear, insert, 1'b1, nw, 24'd0, ld[0], fdata, px8, c0, le[0], hit[0], p0);
+  gb_obj_slot s1 (clk, clear, insert, le[0], nw, c0, ld[1], fdata, px8, c1, le[1], hit[1], p1);
+  gb_obj_slot s2 (clk, clear, insert, le[1], nw, c1, ld[2], fdata, px8, c2, le[2], hit[2], p2);
+  gb_obj_slot s3 (clk, clear, insert, le[2], nw, c2, ld[3], fdata, px8, c3, le[3], hit[3], p3);
+  gb_obj_slot s4 (clk, clear, insert, le[3], nw, c3, ld[4], fdata, px8, c4, le[4], hit[4], p4);
+  gb_obj_slot s5 (clk, clear, insert, le[4], nw, c4, ld[5], fdata, px8, c5, le[5], hit[5], p5);
+  gb_obj_slot s6 (clk, clear, insert, le[5], nw, c5, ld[6], fdata, px8, c6, le[6], hit[6], p6);
+  gb_obj_slot s7 (clk, clear, insert, le[6], nw, c6, ld[7], fdata, px8, c7, le[7], hit[7], p7);
+  gb_obj_slot s8 (clk, clear, insert, le[7], nw, c7, ld[8], fdata, px8, c8, le[8], hit[8], p8);
+  gb_obj_slot s9 (clk, clear, insert, le[8], nw, c8, ld[9], fdata, px8, c9, le[9], hit[9], p9);
   wire [3:0] op = hit[0] ? p0 : hit[1] ? p1 : hit[2] ? p2 : hit[3] ? p3 : hit[4] ? p4
                 : hit[5] ? p5 : hit[6] ? p6 : hit[7] ? p7 : hit[8] ? p8 : p9;
   wire obj = lcdc[1] & (|hit) & ~(op[3] & (bgc != 2'd0));
@@ -323,7 +348,8 @@ module gameboy (input clk, input ce, input res, input [7:0] keys, input [7:0] ca
   reg [7:0] cdi;
   reg [4:0] iflag;
   reg [7:0] ie;
-  sm83 cpu (.clk(clk), .ce(ce), .res(res), .din(cdi), .irq(ie[4:0] & iflag), .addr(ca),
+  wire [4:0] req;                     // interrupts requested in this tick
+  sm83 cpu (.clk(clk), .ce(ce), .res(res), .din(cdi), .irq(ie[4:0] & (iflag | req)), .addr(ca),
             .dout(cdo), .wr(cwr), .rd(crd), .sync(sync), .iack(iack));
 
   // ── OAM DMA: a write of page P to $FF46, one idle cycle, then 160
@@ -443,7 +469,7 @@ module gameboy (input clk, input ce, input res, input [7:0] keys, input [7:0] ca
   assign ser_stb = w_sc & cdo[7];
 
   // ── Interrupt flags and enables. ───────────────────────────────────
-  wire [4:0] req = {ce & joy_irq, ce & ser_done, ce & tim_irq, stat_irq, vbl_irq};
+  assign req = {ce & joy_irq, ce & ser_done, ce & tim_irq, stat_irq, vbl_irq};
   wire w_if = wio & (io == 8'h0F);
   always @(posedge clk) begin
     if (res) begin iflag <= 5'd0; ie <= 8'd0; end
