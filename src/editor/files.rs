@@ -227,6 +227,10 @@ pub fn storage_feedback_system(
         return;
     }
     for failure in std::mem::take(&mut status.failures) {
+        if !failure.delete {
+            // A save on page hide under that key holds nothing now.
+            super::hide_save::with_page(|page| page.write_failed(&failure.key));
+        }
         if !failure.delete && failure.key == name_key(&active.name) && !active.read_only {
             revision.mark_never_saved();
         }

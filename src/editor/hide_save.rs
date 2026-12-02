@@ -24,7 +24,7 @@ use bevy::prelude::*;
 use uuid::Uuid;
 
 use super::EditorState;
-use super::workspace::{OnConflict, PreparedSave, Saved, WorkspaceStore, exit_save_plan};
+use super::workspace::{OnConflict, PreparedSave, Saved, WorkspaceStore, exit_save_plan, name_key};
 use crate::sim::{ActiveCircuit, CircuitReader, WorkspaceRevision};
 
 /// Seconds without a change before the open workspace's save is made
@@ -64,8 +64,10 @@ pub struct HideSaved {
 pub struct HideSaver {
     live: Option<Live>,
     snapshot: Option<Snapshot>,
-    /// The workspace and revision last written on hide.
-    written: Option<(Uuid, u64)>,
+    /// The workspace and revision last written on hide, and the store key
+    /// it was written under (forgotten if that write fails:
+    /// [`HideSaver::write_failed`]).
+    written: Option<(Uuid, u64, String)>,
     done: Vec<HideSaved>,
 }
 
@@ -96,7 +98,7 @@ impl HideSaver {
         let Some(live) = &self.live else {
             return true;
         };
-        self.written == Some((live.root, live.revision))
+        self.holds_written(live)
             || self.snapshot.as_ref().is_some_and(|s| {
                 (s.root, s.revision, s.name.as_str()) == (live.root, live.revision, &live.name)
             })
@@ -114,7 +116,7 @@ impl HideSaver {
         let Some(live) = self.live.clone().filter(|l| l.dirty) else {
             return;
         };
-        if self.written == Some((live.root, live.revision)) {
+        if self.holds_written(&live) {
             return;
         }
         let Some(snapshot) = self
@@ -126,7 +128,7 @@ impl HideSaver {
         match store.commit_save(snapshot.prepared) {
             Ok(saved) => {
                 info!("Saved workspace \"{}\" as the page was hidden", saved.name);
-                self.written = Some((live.root, live.revision));
+                self.written = Some((live.root, live.revision, name_key(&saved.name)));
                 self.done.push(HideSaved {
                     root: live.root,
                     revision: live.revision,
@@ -143,8 +145,23 @@ impl HideSaver {
         let unsaved = self
             .live
             .as_ref()
-            .is_some_and(|live| live.dirty && self.written != Some((live.root, live.revision)));
+            .is_some_and(|live| live.dirty && !self.holds_written(live));
         unsaved || pending > 0
+    }
+
+    /// Whether the last save on hide was of the open workspace as it is.
+    fn holds_written(&self, live: &Live) -> bool {
+        self.written
+            .as_ref()
+            .is_some_and(|(root, revision, _)| (*root, *revision) == (live.root, live.revision))
+    }
+
+    /// A write under `key` failed: a save on hide under that key holds
+    /// nothing, so the next hide saves again (and leaving asks meanwhile).
+    pub fn write_failed(&mut self, key: &str) {
+        if self.written.as_ref().is_some_and(|(_, _, k)| k == key) {
+            self.written = None;
+        }
     }
 
     /// The saves made on hide since the last call.
@@ -155,7 +172,7 @@ impl HideSaver {
 
 static PAGE: Mutex<Option<HideSaver>> = Mutex::new(None);
 
-fn with_page<R>(f: impl FnOnce(&mut HideSaver) -> R) -> R {
+pub(crate) fn with_page<R>(f: impl FnOnce(&mut HideSaver) -> R) -> R {
     let mut page = PAGE.lock().unwrap_or_else(|e| e.into_inner());
     f(page.get_or_insert_with(HideSaver::default))
 }
@@ -171,11 +188,16 @@ pub fn on_page_hidden() {
 /// the browser should ask first (work could be lost).
 pub fn on_before_unload() -> bool {
     let store = WorkspaceStore::player();
+    with_page(|page| before_unload(page, &store))
+}
+
+/// [`on_before_unload`] on `page` and `store`. A save started here is
+/// counted as running: it is not kept until the browser has stored it, and
+/// leaving could cut it off, so the browser asks (staying lets it finish).
+fn before_unload(page: &mut HideSaver, store: &WorkspaceStore) -> bool {
+    page.write_on_hide(store);
     let pending = store.slots().map_or(0, |s| s.lock().pending());
-    with_page(|page| {
-        page.write_on_hide(&store);
-        page.leaving_loses_work(pending)
-    })
+    page.leaving_loses_work(pending)
 }
 
 /// Keep a save of the open workspace ready for when the page is hidden
@@ -360,5 +382,84 @@ mod tests {
         page.observe(ws.root.id, "mine", 2, true);
         page.write_on_hide(&store);
         assert!(page.leaving_loses_work(0));
+    }
+
+    /// A browser store whose writes stay pending until the test finishes
+    /// them.
+    fn manual_store() -> (
+        WorkspaceStore,
+        SharedSlots,
+        crate::storage::slots::tests::ManualPersist,
+    ) {
+        let persist = crate::storage::slots::tests::ManualPersist::default();
+        let mut slots = Slots::new(Box::new(persist.clone()));
+        slots.loaded(Vec::new());
+        let slots = SharedSlots::new(slots);
+        (
+            WorkspaceStore::in_browser(slots.clone(), &[]),
+            slots,
+            persist,
+        )
+    }
+
+    #[test]
+    fn leaving_asks_until_the_save_made_on_leaving_is_stored() {
+        let (store, slots, persist) = manual_store();
+        let ws = workspace("mine");
+        let mut page = HideSaver::default();
+        page.observe(ws.root.id, "mine", 2, true);
+        page.set_snapshot(Some(ready(&store, &ws, 2)));
+        // The save starts now; until the browser has stored it, leaving
+        // could cut it off.
+        assert!(
+            before_unload(&mut page, &store),
+            "the save is not stored yet"
+        );
+        assert!(store.contains("mine"));
+        let seq = persist.started.lock().unwrap()[0].0;
+        slots.lock().finish(seq, Ok(()));
+        assert!(!before_unload(&mut page, &store), "stored: nothing to lose");
+    }
+
+    #[test]
+    fn a_failed_page_hide_save_is_made_again_and_leaving_asks() {
+        use crate::editor::EditorState;
+        use crate::storage::StorageStatus;
+        // The page state is global: only this test uses it.
+        let (store, slots, persist) = manual_store();
+        let ws = workspace("Adder");
+        let root = ws.root.id;
+        with_page(|page| {
+            *page = HideSaver::default();
+            page.observe(root, "Adder", 2, true);
+            page.set_snapshot(Some(ready(&store, &ws, 2)));
+            page.write_on_hide(&store);
+        });
+        let seq = persist.started.lock().unwrap()[0].0;
+        slots.lock().finish(seq, Err("QuotaExceededError".into()));
+
+        let mut app = App::new();
+        app.insert_resource(StorageStatus {
+            failures: slots.lock().take_failures(),
+            ..default()
+        })
+        .init_resource::<EditorState>()
+        .init_resource::<WorkspaceRevision>()
+        .insert_resource(ActiveCircuit {
+            name: "Adder".into(),
+            uuid: root,
+            ..default()
+        })
+        .add_systems(Update, super::super::files::storage_feedback_system);
+        app.update();
+        assert!(app.world().resource::<WorkspaceRevision>().is_dirty());
+        with_page(|page| {
+            assert!(page.leaving_loses_work(0), "the failed save holds nothing");
+            assert!(
+                page.observe(root, "Adder", 2, true),
+                "a new save is made ready"
+            );
+            *page = HideSaver::default();
+        });
     }
 }
