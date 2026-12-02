@@ -18,3 +18,10 @@ nes/roms/
 __pycache__/
 nes/build/
 nes/tests/*.report/
+
+# RISC-V computer (riscv/): generated requests, built programs, fetched ISA tests, suite reports.
+riscv/build/
+riscv/sw/build/
+riscv/tests/build/
+riscv/tests/riscv-tests/
+riscv/tests/*.report/
