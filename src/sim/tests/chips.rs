@@ -1009,6 +1009,137 @@ fn a_stale_chip_is_detected_and_refreshed() {
     );
 }
 
+/// A refresh that brings a chip with its ports in another order together
+/// with a parent already wired for that order keeps the parent's wires:
+/// the chip is replaced first. (Replaced after its parent, it moved the
+/// offered parent's wires a second time, onto the other inputs.)
+#[test]
+fn a_refreshed_parent_keeps_the_wires_made_for_its_refreshed_chip() {
+    let at = Vec2::new;
+    // `inner`: Y = A and not B. Pins are in label order: A (0), B (1).
+    let mut inner = CircuitDocument::new("Inner");
+    inner.id = Uuid::from_u128(2);
+    inner.revision = 1;
+    let a = inner.add(DocNode::labeled(
+        GateKind::Input { w: 1 },
+        at(-100.0, 0.0),
+        "A",
+    ));
+    let b = inner.add(DocNode::labeled(
+        GateKind::Input { w: 1 },
+        at(-100.0, -60.0),
+        "B",
+    ));
+    let not = inner.add(DocNode::new(GateKind::Not { w: 1 }, at(-40.0, -60.0)));
+    let and = inner.add(DocNode::new(GateKind::And { w: 1 }, Vec2::ZERO));
+    let y = inner.add(DocNode::labeled(
+        GateKind::Output { w: 1 },
+        at(100.0, 0.0),
+        "Y",
+    ));
+    inner.connect(b, 0, not, 0);
+    inner.connect(a, 0, and, 0);
+    inner.connect(not, 0, and, 1);
+    inner.connect(and, 0, y, 0);
+    // `outer` (the lower id: it used to be replaced first) holds `inner`.
+    let mut outer = CircuitDocument::new("Outer");
+    outer.id = Uuid::from_u128(1);
+    outer.revision = 1;
+    let p = outer.add(DocNode::labeled(
+        GateKind::Input { w: 1 },
+        at(-200.0, 0.0),
+        "P",
+    ));
+    let q = outer.add(DocNode::labeled(
+        GateKind::Input { w: 1 },
+        at(-200.0, -60.0),
+        "Q",
+    ));
+    let chip = outer.add(DocNode::new(
+        GateKind::SubCircuit {
+            definition: inner.id,
+        },
+        Vec2::ZERO,
+    ));
+    let out = outer.add(DocNode::labeled(
+        GateKind::Output { w: 1 },
+        at(200.0, 0.0),
+        "Y",
+    ));
+    outer.connect(p, 0, chip, 0);
+    outer.connect(q, 0, chip, 1);
+    outer.connect(chip, 0, out, 0);
+
+    let mut root = CircuitDocument::new("Bench");
+    let ra = root.add(DocNode::labeled(
+        GateKind::Input { w: 1 },
+        at(-300.0, 0.0),
+        "A",
+    ));
+    let rb = root.add(DocNode::labeled(
+        GateKind::Input { w: 1 },
+        at(-300.0, -60.0),
+        "B",
+    ));
+    let placed = root.add(DocNode::new(
+        GateKind::SubCircuit {
+            definition: outer.id,
+        },
+        Vec2::ZERO,
+    ));
+    let ry = root.add(DocNode::labeled(
+        GateKind::Output { w: 1 },
+        at(300.0, 0.0),
+        "Y1",
+    ));
+    root.connect(ra, 0, placed, 0);
+    root.connect(rb, 0, placed, 1);
+    root.connect(placed, 0, ry, 0);
+    let mut ws = WorkspaceDocument::new(root);
+    ws.define(inner.clone());
+    ws.define(outer.clone());
+    let mut app = app();
+    load(&mut app, ws);
+    settle(&mut app);
+    let truth = |app: &mut App| {
+        [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(a, b)| eval(app, &[("A", a), ("B", b)], &["Y1"])[0])
+    };
+    assert_eq!(truth(&mut app), [0, 0, 1, 0], "A and not B");
+
+    // The newer `inner` renames A to Z: its pins are now B (0), Z (1).
+    // The newer `outer` is wired for them.
+    let mut inner2 = inner.clone();
+    inner2.revision = 2;
+    for n in &mut inner2.nodes {
+        if n.id == a {
+            n.label = Some("Z".into());
+        }
+    }
+    let mut outer2 = outer.clone();
+    outer2.revision = 2;
+    for w in &mut outer2.wires {
+        if w.to.node == chip {
+            w.to.pin = 1 - w.to.pin;
+        }
+    }
+    send(
+        &mut app,
+        RefreshDefinitions {
+            definitions: HashMap::from([
+                (inner.id, Arc::new(inner2.clone())),
+                (outer.id, Arc::new(outer2.clone())),
+            ]),
+        },
+    );
+    settle(&mut app);
+    assert!(library(&app).get(inner.id).unwrap().same_content(&inner2));
+    assert!(
+        library(&app).get(outer.id).unwrap().same_content(&outer2),
+        "the offered parent is taken as it is"
+    );
+    assert_eq!(truth(&mut app), [0, 0, 1, 0], "still A and not B");
+}
+
 /// An older saved version is ignored with a note; no question is asked.
 #[test]
 fn an_older_saved_chip_keeps_the_workspace_copy() {

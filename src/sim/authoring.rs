@@ -1045,6 +1045,17 @@ pub fn apply_refresh_definitions_system(
             feedback.refuse(format!("Cannot refresh: \"{name}\" would contain itself."));
             continue;
         }
+        // A chip before the chips that contain it. Replacing a chip moves
+        // the wires on its placements in every definition of the library
+        // to its new pins; an offered parent's wires are already on them,
+        // so it must come in after its chips (in an acyclic library a
+        // chip reaches fewer definitions than anything containing it).
+        let depth = |id: &Uuid| {
+            merged
+                .get(*id)
+                .map_or(0, |d| merged.reachable_from(d).len())
+        };
+        ids.sort_by_key(|id| (depth(id), *id));
         let mut messages = Vec::new();
         for id in &ids {
             let def = Arc::clone(&event.definitions[id]);
