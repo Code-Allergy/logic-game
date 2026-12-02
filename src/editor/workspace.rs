@@ -1411,7 +1411,7 @@ mod tests {
 
         // Saving again under another case keeps the first spelling.
         store.save("ADDER", &ws).unwrap();
-        assert!(store.list().unwrap().contains(&"Adder".to_string()));
+        assert!(store.list().unwrap().iter().any(|n| n == "Adder"));
         // Anything unreadable is never overwritten.
         store
             .slots()

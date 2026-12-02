@@ -292,10 +292,13 @@ impl Slots {
 pub(crate) mod tests {
     use super::*;
 
+    /// A write started: its number, key and slot (`None`: a delete).
+    pub type StartedWrite = (u64, String, Option<Slot>);
+
     /// Storage whose writes stay pending until the test finishes them.
     #[derive(Clone, Default)]
     pub struct ManualPersist {
-        pub started: Arc<Mutex<Vec<(u64, String, Option<Slot>)>>>,
+        pub started: Arc<Mutex<Vec<StartedWrite>>>,
     }
 
     impl Persist for ManualPersist {

@@ -38,10 +38,7 @@ fn describe_dom(e: &DomException) -> String {
         "QuotaExceededError" => {
             "the browser's storage for this site is full (QuotaExceededError)".to_string()
         }
-        "SecurityError" => format!(
-            "the browser does not allow this page to store data (SecurityError: {})",
-            e.message()
-        ),
+        "SecurityError" => "the browser blocks storage for this site (SecurityError)".to_string(),
         name => format!("{name}: {}", e.message()),
     }
 }

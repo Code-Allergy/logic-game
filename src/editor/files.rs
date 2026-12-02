@@ -273,7 +273,7 @@ mod tests {
             "{}",
             first.status
         );
-        assert_eq!(store.list().unwrap(), [first.name.clone()]);
+        assert_eq!(store.list().unwrap(), std::slice::from_ref(&first.name));
         let second = copy_demo(demo, &store);
         assert_eq!(second.name, format!("{} (copy 2)", demo.title));
 
