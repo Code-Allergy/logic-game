@@ -179,6 +179,7 @@ module sm83 (input clk, input ce, input res, input [7:0] din, input [4:0] irq,
         halted_n = 1'b0;
         isr_n = 1'b1;                           // the opcode read is dropped
         ime_n = 1'b0;
+        ei_n = 1'b0;                            // (EI; EI: no enable left for the handler)
       end else begin
         halted_n = 1'b0;                        // (a pending interrupt ends HALT)
         ir_n = din;

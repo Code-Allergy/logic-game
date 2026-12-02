@@ -13,10 +13,12 @@ script moves between it and a playable copy.
 
     # After changing the workspace (a rebuild, MCP edits): update the
     # committed copy from a saved one, its cartridges emptied.
-    python3 gb/gen/cartridge.py strip .gatequest/workspaces/gb --rom gb/roms/games/libbet.gb
+    python3 gb/gen/cartridge.py strip gb/build/data/workspaces/gb --rom gb/roms/games/libbet.gb
 
 `insert` reads the cartridge header: the type at $0147 picks the chip
-(`cart_rom`, `cart_mbc1`, `cart_mbc3` without its clock, `cart_mbc5`), the
+(`cart_rom`, `cart_mbc1`, `cart_mbc3` without its clock, `cart_mbc5`; any
+other type, such as MBC2 or ROM with RAM, is refused, as is an image over
+2 MiB or one that wants more RAM than the chip has), the
 image goes into its `rom` (and `rom_hi` past 1 MiB; 2 MiB at most), and
 the one-word ROMs `rom_mask` and `ram_mask` get the bank counts - 1 that
 the sizes at $0148/$0149 give. The chip is plugged into the root's `cart`
@@ -32,16 +34,27 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 COMMITTED = os.path.normpath(os.path.join(HERE, "../workspace"))
-# Header byte $0147 -> the cartridge chip.
-CART_OF = {0x00: "cart_rom", 0x08: "cart_rom", 0x09: "cart_rom",
+# Header byte $0147 -> the cartridge chip, for the types that really run.
+CART_OF = {0x00: "cart_rom",
            0x01: "cart_mbc1", 0x02: "cart_mbc1", 0x03: "cart_mbc1",
            0x0F: "cart_mbc3", 0x10: "cart_mbc3", 0x11: "cart_mbc3", 0x12: "cart_mbc3",
            0x13: "cart_mbc3",
            0x19: "cart_mbc5", 0x1A: "cart_mbc5", 0x1B: "cart_mbc5", 0x1C: "cart_mbc5",
            0x1D: "cart_mbc5", 0x1E: "cart_mbc5"}
+# MBC3 with a real-time clock: runs, but the clock registers read $FF.
+NO_CLOCK = {0x0F, 0x10}
+# Types that are refused, by name. $08/$09 would need RAM that is always
+# enabled, which `cart_rom` does not have (no known game uses them).
+UNSUPPORTED = {0x05: "MBC2", 0x06: "MBC2 with battery",
+               0x08: "ROM with RAM", 0x09: "ROM with RAM and battery",
+               0x0B: "MMM01", 0x0C: "MMM01 with RAM", 0x0D: "MMM01 with RAM and battery",
+               0x20: "MBC6", 0x22: "MBC7", 0xFC: "Pocket Camera", 0xFD: "Bandai TAMA5",
+               0xFE: "HuC3", 0xFF: "HuC1"}
+# The most 8 KiB RAM banks each chip has.
+RAM_LIMIT = {"cart_rom": 0, "cart_mbc1": 4, "cart_mbc3": 4, "cart_mbc5": 16}
 CARTS = ["cart_rom", "cart_mbc1", "cart_mbc3", "cart_mbc5"]
-# Header byte $0149 -> 8 KiB RAM banks.
-RAM_BANKS = {0: 1, 1: 1, 2: 1, 3: 4, 4: 16, 5: 8}
+# Header byte $0149 -> 8 KiB RAM banks (0: no RAM; 2 KiB counts as one).
+RAM_BANKS = {0: 0, 1: 1, 2: 1, 3: 4, 4: 16, 5: 8}
 MIB = 1 << 20
 
 
@@ -113,33 +126,59 @@ def install(args):
     print(f"installed the committed workspace in {args.into} (Libbet in the slot; insert puts another ROM in)")
 
 
-def insert(args):
-    rom = open(args.rom, "rb").read()
-    if len(rom) < 0x150 or len(rom) % 16384:
-        raise SystemExit(f"{args.rom} is not a Game Boy ROM image (a multiple of 16 KiB)")
+def plan(rom):
+    """Which chip a ROM image goes into and its masks: (chip, ROM banks,
+    RAM banks, warning or None). Raises ValueError, with the reason, for
+    an image no chip can run."""
+    if len(rom) < 0x8000 or len(rom) % 16384:
+        raise ValueError("not a Game Boy ROM image (32 KiB or more, a multiple of 16 KiB)")
     kind = rom[0x147]
     if kind not in CART_OF:
-        raise SystemExit(f"cartridge type ${kind:02X} has no chip yet (there are: "
-                         + ", ".join(f"${k:02X}" for k in sorted(CART_OF)) + ")")
+        what = UNSUPPORTED.get(kind, "unknown")
+        raise ValueError(f"cartridge type ${kind:02X} ({what}) is not supported: there are chips for "
+                         "ROM only ($00), MBC1 ($01-$03), MBC3 ($0F-$13) and MBC5 ($19-$1E)")
     name = CART_OF[kind]
     limit = 32768 if name == "cart_rom" else 2 * MIB
     if len(rom) > limit:
-        raise SystemExit(f"{name} holds at most {limit // 1024} KiB of ROM; this is {len(rom) // 1024}")
+        raise ValueError(f"{name} holds at most {limit // 1024} KiB of ROM; this image is "
+                         f"{len(rom) // 1024} KiB")
+    banks = len(rom) // 16384
+    if banks & (banks - 1):
+        raise ValueError(f"{banks} ROM banks is not a power of two: the bank mask cannot mirror it")
+    if rom[0x149] not in RAM_BANKS:
+        raise ValueError(f"unknown RAM size code ${rom[0x149]:02X} in the header")
+    # (A ROM-only cartridge has no RAM, whatever its size byte says.)
+    ram_banks = 0 if name == "cart_rom" else RAM_BANKS[rom[0x149]]
+    if ram_banks > RAM_LIMIT[name]:
+        raise ValueError(f"the header asks for {ram_banks * 8} KiB of RAM; {name} has "
+                         f"{RAM_LIMIT[name] * 8} KiB")
+    warning = None
+    if kind in NO_CLOCK:
+        warning = "this cartridge has a real-time clock, which cart_mbc3 lacks: its registers read $FF"
+    return name, banks, ram_banks, warning
+
+
+def insert(args):
+    rom = open(args.rom, "rb").read()
+    try:
+        name, banks, ram_banks, warning = plan(rom)
+    except ValueError as e:
+        raise SystemExit(f"{args.rom}: {e}")
     doc = load(args.workspace)
     empty_carts(doc)
     cart = circuit(doc, name)
     part(cart, "rom")["kind"]["contents"] = list(rom[:MIB])
     if len(rom) > MIB:
         part(cart, "rom_hi")["kind"]["contents"] = list(rom[MIB:])
-    banks = max(len(rom) // 16384, 2)
-    ram_banks = RAM_BANKS.get(rom[0x149], 1)
     part(cart, "rom_mask")["kind"]["contents"] = [banks - 1]
-    part(cart, "ram_mask")["kind"]["contents"] = [ram_banks - 1]
+    part(cart, "ram_mask")["kind"]["contents"] = [max(ram_banks, 1) - 1]
     part(root(doc), "cart")["kind"]["definition"] = cart["id"]
     save(args.workspace, doc)
     title = rom[0x134:0x144].split(b"\0")[0].decode("ascii", "replace")
-    print(f"{os.path.basename(args.rom)}: \"{title}\", type ${kind:02X}, {len(rom) // 1024} KiB ROM "
+    print(f"{os.path.basename(args.rom)}: \"{title}\", type ${rom[0x147]:02X}, {len(rom) // 1024} KiB ROM "
           f"({banks} banks), {ram_banks} RAM bank(s), in {name}")
+    if warning:
+        print(f"warning: {warning}")
 
 
 def main():

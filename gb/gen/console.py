@@ -54,6 +54,38 @@ chip("cpu_tb",
       ["cpu.addr", "ram.addr", "addr"], ["cpu.dout", "ram.wdata"], ["cpu.wr", "we.b", "wr"],
       ["we", "ram.we"], ["ram.data", "cpu.din", "data"], ["cpu.sync", "sync"]])
 
+
+def irq_test(name, program, expect):
+    """A stored test of `cpu_tb`: `program` at $0000 (the rest of RAM is
+    NOPs, the handler at $0040 too), the vertical-blank interrupt held
+    pending and never acknowledged, 40 M-cycles, then `expect`. If the
+    handler ran with IME on, it would nest every six cycles and SP would
+    keep falling."""
+    return {"name": name, "script": {"steps": [
+        {"poke": {"ram": [[i, b] for i, b in enumerate(program)]}},
+        {"set": {"ce": 1, "irq": 1}}, {"ticks": 40},
+        {"expect": {f"cpu/{r}_reg": v for r, v in expect.items()}}]}}
+
+
+EDITS.append({"circuit": "cpu_tb", "ops": [{"tests": [
+    # EI; EI: IME is on after the second EI and its delayed enable is
+    # still set; the dispatch must clear both, or the handler's first
+    # instruction turns IME back on.
+    irq_test("EI EI then an interrupt does not nest", [0xFB, 0xFB],
+             {"sp": 0xFFFE, "ime": 0, "ei": 0, "isr": 0}),
+    # EI; NOP: one dispatch, after the NOP.
+    irq_test("EI takes effect after the next instruction", [0xFB, 0x00],
+             {"sp": 0xFFFE, "ime": 0, "ei": 0}),
+    # EI; DI: DI wins, no dispatch at all.
+    irq_test("EI DI leaves interrupts off", [0xFB, 0xF3], {"sp": 0, "ime": 0, "ei": 0}),
+    # EI; HALT with the interrupt already pending: no sleep, one dispatch.
+    irq_test("EI HALT with a pending interrupt dispatches once", [0xFB, 0x76],
+             {"sp": 0xFFFE, "ime": 0, "ei": 0, "halted": 0}),
+    # EI; RETI: RETI pops $D9FB (SP 0 -> 2) and enables; one dispatch
+    # pushes it again (SP 2 -> 0).
+    irq_test("EI RETI dispatches once", [0xFB, 0xD9], {"sp": 0, "ime": 0, "ei": 0}),
+]}]})
+
 CART_PORTS = [inp("a", 16), inp("d", 8), inp("wr"), inp("res"), out("q", 8)]
 
 # ROM only: 32 KiB at $0000-$7FFF, nothing at $A000.

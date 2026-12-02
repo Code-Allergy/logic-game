@@ -7,7 +7,7 @@ into `gb/roms/` (ignored by git).
 ```sh
 gb/tests/fetch.sh
 cargo build --release --features mcp,jit --bin gatequest-mcp --example nes_suite
-gb/gen/build.sh                                  # or: cartridge.py install --into .gatequest/workspaces/gb
+gb/gen/build.sh                                  # writes gb/build/data/workspaces/gb
 python3 gb/gen/acid2_expect.py gb/roms/suites/dmg-acid2/dmg-acid2-dmg.png gb/roms/acid2.bin
 python3 gb/tests/run.py                          # everything; or name configs or folders
 ```

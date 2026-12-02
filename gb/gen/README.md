@@ -5,10 +5,12 @@ script, rebuild (docs/gameboy-plan.md has the design).
 
 ```sh
 cargo build --release --features mcp,jit --bin gatequest-mcp --example nes_suite
-gb/gen/build.sh                 # needs yosys on PATH; writes .gatequest/workspaces/gb
+gb/gen/build.sh                 # needs yosys on PATH; writes gb/build/data/workspaces/gb
 ```
 
-`build.sh` drives the MCP server through `mcp.py` (a small stdio client):
+`build.sh` drives the MCP server through `mcp.py` (a small stdio client),
+in its own data folder `gb/build/data` (never the player's workspaces),
+and fails if any step fails:
 
 | Step | Call | Makes |
 |---|---|---|
@@ -16,7 +18,8 @@ gb/gen/build.sh                 # needs yosys on PATH; writes .gatequest/workspa
 | 2 | `import_rtl gb/build/gameboy.v` (top `gameboy`) | `sm83`, `gb_timer`, `gb_ppu`, `gb_ppu_decode`, `gb_obj_slot`, `gameboy` (`gb/rtl/sm83.v` and `gb/rtl/gb.v`, concatenated) |
 | 3 | `import_rtl gb/rtl/mbc.v`, three times | `gb_mbc1`, `gb_mbc3`, `gb_mbc5` |
 | 4 | `edit gb/build/console.json` (`console.py`) | `cpu_tb`, the cartridges `cart_rom`, `cart_mbc1`, `cart_mbc3`, `cart_mbc5`, `serial_printer`, the test benches `tb_*`, and the root |
-| 5 | `workspace save` | `.gatequest/workspaces/gb/manifest.json` |
+| 5 | `test` | every stored test (the interrupt-enable cases on `cpu_tb`) |
+| 6 | `workspace save` | `gb/build/data/workspaces/gb/manifest.json` |
 
 Yosys 0.71 is what the imports were made with (`pip install yowasp-yosys`
 and a `yosys` link to `yowasp-yosys` works where there is no package).
@@ -29,7 +32,7 @@ moves between it and a playable copy:
 ```sh
 python3 gb/gen/cartridge.py install --into .gatequest/workspaces/gb   # then open "gb" in the game
 python3 gb/gen/cartridge.py insert .gatequest/workspaces/gb game.gb
-python3 gb/gen/cartridge.py strip .gatequest/workspaces/gb            # after a rebuild
+python3 gb/gen/cartridge.py strip gb/build/data/workspaces/gb --rom gb/roms/games/libbet.gb   # after a rebuild
 ```
 
 `insert` picks the cartridge chip by the header's type byte and plugs it

@@ -3,7 +3,8 @@
 
     python3 gb/tests/run.py [workspace] [config or folder ...]
 
-Defaults: the workspace `.gatequest/workspaces/gb`, every config under
+Defaults: the workspace `gb/build/data/workspaces/gb` (what gb/gen/build.sh
+makes), every config under
 gb/tests (the single-step vectors, `sm83.json`, included). The runner is
 `$CARGO_TARGET_DIR/release/examples/nes_suite` (build it with
 `cargo build --release --features jit --example nes_suite`), or
@@ -33,7 +34,7 @@ def configs(paths):
 
 def main():
     args = sys.argv[1:]
-    ws = ".gatequest/workspaces/gb"
+    ws = "gb/build/data/workspaces/gb"
     if args and os.path.exists(os.path.join(args[0], "manifest.json")):
         ws = args.pop(0)
     exe = os.environ.get("NES_SUITE") or os.path.join(
