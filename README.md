@@ -159,8 +159,8 @@ as on the desktop.
   workspace are saved, as the desktop game does on exit. If the last
   edits could not be saved (made a split second before closing, or
   storage is unavailable), the browser asks before leaving.
-- Built-in workspaces (the NES, the RISC-V computer) are listed too. Saving one keeps your
-  copy, which takes its place in the list; "Reset" deletes your copy and
+- Built-in workspaces (the NES, the RISC-V computer) are listed too.
+  Saving one keeps your copy, which takes its place in the list; "Reset" deletes your copy and
   brings the built-in one back. Saved workspaces have "Delete".
 - Browser data can be cleared by the browser or the player: "Export to
   file" downloads the open workspace as `<name>.gatequest.json` (a
