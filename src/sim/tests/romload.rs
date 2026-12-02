@@ -75,10 +75,16 @@ fn a_rom_loaded_from_a_file_changes_a_running_simulation() {
     until(&mut app, "the new contents", |app| {
         value_at(app, "out") == 0xBEEF
     });
+    // No reset: the count never goes back (a reset would restart it at 0),
+    // and it goes on from where it was. The new design may show its output
+    // before its first tick, so the count can still be the old one here.
     assert!(
-        app.world().resource::<SimBridge>().tick_count() > ticks,
-        "it kept running (no reset)"
+        app.world().resource::<SimBridge>().tick_count() >= ticks,
+        "the tick count was kept (no reset)"
     );
+    until(&mut app, "it keeps running", |app| {
+        app.world().resource::<SimBridge>().tick_count() > ticks
+    });
     assert!(feedback(&app).starts_with("Loaded prog.bin into \"rom\": 4 words"));
     let kind = app.world().get::<GateType>(rom).unwrap().kind.clone();
     assert_eq!(
