@@ -51,7 +51,10 @@ use crate::DEFAULT_WORKSPACE_EXT;
 use crate::sim::document::CircuitTests;
 use crate::sim::source::{self, Externals};
 use crate::sim::{CircuitDocument, CircuitLibrary, WorkspaceDocument, demos};
-use crate::storage::slots::{SharedSlots, Slot};
+use crate::storage::slots::{SharedSlots, Slot, StorageState};
+
+/// Why the browser store decides nothing yet.
+const STORAGE_OPENING: &str = "Browser storage is still opening; try again in a moment.";
 
 pub const WORKSPACE_MANIFEST_FILE: &str = "manifest.json";
 /// Format tag written to every manifest.
@@ -450,6 +453,18 @@ impl WorkspaceStore {
         matches!(self.kind, StoreKind::Browser { .. })
     }
 
+    /// Browser storage that has not been read yet: the mirror is empty
+    /// though saved workspaces may exist (and hide built-in ones), so
+    /// nothing is listed, read or decided from it until it has been read.
+    fn still_opening(&self) -> bool {
+        matches!(&self.kind, StoreKind::Browser { slots, .. }
+            if *slots.lock().state() == StorageState::Loading)
+    }
+
+    fn opening_error() -> io::Error {
+        io::Error::new(io::ErrorKind::WouldBlock, STORAGE_OPENING)
+    }
+
     fn dirs(&self) -> impl Iterator<Item = &Path> {
         let (dir, legacy) = match &self.kind {
             StoreKind::Files { dir, legacy } => (Some(dir.as_path()), legacy.as_deref()),
@@ -461,6 +476,9 @@ impl WorkspaceStore {
     /// Workspace names, sorted; a name in both folders (or saved and
     /// built in) is listed once.
     pub fn list(&self) -> io::Result<Vec<String>> {
+        if self.still_opening() {
+            return Err(Self::opening_error());
+        }
         let mut keys = HashSet::new();
         let mut names = Vec::new();
         if let StoreKind::Browser { slots, builtins } = &self.kind {
@@ -562,6 +580,9 @@ impl WorkspaceStore {
                 Some((folder, entry)) => read_workspace_at(&folder, &entry),
                 None => Err(not_found()),
             },
+            StoreKind::Browser { .. } if self.still_opening() => {
+                Err(WorkspaceError::Io(Self::opening_error()))
+            }
             StoreKind::Browser { .. } => match self.find_in_browser(name) {
                 Some(Found::Saved(slot)) => parse_workspace_text(&slot.name, &slot.text),
                 Some(Found::Builtin(name, text)) => parse_workspace_text(name, text),
@@ -572,6 +593,10 @@ impl WorkspaceStore {
 
     /// What is saved under `name`.
     pub fn stored(&self, name: &str) -> Stored {
+        // Not known yet: nothing may replace it.
+        if self.still_opening() {
+            return Stored::Unreadable;
+        }
         if !self.contains(name) {
             return Stored::Missing;
         }
@@ -882,6 +907,9 @@ pub fn import_workspace_file(
     bytes: &[u8],
 ) -> Result<ImportedWorkspace, String> {
     let cannot = |e: &dyn fmt::Display| format!("Cannot import \"{file_name}\": {e}");
+    if store.still_opening() {
+        return Err(cannot(&STORAGE_OPENING));
+    }
     let text = std::str::from_utf8(bytes)
         .map_err(|_| cannot(&"it is not a text file (a GateQuest workspace is JSON)"))?;
     let stem = file_name
@@ -1479,6 +1507,39 @@ mod tests {
         assert!(store.delete("mine").is_err());
         // Folders are not deleted from the game.
         assert!(WorkspaceStore::in_dir(temp_dir()).delete("x").is_err());
+    }
+
+    #[test]
+    fn nothing_is_decided_while_browser_storage_is_still_opening() {
+        let nes = workspace("nes");
+        let slots = SharedSlots::new(Slots::new(Box::new(NoPersist)));
+        let store = WorkspaceStore::in_browser(slots.clone(), builtins("nes", &nes));
+        // A saved copy may hide the built-in one: not known yet.
+        let err = store.read("nes").unwrap_err().to_string();
+        assert!(err.contains("still opening"), "{err}");
+        assert!(store.list().is_err());
+        assert_eq!(store.stored("nes"), Stored::Unreadable, "never overwritten");
+        assert!(store.availability().is_err());
+        assert!(
+            exit_save_plan(&store, "nes", nes.root.id, false, true, false).is_none(),
+            "no save on hide either"
+        );
+        let text = workspace_to_json("nes", &nes).unwrap();
+        assert!(import_workspace_file(&store, "nes.json", text.as_bytes()).is_err());
+
+        // Read: the player's copy wins.
+        let mut mine = nes.clone();
+        mine.root
+            .add(DocNode::labeled(GateKind::Output { w: 1 }, Vec2::ZERO, "Y"));
+        slots.lock().loaded(vec![(
+            name_key("nes"),
+            Slot {
+                name: "nes".into(),
+                text: workspace_to_json("nes", &mine).unwrap().into(),
+            },
+        )]);
+        assert_eq!(store.read("nes").unwrap().root.nodes.len(), 2);
+        assert_eq!(store.list().unwrap(), ["nes"]);
     }
 
     #[test]

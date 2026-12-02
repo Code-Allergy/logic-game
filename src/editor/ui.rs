@@ -538,8 +538,14 @@ pub fn editor_ui_system(
         editor_state.workspace_file_name = active.name.clone();
         *seen_active = Some(identity);
     }
+    // Not listed while it cannot be (browser storage still opening): the
+    // list says why, and is read again on the next frame.
+    let mut list_error = None;
     if editor_state.saved_workspaces.is_none() {
-        editor_state.saved_workspaces = Some(files.store().list().unwrap_or_default());
+        match files.store().list() {
+            Ok(names) => editor_state.saved_workspaces = Some(names),
+            Err(err) => list_error = Some(err.to_string()),
+        }
     }
 
     // ── Unsaved changes ────────────────────────────────────────────────
@@ -887,7 +893,7 @@ pub fn editor_ui_system(
             }
             match editor_state.saved_workspaces.as_deref() {
                 Some([]) | None => {
-                    ui.label("No saved workspaces yet.");
+                    ui.label(list_error.as_deref().unwrap_or("No saved workspaces yet."));
                 }
                 Some(saved) => {
                     for name in saved {
