@@ -986,12 +986,69 @@ fn edit_screen_params(ui: &mut egui::Ui, palette: &crate::theme::Palette, kind: 
     );
 }
 
-/// Edit the parameters of a kind. Returns the edited kind.
+/// Edit the parameters of a kind. Returns the edited kind if it changed.
 fn edit_kind_params(
     ui: &mut egui::Ui,
     palette: &crate::theme::Palette,
     kind: &GateKind,
-) -> GateKind {
+) -> Option<GateKind> {
+    // Memories are edited without copying their contents each frame (a
+    // cartridge's PRG ROM is half a million words).
+    match kind {
+        GateKind::Rom {
+            addr_bits,
+            w,
+            contents,
+        } => {
+            let mut bits = *addr_bits;
+            width_drag(
+                ui,
+                "Address bits",
+                &mut bits,
+                1..=logi_sim::netlist::MAX_ADDR_BITS,
+            );
+            return (bits != *addr_bits).then(|| GateKind::Rom {
+                addr_bits: bits,
+                w: *w,
+                contents: contents.clone(),
+            });
+        }
+        GateKind::Ram2 {
+            addr_bits,
+            w,
+            reads,
+            mask,
+            init,
+        } => {
+            let (mut bits, mut ports, mut per_bit) = (*addr_bits, *reads, *mask);
+            width_drag(
+                ui,
+                "Address bits",
+                &mut bits,
+                1..=logi_sim::netlist::MAX_ADDR_BITS,
+            );
+            width_drag(
+                ui,
+                "Read ports",
+                &mut ports,
+                1..=logi_sim::netlist::MAX_READ_PORTS,
+            );
+            ui.checkbox(&mut per_bit, "Per-bit write enable");
+            return (bits != *addr_bits || ports != *reads || per_bit != *mask).then(|| {
+                // Initial contents past the (new) address space are cut.
+                let mut init = init.clone();
+                init.truncate(1usize << bits);
+                GateKind::Ram2 {
+                    addr_bits: bits,
+                    w: *w,
+                    reads: ports,
+                    mask: per_bit,
+                    init,
+                }
+            });
+        }
+        _ => {}
+    }
     let mut k = kind.clone();
     match &mut k {
         GateKind::Screen { .. } => edit_screen_params(ui, palette, &mut k),
@@ -1051,44 +1108,100 @@ fn edit_kind_params(
                 width_drag(ui, "From width", from, 1..=to);
                 ui.checkbox(signed, "Sign extend");
             }
-            GateKind::Ram { addr_bits, .. } | GateKind::Rom { addr_bits, .. } => {
+            GateKind::Ram { addr_bits, .. } => {
                 width_drag(
                     ui,
                     "Address bits",
                     addr_bits,
                     1..=logi_sim::netlist::MAX_ADDR_BITS,
                 );
-            }
-            GateKind::Ram2 {
-                addr_bits,
-                reads,
-                mask,
-                init,
-                ..
-            } => {
-                width_drag(
-                    ui,
-                    "Address bits",
-                    addr_bits,
-                    1..=logi_sim::netlist::MAX_ADDR_BITS,
-                );
-                width_drag(
-                    ui,
-                    "Read ports",
-                    reads,
-                    1..=logi_sim::netlist::MAX_READ_PORTS,
-                );
-                ui.checkbox(mask, "Per-bit write enable");
-                // Initial contents past the (new) address space are cut.
-                init.truncate(1usize << *addr_bits);
-                if !init.is_empty() {
-                    ui.label(format!("Initial contents: {} words", init.len()));
-                }
             }
             _ => {}
         },
     }
-    k
+    (k != *kind).then_some(k)
+}
+
+/// A memory's contents in the inspector (a ROM, or a `Ram2`'s initial
+/// contents): how many words are set, and loading them from a file
+/// (`crate::editor::romload`): a picker in the browser, a typed path
+/// natively; a file dropped on the window goes to the selected memory
+/// too.
+fn memory_file_ui(
+    ui: &mut egui::Ui,
+    palette: &crate::theme::Palette,
+    editable: bool,
+    gate: Uuid,
+    kind: &GateKind,
+    editor: Option<&mut crate::editor::EditorState>,
+) {
+    use crate::editor::romload::{self, FileTarget};
+    let Some((addr_bits, w, rom)) = romload::memory_geometry(kind) else {
+        return;
+    };
+    let size = 1usize << addr_bits;
+    let set = romload::loaded_words(kind);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.label(caption(
+            palette,
+            if rom { "Contents" } else { "Initial contents" },
+        ));
+        ui.label(if set < size {
+            format!("{set} of {size} words set (the rest read 0)")
+        } else {
+            format!("All {size} words set")
+        });
+        let Some(editor) = editor.filter(|_| editable) else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label("Skip");
+            ui.add(egui::DragValue::new(&mut editor.rom_skip).suffix(" bytes"))
+                .on_hover_text("Leading bytes of the file to skip (16 for an iNES header)");
+        });
+        let target = FileTarget::Memory {
+            gate,
+            skip: editor.rom_skip,
+        };
+        let bytes = crate::mcp::memfile::width_bytes(w);
+        let order = if bytes == 1 {
+            "One byte a word".to_string()
+        } else {
+            format!("{bytes} bytes a word, low byte first")
+        };
+        let hint = format!(
+            "{order}. A longer file is cut at {size} words; a shorter one leaves the rest 0."
+        );
+        #[cfg(target_arch = "wasm32")]
+        if chunky_button(ui, palette, "Load from file…", false)
+            .on_hover_text(&hint)
+            .clicked()
+        {
+            romload::pick(target);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        ui.horizontal(|ui| {
+            let path = editor.rom_path.trim().to_string();
+            if ui
+                .add_enabled(!path.is_empty(), egui::Button::new("Load from file"))
+                .on_hover_text(&hint)
+                .clicked()
+            {
+                romload::read_path(target, std::path::Path::new(&path));
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut editor.rom_path)
+                    .hint_text("path/to/image.bin")
+                    .desired_width(f32::INFINITY),
+            );
+        });
+        ui.label(
+            egui::RichText::new(format!("{order}. Or drop a file on the window."))
+                .size(12.0)
+                .color(egui_color(palette.text_secondary)),
+        );
+    });
 }
 
 /// Kinds whose only parameter is their width (the inspector's width
@@ -1176,7 +1289,7 @@ pub fn ui_for_selected_gate(
     game_state: Res<State<crate::GameState>>,
     theme: Res<Theme>,
     active: Res<crate::sim::ActiveCircuit>,
-    editor: Option<ResMut<crate::editor::EditorState>>,
+    mut editor: Option<ResMut<crate::editor::EditorState>>,
     multi: Option<Res<crate::sim::MultiSelection>>,
 ) -> Result<(), BevyError> {
     // Several parts selected: the selection card stands in for the
@@ -1373,13 +1486,21 @@ pub fn ui_for_selected_gate(
                             let edited = ui
                                 .add_enabled_ui(editable, |ui| edit_kind_params(ui, &palette, &ty.kind))
                                 .inner;
-                            if edited != ty.kind {
+                            if let Some(edited) = edited {
                                 writers.kinds.write(SetGateKind {
                                     entity,
                                     kind: edited,
                                 });
                             }
                         }
+                        memory_file_ui(
+                            ui,
+                            &palette,
+                            editable,
+                            identity.uuid,
+                            &ty.kind,
+                            editor.as_deref_mut(),
+                        );
 
                         // Input drive.
                         if in_view && ty.kind.is_input() {
