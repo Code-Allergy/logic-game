@@ -38,7 +38,7 @@ module gb_timer (input clk, input ce, input res, input [7:0] d,
   wire new_b = d[2] & sel(d[1:0], cnt1);
   wire inc_w = (w_div & old_b) | (w_tac & old_b & ~new_b);
   always @(posedge clk) begin
-    if (res) begin
+    if (ce & res) begin
       cnt <= 14'd0; tima <= 8'd0; tma <= 8'd0; tac <= 3'd0; ovf <= 1'b0;
     end else if (ce) begin
       cnt <= w_div ? 14'd0 : cnt1;
@@ -110,7 +110,7 @@ endmodule
 // (ties in OAM order), which is the DMG's priority: `insert` puts `nw` in
 // after every slot whose X is not larger (`le`), moving the later ones
 // down. At the start of drawing, `load` gives the slot its row of pixels
-// (`data`: high and low bit planes, already mirrored for an X flip).
+// (`data`: high and low bit planes, the leftmost pixel in bit 0 of each).
 module gb_obj_slot (input clk, input clear, input insert, input le_prev,
                     input [23:0] nw, input [23:0] prev, input load, input [15:0] data,
                     input [7:0] px8,
@@ -125,10 +125,9 @@ module gb_obj_slot (input clk, input clear, input insert, input le_prev,
     if (load) bits <= data;
   end
   wire [7:0] dx = px8 - m[7:0];
-  wire [2:0] n = ~dx[2:0];
-  wire [7:0] lo = bits[7:0], hi = bits[15:8];
-  wire [1:0] col = {hi[n], lo[n]};
-  assign hit = m[23] & (dx < 8'd8) & (col != 2'd0);
+  wire [15:0] sh = bits >> dx[2:0];             // one shift for both planes
+  wire [1:0] col = {sh[8], sh[0]};
+  assign hit = m[23] & (dx[7:3] == 5'd0) & (col != 2'd0);
   assign pix = {m[22:21], col};
 endmodule
 
@@ -146,17 +145,18 @@ endmodule
 // Sprites are found in mode 2, one OAM entry per two dots, into ten slots
 // sorted by X; the first ten dots of mode 3 read their tile rows.
 //
-// `rw` is a CPU write of `wd` to register $FF40 + `ra`; `vram_we` and
+// Reset (sampled with `ce`) clears the registers, which turns the LCD off
+// and with it everything else. `rw` is a CPU write of `wd` to register $FF40 + `ra`; `vram_we` and
 // `oam_we` write the memories (the console qualifies all three with its
 // clock enable and muxes OAM DMA into the OAM port).
-module gb_ppu (input clk, input res,
+module gb_ppu (input clk, input ce, input res,
                input [3:0] ra, input [7:0] wd, input rw,
                input [12:0] va, input vram_we, input [7:0] oa, input [7:0] od, input oam_we,
                output reg [7:0] rq, output [7:0] vram_q, output [7:0] oam_q,
                output irq_vblank, output irq_stat,
                output [1:0] colour, output hsync, output vsync);
-  reg [7:0] lcdc, scy, scx, lyc, bgp, obp0, obp1, wy, wx;
-  reg [3:0] stat_en;
+  reg [7:0] lcdc, stat, scy, scx, lyc, bgp, obp0, obp1, wy, wx;
+  wire [3:0] stat_en = stat[6:3];     // interrupt on LYC, mode 2, 1, 0
   reg [8:0] dot;
   reg [7:0] line, wline;
   reg wy_hit, stat_prev;
@@ -174,28 +174,29 @@ module gb_ppu (input clk, input res,
 
   // ── Registers. ─────────────────────────────────────────────────────
   always @(posedge clk) begin
-    if (res) begin
+    if (ce & res) begin
       lcdc <= 8'd0; scy <= 8'd0; scx <= 8'd0; lyc <= 8'd0; bgp <= 8'd0; obp0 <= 8'd0;
-      obp1 <= 8'd0; wy <= 8'd0; wx <= 8'd0; stat_en <= 4'd0;
-    end else if (rw) case (ra)
-      4'h0: lcdc <= wd;
-      4'h1: stat_en <= wd[6:3];
-      4'h2: scy <= wd;
-      4'h3: scx <= wd;
-      4'h5: lyc <= wd;
-      4'h7: bgp <= wd;
-      4'h8: obp0 <= wd;
-      4'h9: obp1 <= wd;
-      4'hA: wy <= wd;
-      4'hB: wx <= wd;
-      default: ;
-    endcase
+      obp1 <= 8'd0; wy <= 8'd0; wx <= 8'd0; stat <= 8'd0;
+    end else begin
+      // (One enable per register, each an AND with `rw`: on the ticks
+      // between M-cycles `rw` is a constant 0 and they all fold away.)
+      if (rw & (ra == 4'h0)) lcdc <= wd;
+      if (rw & (ra == 4'h1)) stat <= wd;
+      if (rw & (ra == 4'h2)) scy <= wd;
+      if (rw & (ra == 4'h3)) scx <= wd;
+      if (rw & (ra == 4'h5)) lyc <= wd;
+      if (rw & (ra == 4'h7)) bgp <= wd;
+      if (rw & (ra == 4'h8)) obp0 <= wd;
+      if (rw & (ra == 4'h9)) obp1 <= wd;
+      if (rw & (ra == 4'hA)) wy <= wd;
+      if (rw & (ra == 4'hB)) wx <= wd;
+    end
   end
 
   // ── Timing. ────────────────────────────────────────────────────────
   wire line_end = dot == 9'd455;
   always @(posedge clk) begin
-    if (res | ~on) begin
+    if (~on) begin
       dot <= 9'd0; line <= 8'd0;
     end else if (line_end) begin
       dot <= 9'd0; line <= l[2] ? 8'd0 : line + 8'd1;
@@ -206,7 +207,7 @@ module gb_ppu (input clk, input res,
   wire lyc_eq = on & (ly == lyc);
   wire stat_line = (stat_en[3] & lyc_eq) | (stat_en[2] & (mode == 2'd2))
                  | (stat_en[1] & (mode == 2'd1)) | (stat_en[0] & on & (mode == 2'd0));
-  always @(posedge clk) stat_prev <= stat_line & ~res;
+  always @(posedge clk) stat_prev <= stat_line;
   assign irq_stat = stat_line & ~stat_prev;
   assign irq_vblank = on & l[1] & d[5];
 
@@ -229,9 +230,15 @@ module gb_ppu (input clk, input res,
   wire [15:0] vword = vram[va[12:1]];
   wire [31:0] oword = oam[oa[7:2]];
   wire [31:0] omask = 32'hFF << {oa[1:0], 3'd0};
+  // (Address and data are zeroed while nothing is written, so that the
+  // CPU's bus is not live on the ticks between M-cycles.)
+  wire [11:0] vwa = vram_we ? va[12:1] : 12'd0;
+  wire [15:0] vwd = ~vram_we ? 16'd0 : va[0] ? {wd, vword[7:0]} : {vword[15:8], wd};
+  wire [5:0] owa = oam_we ? oa[7:2] : 6'd0;
+  wire [31:0] owd = oam_we ? (oword & ~omask) | ({od, od, od, od} & omask) : 32'd0;
   always @(posedge clk) begin
-    if (vram_we) vram[va[12:1]] <= va[0] ? {wd, vword[7:0]} : {vword[15:8], wd};
-    if (oam_we) oam[oa[7:2]] <= (oword & ~omask) | ({od, od, od, od} & omask);
+    if (vram_we) vram[vwa] <= vwd;
+    if (oam_we) oam[owa] <= owd;
   end
   assign vram_q = va[0] ? vword[15:8] : vword[7:0];
   assign oam_q = oword >> {oa[1:0], 3'd0};
@@ -240,7 +247,7 @@ module gb_ppu (input clk, input res,
   // its own lines, only those it is shown on. ─────────────────────────
   wire win_line = lcdc[5] & wy_hit;
   always @(posedge clk) begin
-    if (res | ~on | (l[3] & d[5])) begin
+    if (~on | (l[3] & d[5])) begin
       wy_hit <= 1'b0; wline <= 8'd0;
     end else begin
       if (l[0] & d[8] & (line == wy)) wy_hit <= 1'b1;
@@ -296,7 +303,7 @@ module gb_ppu (input clk, input res,
   function [7:0] mirror(input [7:0] v);
     mirror = {v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]};
   endfunction
-  wire [15:0] fdata = fm[20] ? {mirror(fword[15:8]), mirror(fword[7:0])} : fword;
+  wire [15:0] fdata = fm[20] ? fword : {mirror(fword[15:8]), mirror(fword[7:0])};
   wire [9:0] ld = d[25] ? (10'd1 << fk) : 10'd0;
   gb_obj_slot s0 (clk, clear, insert, 1'b1, nw, 24'd0, ld[0], fdata, px8, c0, le[0], hit[0], p0);
   gb_obj_slot s1 (clk, clear, insert, le[0], nw, c0, ld[1], fdata, px8, c1, le[1], hit[1], p1);
@@ -327,6 +334,7 @@ endmodule
 // DMA, work RAM, high RAM and the start-up ROM, with the cartridge bus,
 // the buttons and the video signal as ports.
 //
+// `res` (the reset button) is sampled with `ce`: hold it for an M-cycle.
 // `keys`: bit 0 right, 1 left, 2 up, 3 down, 4 A, 5 B, 6 Select, 7 Start.
 // `cart_wr` is a write of `cart_d` at `cart_a` ($0000-$7FFF: the mapper's
 // registers; $A000-$BFFF: its RAM), already qualified with `ce`; `cart_q`
@@ -374,7 +382,7 @@ module gameboy (input clk, input ce, input res, input [7:0] keys, input [7:0] ca
   wire [7:0] io = ca[7:0];
   wire w_dma = wio & (io == 8'h46);
   always @(posedge clk) begin
-    if (res) begin
+    if (ce & res) begin
       dma_req <= 1'b0; dma_act <= 1'b0; dma_src <= 8'd0; dma_i <= 8'd0;
     end else if (ce) begin
       dma_req <= w_dma;
@@ -397,10 +405,15 @@ module gameboy (input clk, input ce, input res, input [7:0] keys, input [7:0] ca
   reg [7:0] hram [0:255];
   wire [7:0] vram_q, oam_q, ppu_q;
   wire oam_cpu = ce & cwr & c_oam & (ca[7:0] < 8'hA0);
+  wire wram_we = mwr & s_wram;
+  wire [12:0] wram_wa = wram_we ? ma[12:0] : 13'd0;
+  wire [7:0] wram_wd = wram_we ? cdo : 8'd0;
+  wire [7:0] hram_wa = wio ? io : 8'd0;
+  wire [7:0] hram_wd = wio ? cdo : 8'd0;
   always @(posedge clk) begin
-    if (mwr & s_wram) wram[ma[12:0]] <= cdo;
-    if (wio) hram[io] <= cdo;
-    if (res) boot_off <= 1'b0;
+    if (wram_we) wram[wram_wa] <= wram_wd;
+    if (wio) hram[hram_wa] <= hram_wd;
+    if (ce & res) boot_off <= 1'b0;
     else if (wio & (io == 8'h50) & cdo[0]) boot_off <= 1'b1;
   end
   assign cart_a = ma;
@@ -416,7 +429,7 @@ module gameboy (input clk, input ce, input res, input [7:0] keys, input [7:0] ca
 
   // ── The PPU. ───────────────────────────────────────────────────────
   wire vbl_irq, stat_irq;
-  gb_ppu ppu (.clk(clk), .res(res), .ra(io[3:0]), .wd(cdo), .rw(wio & (io[7:4] == 4'h4)),
+  gb_ppu ppu (.clk(clk), .ce(ce), .res(res), .ra(io[3:0]), .wd(cdo), .rw(wio & (io[7:4] == 4'h4)),
               .va(va), .vram_we(ce & cwr & c_vram & ~dma_vid),
               .oa(dma_act ? dma_i : ca[7:0]), .od(dma_act ? (dma_vram ? vram_q : mq) : cdo),
               .oam_we(dma_act ? ce : oam_cpu),
@@ -440,7 +453,7 @@ module gameboy (input clk, input ce, input res, input [7:0] keys, input [7:0] ca
   wire [3:0] low = ~((p1sel[0] ? 4'd0 : keys[3:0]) | (p1sel[1] ? 4'd0 : keys[7:4]));
   wire joy_irq = |(low_prev & ~low);
   always @(posedge clk) begin
-    if (res) begin p1sel <= 2'd0; low_prev <= 4'hF; end
+    if (ce & res) begin p1sel <= 2'd0; low_prev <= 4'hF; end
     else if (ce) begin
       low_prev <= low;
       if (wio & (io == 8'h00)) p1sel <= cdo[5:4];
@@ -455,7 +468,7 @@ module gameboy (input clk, input ce, input res, input [7:0] keys, input [7:0] ca
   wire w_sc = wio & (io == 8'h02);
   wire ser_done = sc7 & sc0 & (scnt == 10'd1023);
   always @(posedge clk) begin
-    if (res) begin sb <= 8'd0; sc7 <= 1'b0; sc0 <= 1'b0; scnt <= 10'd0; end
+    if (ce & res) begin sb <= 8'd0; sc7 <= 1'b0; sc0 <= 1'b0; scnt <= 10'd0; end
     else if (ce) begin
       if (wio & (io == 8'h01)) sb <= cdo;
       if (w_sc) begin sc7 <= cdo[7]; sc0 <= cdo[0]; scnt <= 10'd0; end
@@ -472,7 +485,7 @@ module gameboy (input clk, input ce, input res, input [7:0] keys, input [7:0] ca
   assign req = {ce & joy_irq, ce & ser_done, ce & tim_irq, stat_irq, vbl_irq};
   wire w_if = wio & (io == 8'h0F);
   always @(posedge clk) begin
-    if (res) begin iflag <= 5'd0; ie <= 8'd0; end
+    if (ce & res) begin iflag <= 5'd0; ie <= 8'd0; end
     else begin
       iflag <= ((w_if ? cdo[4:0] : iflag) | req) & ~(ce ? iack : 5'd0);
       if (wio & (io == 8'hFF)) ie <= cdo;

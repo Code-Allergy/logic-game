@@ -1311,6 +1311,40 @@ fn harte_cases_take_the_sm83_cycle_kinds() {
     );
 }
 
+/// The committed Game Boy workspace builds, and its start-up ROM leaves
+/// the registers as the DMG's boot ROM does on its way into the cartridge
+/// (44 M-cycles of four ticks, then the cartridge's first instruction).
+#[test]
+fn the_committed_game_boy_boots_into_its_cartridge() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("gb/workspace");
+    let ws = suite::read_workspace(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let mut rig = Rig::build(&ws, Place::Root).unwrap_or_else(|e| panic!("{e}"));
+    let reg = |rig: &mut Rig, name: &str| {
+        let t = rig
+            .target(&format!("gb/cpu/{name}_reg"))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        rig.peek(&t)
+    };
+    rig.run(4 * 44);
+    assert_eq!(reg(&mut rig, "pc"), 0x0100);
+    for (name, want) in [
+        ("a", 0x01),
+        ("f", 0xB0),
+        ("b", 0x00),
+        ("c", 0x13),
+        ("d", 0x00),
+        ("e", 0xD8),
+        ("h", 0x01),
+        ("l", 0x4D),
+        ("sp", 0xFFFE),
+    ] {
+        assert_eq!(reg(&mut rig, name), want, "{name}");
+    }
+    // The cartridge runs: a frame later the program counter has moved on.
+    rig.run(70_224);
+    assert_ne!(reg(&mut rig, "pc"), 0x0100);
+}
+
 /// The example configs for the 6502 are configs the runner reads.
 #[test]
 fn the_example_configs_for_the_6502_parse() {

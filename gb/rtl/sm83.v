@@ -431,16 +431,16 @@ module sm83 (input clk, input ce, input res, input [7:0] din, input [4:0] irq,
 
   assign sync = fetch & ~cb & ~halted;
 
-  // Reset clears the sequencing state; the data registers keep theirs.
-  wire en = ce | res;
-  sm83_r16 pc_reg (clk, en, res ? 16'd0 : pc_n, pc);
-  sm83_r3 m_reg (clk, en, res ? 3'd0 : m_n, m);
-  sm83_r1 cb_reg (clk, en, ~res & cb_n, cb);
-  sm83_r1 ime_reg (clk, en, ~res & ime_n, ime);
-  sm83_r1 ei_reg (clk, en, ~res & ei_n, ei);
-  sm83_r1 halted_reg (clk, en, ~res & halted_n, halted);
-  sm83_r1 isr_reg (clk, en, ~res & isr_n, isr);
-  sm83_r1 hbug_reg (clk, en, ~res & hbug_n, hbug);
+  // Reset (sampled with `ce`, so that nothing here is live between
+  // M-cycles) clears the sequencing state; the data registers keep theirs.
+  sm83_r16 pc_reg (clk, ce, res ? 16'd0 : pc_n, pc);
+  sm83_r3 m_reg (clk, ce, res ? 3'd0 : m_n, m);
+  sm83_r1 cb_reg (clk, ce, ~res & cb_n, cb);
+  sm83_r1 ime_reg (clk, ce, ~res & ime_n, ime);
+  sm83_r1 ei_reg (clk, ce, ~res & ei_n, ei);
+  sm83_r1 halted_reg (clk, ce, ~res & halted_n, halted);
+  sm83_r1 isr_reg (clk, ce, ~res & isr_n, isr);
+  sm83_r1 hbug_reg (clk, ce, ~res & hbug_n, hbug);
   sm83_r8 ir_reg (clk, ce, ir_n, ir);
   sm83_r8 a_reg (clk, ce, a_n, a);
   sm83_r8 f_reg (clk, ce, f_n, f);

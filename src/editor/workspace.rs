@@ -545,10 +545,13 @@ pub fn exit_save_plan(
 
 /// Workspaces built into the web build, which has no file system: listed
 /// and opened like saved ones (saving them is still unavailable). The NES
-/// is the committed `nes` workspace, with nestest in its NROM cartridge.
+/// is the committed `nes` workspace, with nestest in its NROM cartridge;
+/// the Game Boy the committed `gb` workspace, with Libbet in its slot.
 #[cfg(target_arch = "wasm32")]
-pub const WEB_WORKSPACES: &[(&str, &str)] =
-    &[("nes", include_str!("../../nes/workspace/manifest.json"))];
+pub const WEB_WORKSPACES: &[(&str, &str)] = &[
+    ("nes", include_str!("../../nes/workspace/manifest.json")),
+    ("gb", include_str!("../../gb/workspace/manifest.json")),
+];
 #[cfg(not(target_arch = "wasm32"))]
 pub const WEB_WORKSPACES: &[(&str, &str)] = &[];
 
