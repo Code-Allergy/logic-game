@@ -69,6 +69,11 @@ pub struct Outcome {
     pub text: String,
     /// An `expect`, `until` or `compare` failed.
     pub failed: bool,
+    /// Comparisons that ended before their last expected row was recorded
+    /// (the run ended, or another recording or comparison began): what
+    /// was compared matched, the rest was never checked. An experiment
+    /// reads the line; a stored test fails on it (`testing::run_test`).
+    pub unfinished: Vec<String>,
 }
 
 /// An expression with the signals its names read.
@@ -761,9 +766,28 @@ struct Recording {
     /// The next expected row.
     at: usize,
     compared: Vec<String>,
+    /// See [`Outcome::unfinished`].
+    unfinished: Vec<String>,
 }
 
 impl Recording {
+    /// End a comparison that has expected rows left, saying so (`ended`:
+    /// why). Its rows are those of the recording it was given for, so it
+    /// does not go on into another.
+    fn stop_comparing(&mut self, text: &mut String, ended: &str) {
+        let Some(expected) = self.expected.take() else {
+            return;
+        };
+        let line = format!(
+            "compared {} of {} rows of {}: all match so far ({ended})",
+            self.at,
+            expected.rows.len(),
+            expected.what
+        );
+        let _ = writeln!(text, "{line}");
+        self.unfinished.push(line);
+    }
+
     /// Say what was compared and recorded, then forget the rows: the next
     /// `record` step starts a recording of its own, with its own columns.
     /// `ended` says why a comparison stopped short, if it may have.
@@ -771,14 +795,8 @@ impl Recording {
         for line in self.compared.drain(..) {
             let _ = writeln!(text, "{line}");
         }
-        if let (Some(expected), Some(ended)) = (&self.expected, ended) {
-            let _ = writeln!(
-                text,
-                "compared {} of {} rows of {}: all match so far ({ended})",
-                self.at,
-                expected.rows.len(),
-                expected.what
-            );
+        if let Some(ended) = ended {
+            self.stop_comparing(text, ended);
         }
         if self.rows > 0 {
             let _ = writeln!(text, "recorded {} rows:", self.rows);
@@ -1093,6 +1111,8 @@ impl Runner<'_> {
                 rec.when = when;
             }
             Step::Compare(expected) => {
+                self.recording
+                    .stop_comparing(&mut self.out, "another comparison began");
                 self.recording.expected = Some(expected);
                 self.recording.at = 0;
             }
@@ -1227,5 +1247,10 @@ pub fn run(state: &mut RunState, script: &Map<String, Value>) -> Result<Outcome,
         }
         None => text.push_str("ok\n"),
     }
-    Ok(Outcome { text, failed })
+    let unfinished = std::mem::take(&mut runner.recording.unfinished);
+    Ok(Outcome {
+        text,
+        failed,
+        unfinished,
+    })
 }

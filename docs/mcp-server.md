@@ -486,6 +486,12 @@ rows before it (and the differing one):
   ...
 ```
 
+A comparison that has expected rows left when the run ends, or when
+another `record` or `compare` step begins, matched only so far: the
+result says `compared 1 of 2 rows ...: all match so far`. An experiment
+is not failed by it; a stored `script` test is, since rows it expects
+were never checked.
+
 **Results.** The result holds what `read` and `until` saw, the first and
 last five recorded rows with their count, the comparison's verdict, the
 tick reached, and `ok` or `FAILED` with the step. All recorded rows go to
