@@ -351,13 +351,17 @@ the only clock, and it counts instructions, not seconds.
 The workspace is generated (`riscv/gen/`), like the NES. `python3
 riscv/gen/build.py --rom riscv/sw/build/snake.bin` writes the chips
 through the game's MCP server, runs every stored test and saves
-`riscv/workspace/manifest.json`.
+`riscv/workspace/manifest.json`. It builds in a folder of its own
+(`riscv/build/data`, emptied on every run), never in `.gatequest` or your
+saved workspaces: the copy `rom.py install` gave you is yours to edit.
 
 - Every chip stores its own tests (the ALU against a table from a
   reference model, the decoder on every class, and so on): the MCP
   server's `test` runs them.
 - The official RISC-V instruction tests (`riscv-tests`, `rv32ui`) run on
   the whole computer: `riscv/tests/README.md`.
+- `riscv/tests/games.py` plays the two games on the model and checks the
+  cases a casual game misses.
 - `riscv/model/rv32.py` is a reference model of the machine in Python. It
   runs any `.bin`: `python3 riscv/model/rv32.py riscv/sw/build/hello.bin`.
 

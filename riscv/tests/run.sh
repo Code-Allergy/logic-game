@@ -30,5 +30,8 @@ for cfg in "$here"/build/*.json; do
   esac
   echo "$name: $line"
 done
+# The games, played on the reference model (riscv/tests/games.py).
+total=$((total + 1))
+if python3 "$here/games.py"; then pass=$((pass + 1)); else failed="$failed games"; fi
 echo "$pass of $total suites passed"
 [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }

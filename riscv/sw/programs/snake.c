@@ -70,7 +70,16 @@ static int step(void) {
   int old = body[(head + CELLS - 1) % CELLS];
   int cell = old + dx + dy * COLS;
   uint8_t what = board[cell];
-  if (what == WALL || what == SNAKE) return 0;
+  if (what == WALL) return 0;
+  /* The cell the tail is in is free to enter: the tail leaves it in this
+   * same step (unless the snake grows, but then the head is on food). */
+  if (what == SNAKE && cell != body[tail]) return 0;
+  /* The tail goes first, so that clearing it cannot erase the new head. */
+  if (what != FOOD) {
+    board[body[tail]] = EMPTY;
+    draw_cell(body[tail], BLACK);
+    tail = (tail + 1) % CELLS;
+  }
   body[head] = cell;
   head = (head + 1) % CELLS;
   board[cell] = SNAKE;
@@ -82,10 +91,6 @@ static int step(void) {
     if (score > best) best = score;
     draw_score();
     place_food();
-  } else {
-    board[body[tail]] = EMPTY;
-    draw_cell(body[tail], BLACK);
-    tail = (tail + 1) % CELLS;
   }
   return 1;
 }

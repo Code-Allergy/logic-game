@@ -222,7 +222,12 @@ Verification, all re-runnable:
 | stored tests | `python3 riscv/gen/build.py` (the MCP server's `test`), and `cargo test the_committed_riscv_workspace` in CI | 57 of 57 in 30 circuits |
 | rv32ui | `riscv/tests/build.sh && riscv/tests/run.sh` | 40 of 40, also with `--unoptimized` |
 | co-simulation | the same scripts (`cosim-*`): the PC of every instruction against the model | 3 of 3 (hello 6923, selftest 7475, hello_rs 86 951 instructions) |
+| games | `riscv/tests/games.py` (run by `run.sh`): the snake's head into its departing tail cell, a row clearing in `blocks`, on the model | 2 of 2 |
 | layout | `riscv/gen/check_layout.py` (run by `build.py`) | no overlaps, all on the grid |
+
+`build.py` works in `riscv/build/data`, a data folder of its own that it
+empties on every run; it never touches `.gatequest` or the player's
+workspaces (where `rom.py install` puts the copy to play with).
 
 The root's stored tests run `selftest`, `hello`, `hello_rs` to their halt
 and `plasma` for 250 000 ticks, and compare the console bytes, the PC,

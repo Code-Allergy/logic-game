@@ -9,8 +9,10 @@ The server binary is `$GATEQUEST_MCP`, else the release or debug build in
 
     cargo build --release -p gate_quest --features mcp --bin gatequest-mcp
 
-Workspaces go in `$GATEQUEST_DATA_DIR` (default `.gatequest` at the
-repository root, which git ignores).
+Workspaces go in the `data_dir` given to `Server`, else in
+`$GATEQUEST_DATA_DIR` (default `.gatequest` at the repository root, which
+git ignores). A script that deletes or overwrites workspaces must give a
+folder of its own, as riscv/gen/build.py does.
 """
 
 import json

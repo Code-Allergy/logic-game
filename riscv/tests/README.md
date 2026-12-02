@@ -40,7 +40,17 @@ write the PC of every instruction of `selftest`, `hello` and `hello_rs`,
 and the runner's `nestest` kind checks that the circuit executes the
 same instructions in the same order, to the halt.
 
+## The games
+
+`games.py` plays `snake` and `blocks` on the model, holding keys by what
+the screen shows, and checks two things a random game seldom shows: the
+snake's head may enter the cell its tail is leaving (down, left, up with
+the four-cell snake of a new game), and a full row of `blocks` clears
+and brings the rows above it down (the well is written into the model's
+RAM so that the falling piece completes the last row). `run.sh` runs it
+last; it needs only Python and the built programs.
+
 ## Results
 
 40 of 40 `rv32ui` programs and the 3 traces pass, with the simulator's
-optimising passes on and off.
+optimising passes on and off, and both game checks pass.

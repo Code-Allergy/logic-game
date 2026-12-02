@@ -5,8 +5,10 @@
 
 1. writes the `edit` requests into riscv/build/ (cpu.json, computer.json,
    tests.json);
-2. starts the gatequest MCP server (riscv/gen/mcp.py says which binary),
-   makes a new workspace `riscv` and applies them;
+2. starts the gatequest MCP server (riscv/gen/mcp.py says which binary)
+   on a data folder of its own, riscv/build/data (never the player's, and
+   never .gatequest, where `rom.py install` puts the copy to play with),
+   makes a new workspace `riscv` there and applies them;
 3. puts a program in the ROM (`--rom`, default: none, an empty ROM halts);
 4. runs every stored test;
 5. saves, copies the saved file to riscv/workspace/manifest.json and
@@ -32,6 +34,10 @@ import rv32  # noqa: E402
 
 BUILD = os.path.join(ROOT, "riscv", "build")
 SW = os.path.join(ROOT, "riscv", "sw", "build")
+# The server's data folder for this build: generated output, emptied on
+# every run. It is ours alone: `GATEQUEST_DATA_DIR` is not consulted, so a
+# build can never touch a folder that holds somebody's saved workspaces.
+DATA = os.path.join(BUILD, "data")
 
 
 def image(name):
@@ -82,9 +88,9 @@ def main():
     with open(os.path.join(BUILD, "tests.json"), "w") as f:
         json.dump({"edits": [{"circuit": "main", "ops": [{"tests": tests}]}]}, f)
 
-    with mcp.Server() as gq:
-        # The server's copy is build output: start from nothing each time.
-        shutil.rmtree(os.path.join(gq.data_dir, "workspaces", "riscv"), ignore_errors=True)
+    shutil.rmtree(DATA, ignore_errors=True)
+    os.makedirs(DATA)
+    with mcp.Server(data_dir=DATA) as gq:
         print(gq.call("workspace", action="new", name="riscv", discard=True))
         for request in ("cpu", "computer", "tests"):
             print(gq.call("edit", file=os.path.join(BUILD, request + ".json")))
