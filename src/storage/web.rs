@@ -94,9 +94,20 @@ fn try_open(slots: SharedSlots) -> Result<(), String> {
     });
     request.set_onupgradeneeded(Some(on_upgrade.unchecked_ref()));
 
+    // One function for both outcomes: a `once` closure is freed when it
+    // runs, and exactly one of `success` and `error` fires.
     let opened = request.clone();
-    let read_slots = slots.clone();
-    let on_success = Closure::once_into_js(move |_: Event| {
+    let on_outcome = Closure::once_into_js(move |event: Event| {
+        if event.type_() == "error" {
+            let reason = match opened.error() {
+                Ok(Some(e)) => describe_dom(&e),
+                _ => "the browser could not open its database".to_string(),
+            };
+            warn!("Browser storage is not available: {reason}");
+            slots.lock().unavailable(reason);
+            return;
+        }
+        let read_slots = slots.clone();
         let result = opened.result().map_err(|e| describe(&e)).and_then(|db| {
             let db: IdbDatabase = db.unchecked_into();
             read_all(&db, read_slots.clone())?;
@@ -108,18 +119,8 @@ fn try_open(slots: SharedSlots) -> Result<(), String> {
             read_slots.lock().unavailable(reason);
         }
     });
-    request.set_onsuccess(Some(on_success.unchecked_ref()));
-
-    let failed = request.clone();
-    let on_error = Closure::once_into_js(move |_: Event| {
-        let reason = match failed.error() {
-            Ok(Some(e)) => describe_dom(&e),
-            _ => "the browser could not open its database".to_string(),
-        };
-        warn!("Browser storage is not available: {reason}");
-        slots.lock().unavailable(reason);
-    });
-    request.set_onerror(Some(on_error.unchecked_ref()));
+    request.set_onsuccess(Some(on_outcome.unchecked_ref()));
+    request.set_onerror(Some(on_outcome.unchecked_ref()));
     Ok(())
 }
 
@@ -129,8 +130,13 @@ fn read_all(db: &IdbDatabase, slots: SharedSlots) -> Result<(), String> {
     let store = tx.object_store(STORE).map_err(|e| describe(&e))?;
     let keys = store.get_all_keys().map_err(|e| describe(&e))?;
     let values = store.get_all().map_err(|e| describe(&e))?;
-    let done = slots.clone();
-    let on_complete = Closure::once_into_js(move |_: Event| {
+    // One function for both outcomes (see `try_open`).
+    let finished = tx.clone();
+    let on_outcome = Closure::once_into_js(move |event: Event| {
+        if event.type_() != "complete" {
+            slots.lock().unavailable(tx_error(&finished));
+            return;
+        }
         let array = |r: &web_sys::IdbRequest| {
             r.result()
                 .map(|v| Array::from(&v))
@@ -160,14 +166,10 @@ fn read_all(db: &IdbDatabase, slots: SharedSlots) -> Result<(), String> {
             "Browser storage: {} saved workspace(s) read from IndexedDB",
             entries.len()
         );
-        done.lock().loaded(entries);
+        slots.lock().loaded(entries);
     });
-    tx.set_oncomplete(Some(on_complete.unchecked_ref()));
-    let aborted = tx.clone();
-    let on_abort = Closure::once_into_js(move |_: Event| {
-        slots.lock().unavailable(tx_error(&aborted));
-    });
-    tx.set_onabort(Some(on_abort.unchecked_ref()));
+    tx.set_oncomplete(Some(on_outcome.unchecked_ref()));
+    tx.set_onabort(Some(on_outcome.unchecked_ref()));
     Ok(())
 }
 
@@ -226,11 +228,19 @@ fn write(seq: u64, key: &str, slot: Option<&Slot>) -> Result<(), String> {
                 store.delete(&key).map_err(|e| describe(&e))?;
             }
         }
-        let on_complete = Closure::once_into_js(move |_: Event| finish(seq, Ok(())));
-        tx.set_oncomplete(Some(on_complete.unchecked_ref()));
-        let aborted = tx.clone();
-        let on_abort = Closure::once_into_js(move |_: Event| finish(seq, Err(tx_error(&aborted))));
-        tx.set_onabort(Some(on_abort.unchecked_ref()));
+        // One function for both outcomes: exactly one of `complete` and
+        // `abort` fires, and a `once` closure is freed when it runs (two
+        // closures would leak the one never called, with the transaction).
+        let finished = tx.clone();
+        let on_outcome = Closure::once_into_js(move |event: Event| {
+            if event.type_() == "complete" {
+                finish(seq, Ok(()));
+            } else {
+                finish(seq, Err(tx_error(&finished)));
+            }
+        });
+        tx.set_oncomplete(Some(on_outcome.unchecked_ref()));
+        tx.set_onabort(Some(on_outcome.unchecked_ref()));
         Ok(())
     })
 }
@@ -315,33 +325,38 @@ pub fn pick_file(purpose: &str, accept: &str) -> Result<(), String> {
 
     let purpose = purpose.to_string();
     let chosen = input.clone();
-    let on_change = Closure::once_into_js(move |_: Event| {
-        let file = chosen.files().and_then(|files| files.get(0));
+    // One function for `change` and `cancel` (one of them fires), freed
+    // when it runs.
+    let on_outcome = Closure::once_into_js(move |event: Event| {
+        let file = (event.type_() == "change")
+            .then(|| chosen.files().and_then(|files| files.get(0)))
+            .flatten();
         chosen.remove();
         let Some(file) = file else { return };
         let name = file.name();
-        let failed = purpose.clone();
-        let on_read = Closure::<dyn FnMut(JsValue)>::new(move |buffer: JsValue| {
-            file_io::deliver(
-                &purpose,
+        // And one for the read's outcome, given to `then` as both
+        // handlers: the buffer, or the error.
+        let on_read = Closure::once_into_js(move |value: JsValue| {
+            let file = if value.is_instance_of::<js_sys::ArrayBuffer>() {
                 Ok(PickedFile {
-                    name: name.clone(),
-                    bytes: Uint8Array::new(&buffer).to_vec(),
-                }),
-            );
+                    name,
+                    bytes: Uint8Array::new(&value).to_vec(),
+                })
+            } else {
+                Err(describe(&value))
+            };
+            file_io::deliver(&purpose, file);
         });
-        let on_fail = Closure::<dyn FnMut(JsValue)>::new(move |e: JsValue| {
-            file_io::deliver(&failed, Err(describe(&e)));
-        });
-        let _ = file.array_buffer().then2(&on_read, &on_fail);
-        // One of them runs once, later.
-        on_read.forget();
-        on_fail.forget();
+        let promise = file.array_buffer();
+        let then = Reflect::get(&promise, &JsValue::from_str("then"))
+            .ok()
+            .and_then(|f| f.dyn_into::<js_sys::Function>().ok());
+        if let Some(then) = then {
+            let _ = then.call2(&promise, &on_read, &on_read);
+        }
     });
-    input.set_onchange(Some(on_change.unchecked_ref()));
-    let cancelled = input.clone();
-    let on_cancel = Closure::once_into_js(move |_: Event| cancelled.remove());
-    let _ = input.add_event_listener_with_callback("cancel", on_cancel.unchecked_ref());
+    input.set_onchange(Some(on_outcome.unchecked_ref()));
+    let _ = input.add_event_listener_with_callback("cancel", on_outcome.unchecked_ref());
     input.click();
     Ok(())
 }
