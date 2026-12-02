@@ -95,18 +95,7 @@ pub fn read(spec: &Value, width: u8) -> Result<Load, String> {
                 hex_words(&String::from_utf8_lossy(&bytes))
                     .map_err(|e| format!("{}: {e}", path.display()))?
             } else {
-                let n = word_bytes
-                    .unwrap_or(usize::from(width).div_ceil(8))
-                    .clamp(1, 8);
-                bytes
-                    .chunks(n)
-                    .map(|chunk| {
-                        chunk.iter().enumerate().fold(0u64, |word, (i, &b)| {
-                            let shift = if big_endian { chunk.len() - 1 - i } else { i };
-                            word | u64::from(b) << (8 * shift)
-                        })
-                    })
-                    .collect()
+                binary_words(&bytes, word_bytes.unwrap_or(width_bytes(width)), big_endian)
             }
         }
         (None, Some(Value::Array(items))) => items
@@ -152,6 +141,28 @@ pub fn read(spec: &Value, width: u8) -> Result<Load, String> {
         ));
     }
     Ok(Load { words, at })
+}
+
+/// Bytes a word of `width` bits takes in a binary image: as many as
+/// hold it (1 for widths up to 8, 2 up to 16, ...).
+pub fn width_bytes(width: u8) -> usize {
+    usize::from(width).div_ceil(8).clamp(1, 8)
+}
+
+/// Cut a binary image into words of `word_bytes` bytes (1 to 8), least
+/// significant byte first unless `big_endian`. A short last chunk is one
+/// word of the bytes there are (its missing high bytes are 0).
+pub fn binary_words(bytes: &[u8], word_bytes: usize, big_endian: bool) -> Vec<u64> {
+    let n = word_bytes.clamp(1, 8);
+    bytes
+        .chunks(n)
+        .map(|chunk| {
+            chunk.iter().enumerate().fold(0u64, |word, (i, &b)| {
+                let shift = if big_endian { chunk.len() - 1 - i } else { i };
+                word | u64::from(b) << (8 * shift)
+            })
+        })
+        .collect()
 }
 
 fn hex_words(text: &str) -> Result<Vec<u64>, String> {

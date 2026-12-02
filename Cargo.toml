@@ -102,6 +102,27 @@ embed-resource = "3"
 # feature above.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 logi-sim = { path = "logi-sim", features = ["jit"] }
+# Files from the page (a ROM image, a cartridge): a hidden file input and
+# drops, read with a FileReader (src/editor/romload.rs). Already in the
+# tree through Bevy and winit; listed for their features.
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "DataTransfer",
+    "Document",
+    "DragEvent",
+    "Element",
+    "Event",
+    "EventTarget",
+    "File",
+    "FileList",
+    "FileReader",
+    "HtmlElement",
+    "HtmlInputElement",
+    "Node",
+    "Window",
+] }
 
 # The browser benchmark (`examples/web_sim_bench.rs`).
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
