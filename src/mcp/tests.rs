@@ -5,6 +5,7 @@ mod chips;
 mod compiled;
 mod expand;
 mod poke;
+mod riscv;
 mod sim;
 mod suite;
 
