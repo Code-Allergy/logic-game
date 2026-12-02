@@ -46,6 +46,8 @@ pub enum Kind {
     Nestest,
     Klaus,
     Blargg,
+    Serial,
+    Image,
 }
 
 impl Kind {
@@ -55,6 +57,8 @@ impl Kind {
             Kind::Nestest => "nestest",
             Kind::Klaus => "klaus",
             Kind::Blargg => "blargg",
+            Kind::Serial => "serial",
+            Kind::Image => "image",
         }
     }
 }
@@ -151,6 +155,15 @@ pub struct Config {
     pub success: Option<u64>,
     /// Blargg: where the status byte is.
     pub status_at: u64,
+    /// Serial: the signal that counts the bytes logged into `memory`, and
+    /// the byte runs that end the program as passed or failed.
+    pub count: Option<String>,
+    pub pass: Vec<u8>,
+    pub fail: Vec<u8>,
+    /// Image: the expression that ends the program, and the file the
+    /// words of `memory` are compared with (one byte per word).
+    pub done: Option<String>,
+    pub expect: Option<PathBuf>,
 }
 
 /// What a run may do, from the command line.
@@ -166,6 +179,9 @@ pub struct RunOptions {
     pub stop_after: Option<usize>,
     /// Compile with function matching, word lifting and word cleanup off.
     pub unoptimized: bool,
+    /// Run program suites on the JIT (`SimOptions::jit`; the interpreter
+    /// where the build has no JIT). The results are the same.
+    pub jit: bool,
 }
 
 impl Default for RunOptions {
@@ -176,6 +192,7 @@ impl Default for RunOptions {
             limit: None,
             stop_after: None,
             unoptimized: false,
+            jit: false,
         }
     }
 }
@@ -219,6 +236,22 @@ fn pairs<T>(
             ))
         })
         .collect()
+}
+
+/// A run of bytes: a text (its UTF-8 bytes) or a list of byte values.
+fn bytes_of(v: Option<Value>, what: &str) -> Result<Vec<u8>, String> {
+    match v {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::String(s)) => Ok(s.into_bytes()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|v| match number(v)? {
+                b @ 0..=255 => Ok(b as u8),
+                b => Err(format!("\"{what}\": {b} is not a byte")),
+            })
+            .collect(),
+        Some(_) => Err(format!("\"{what}\" takes a text or a list of bytes")),
+    }
 }
 
 fn text(v: &Value, what: &str) -> Result<String, String> {
@@ -276,8 +309,14 @@ impl Config {
             Some("nestest") => Kind::Nestest,
             Some("klaus") => Kind::Klaus,
             Some("blargg") => Kind::Blargg,
+            Some("serial") => Kind::Serial,
+            Some("image") => Kind::Image,
             _ => {
-                return Err("\"kind\" is \"harte\", \"nestest\", \"klaus\" or \"blargg\"".into());
+                return Err(
+                    "\"kind\" is \"harte\", \"nestest\", \"klaus\", \"blargg\", \"serial\" or \
+                     \"image\""
+                        .into(),
+                );
             }
         };
         let opt_text =
@@ -485,12 +524,17 @@ impl Config {
         let pc = opt_text(&mut map, "pc")?.unwrap_or_else(|| "pc".into());
         let success = opt_number(&mut map, "success")?;
         let status_at = opt_number(&mut map, "status_at")?.unwrap_or(0x6000);
+        let count = opt_text(&mut map, "count")?;
+        let pass = bytes_of(map.shift_remove("pass"), "pass")?;
+        let fail = bytes_of(map.shift_remove("fail"), "fail")?;
+        let done = opt_text(&mut map, "done")?;
+        let expect = opt_text(&mut map, "expect")?.map(path);
         unknown(
             &map,
             "the config",
             "kind, circuit, signals, registers, fixed, ignore, memory, bus, inputs, timing, \
              start, cases, chunk, boundary, max_cycles, log, record, compare, cycle_column, pc, \
-             success, status_at",
+             success, status_at, count, pass, fail, done, expect",
         )?;
 
         match kind {
@@ -519,6 +563,24 @@ impl Config {
                     );
                 }
             }
+            Kind::Serial => {
+                if memory.is_none() || count.is_none() || pass.is_empty() {
+                    return Err(
+                        "a serial suite needs \"memory\" (the log of bytes sent), \"count\" \
+                         (the signal that counts them) and \"pass\" (the bytes of a pass)"
+                            .into(),
+                    );
+                }
+            }
+            Kind::Image => {
+                if memory.is_none() || done.is_none() || expect.is_none() {
+                    return Err(
+                        "an image suite needs \"memory\" (the screen), \"done\" (when to \
+                         look) and \"expect\" (the file it should hold)"
+                            .into(),
+                    );
+                }
+            }
         }
         Ok(Config {
             kind,
@@ -544,6 +606,11 @@ impl Config {
             pc,
             success,
             status_at,
+            count,
+            pass,
+            fail,
+            done,
+            expect,
         })
     }
 

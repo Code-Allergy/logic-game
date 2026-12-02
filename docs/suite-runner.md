@@ -28,6 +28,7 @@ cargo run --example nes_suite -- <workspace> <suite config> [options]
 | `--stop-after N` | Stop once N cases have failed. |
 | `--out DIR` | Where the report goes (default: `<config stem>.report/` beside the config). |
 | `--unoptimized` | Compile with `func_match`, `lift` and `words` off. A case that fails with the default options and passes with this is a compiler bug, not a design bug. The report says which was used. |
+| `--jit` | Run a program suite on the JIT (build with `--features jit`; without it the interpreter runs). The results are the same; a console running a test ROM for tens of millions of cycles is several times faster. Harte suites, whose cases are a few ticks each, always use the interpreter. |
 
 The terminal gets a few lines:
 
@@ -64,7 +65,7 @@ config file's folder. Numbers may be JSON numbers or text: `"0x6000"`,
 
 | Field | Meaning |
 |---|---|
-| `kind` | `"harte"`, `"nestest"`, `"klaus"` or `"blargg"`. Required. |
+| `kind` | `"harte"`, `"nestest"`, `"klaus"`, `"blargg"`, `"serial"` or `"image"`. Required. |
 | `circuit` | The circuit to simulate, as a root (`cpu_tb`). Default: the workspace's root. |
 | `signals` | `{name: signal path}`: short names for signals, as the `run` tool's `signals`. Names are letters, digits and `_`. Every field below that takes a signal takes a name from here, a register name, or a path. |
 | `registers` | `{name: state path}`: each register of the suite's vocabulary and the state it is in the design, resolved with `Rig::target` (a `Register`, a chip whose output is wired to state such as a gate-level register, an array of flip-flops, a memory word `stack@0x3`, `:lo..hi` bits of any of these). Any names: `pc`, `s`, `a`, `x`, `y`, `p` for a 6502. |
@@ -96,6 +97,11 @@ A case file is an array of cases:
 
 Every register of the config must be in `initial` and `final`, and every
 other key there must be a register, `ram` or in `ignore`.
+
+A cycle's third item is `"read"`, `"write"` or `"idle"`; the SM83 suite's
+pin lists `"r-m"`, `"-wm"` and `"---"` are read as those. An idle cycle
+(no bus access) is run and counted, and its address and value, which that
+suite repeats from the cycle before, are not compared.
 
 Per case: the words the previous case wrote (its `initial` and `final`
 addresses and every address its bus showed) are set back to 0; `fixed`
@@ -148,6 +154,36 @@ The test runs while the status is `$80` and `DE B0 61` is at
 else fails, and `$81` (a request to press reset, which the runner does not
 do) fails with that said. The zero-terminated text at `status_at + 4` is
 reported.
+
+### `serial`
+
+For programs that report through a serial port (Game Boy test ROMs:
+blargg's print their text, mooneye's send six bytes). The design logs the
+bytes sent into a memory and counts them; the runner reads the log.
+
+| Field | Meaning |
+|---|---|
+| `memory` | The log: byte `i` sent is word `i`. Required. |
+| `count` | The register or signal that counts the bytes logged. Required. |
+| `pass` | A text, or a list of byte values: the program passes when the bytes sent so far contain it. Required. |
+| `fail` | The same for a failure (optional). |
+| `boundary`, `max_cycles` | As for nestest; the count is read at each boundary. |
+
+The report gives everything sent up to the verdict, bytes that are not
+printable as `\xNN`.
+
+### `image`
+
+For programs whose result is a picture (`dmg-acid2`).
+
+| Field | Meaning |
+|---|---|
+| `memory` | The memory looked at (a `Screen`). Required. |
+| `done` | An expression over registers and signals; the program ends at the first boundary where it holds. Required. |
+| `expect` | A file of bytes; word `i` of `memory` must equal byte `i`. Required. |
+| `boundary`, `max_cycles` | As for nestest. |
+
+It fails with the count of differing words and the first 16.
 
 ## The report
 
