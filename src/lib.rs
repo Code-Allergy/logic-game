@@ -11,6 +11,7 @@ pub mod fonts;
 pub mod mcp;
 pub mod settings;
 pub mod sim;
+pub mod storage;
 pub mod theme;
 pub mod title;
 pub mod ui_style;

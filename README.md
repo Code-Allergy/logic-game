@@ -139,8 +139,41 @@ save of one writes it to the new folder (the old copy is left alone).
 - The Library's Display section sets the UI size (Auto, 90% to 130%);
   it and the theme are kept in `.settings.json` in the workspaces folder,
   next to the demo progress.
-- The web build has no file system yet: Save, Load and saved chips are
-  hidden there, and a copied demo is editable for the session only.
+- The web build saves in the browser instead (see "Saving in the web
+  build" below).
+
+### Saving in the web build
+
+The web build keeps the same workspace manifests in the browser's
+IndexedDB (database `gatequest`, store `workspaces`, one record per
+workspace), and the settings and demo progress in localStorage
+(`gatequest.settings`, `gatequest.progress`). Save, Save as new, Load,
+saved chips, "Copy to my workspace" and the unsaved-changes question work
+as on the desktop.
+
+- The storage is read once when the page opens; a save is in the game at
+  once and written to IndexedDB behind it. If that write fails (the
+  browser's storage is full, say), the Library says so, marks the
+  workspace "not saved" in its list, and the workspace opens (or stays)
+  unsaved until a later save is stored.
+- When the page is hidden or closed, unsaved changes to the open
+  workspace are saved, as the desktop game does on exit. If the last
+  edits could not be saved (made a split second before closing, or
+  storage is unavailable), the browser asks before leaving.
+- Built-in workspaces (the NES, the Game Boy, the RISC-V computer) are
+  listed too. Saving one keeps your copy, which takes its place in the
+  list; "Reset" deletes your copy and brings the built-in one back.
+  Saved workspaces have "Delete".
+- Browser data can be cleared by the browser or the player: "Export to
+  file" downloads the open workspace as `<name>.gatequest.json` (a
+  version 5 manifest; the desktop game opens it as
+  `<workspaces>/<name>/manifest.json`), and "Import from file…" opens one
+  as an unsaved workspace (under a free name when a different workspace
+  has its name; the same workspace keeps its name, so saving it restores
+  it).
+- Where storage is not available (blocked, some private modes), the game
+  still runs: saving explains why it cannot, edits last until the page
+  closes, and Export still works.
 
 ## The demo map
 
@@ -167,8 +200,8 @@ in `.demo-progress.json` in the workspaces folder (see Saving;
 "...", "completed": [...]}`, written atomically with a `.bak` of the
 previous one; version 1 files still load; a file that cannot be read is
 kept as `.demo-progress.json.corrupt` before starting over; hidden files
-are not listed as workspaces). The web build keeps it in memory for the
-session.
+are not listed as workspaces). The web build keeps it in localStorage
+(`gatequest.progress`).
 
 ### Challenges
 

@@ -10,6 +10,7 @@ use gate_quest::configure_camera_scaling;
 use gate_quest::editor::EditorPlugin;
 use gate_quest::settings::SettingsPlugin;
 use gate_quest::sim::SimulationPlugin;
+use gate_quest::storage::StoragePlugin;
 use gate_quest::temp::GateComponentSelectionEvent;
 use gate_quest::theme::{Theme, ThemePlugin};
 use gate_quest::title::MainMenuPlugin;
@@ -63,7 +64,7 @@ fn main() {
         app = app.add_plugins(WorldInspectorPlugin::new());
     }
 
-    app.add_plugins((ThemePlugin, SettingsPlugin))
+    app.add_plugins((StoragePlugin, ThemePlugin, SettingsPlugin))
         .add_plugins(MainMenuPlugin {
             state: GameState::MainMenu,
         })
@@ -113,7 +114,7 @@ fn serve_mcp(app: &mut App) {
     use gate_quest::mcp::session::Session;
 
     let (link, inbox) = link();
-    let store = WorkspaceStore::player().unwrap_or_else(|| WorkspaceStore::in_dir("./workspaces"));
+    let store = WorkspaceStore::player();
     let server = Server::new(Session::with_app(store, Box::new(link)));
     match serve(server, player_data_dir()) {
         Ok(endpoint) => {

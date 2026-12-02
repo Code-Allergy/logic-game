@@ -253,7 +253,7 @@ impl Session {
         match action {
             "list" => {
                 let names = self.store.list().map_err(|e| e.to_string())?;
-                let mut out = format!("workspaces in {}:\n", self.store.dir().display());
+                let mut out = format!("workspaces in {}:\n", self.store.location());
                 for n in &names {
                     out.push_str(&format!("  {n}\n"));
                 }
@@ -347,11 +347,7 @@ impl Session {
                 open.workspace.root.name = saved.name.clone();
                 open.name = saved.name.clone();
                 open.unsaved = false;
-                let mut out = format!(
-                    "saved \"{}\" in {}\n",
-                    saved.name,
-                    self.store.dir().display()
-                );
+                let mut out = format!("saved \"{}\" in {}\n", saved.name, self.store.location());
                 for port in saved.report.named_ports {
                     out.push_str(&format!("  named port {port}\n"));
                 }

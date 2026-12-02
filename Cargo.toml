@@ -102,15 +102,21 @@ embed-resource = "3"
 # feature above.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 logi-sim = { path = "logi-sim", features = ["jit"] }
-# Files from the page (a ROM image, a cartridge): a hidden file input and
-# drops, read with a FileReader (src/editor/romload.rs). Already in the
-# tree through Bevy and winit; listed for their features.
+# Already in the tree through Bevy and winit; listed for their features:
+# browser storage (IndexedDB for workspaces, localStorage for settings and
+# progress), workspace export and import, and the page lifecycle events
+# (src/storage/web.rs); files from the page (a ROM image, a cartridge): a
+# hidden file input and drops, read with a FileReader
+# (src/editor/romload.rs).
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = [
+    "BeforeUnloadEvent",
     "Blob",
+    "BlobPropertyBag",
     "DataTransfer",
     "Document",
+    "DomException",
     "DragEvent",
     "Element",
     "Event",
@@ -118,9 +124,22 @@ web-sys = { version = "0.3", features = [
     "File",
     "FileList",
     "FileReader",
+    "HtmlAnchorElement",
     "HtmlElement",
     "HtmlInputElement",
+    "IdbDatabase",
+    "IdbFactory",
+    "IdbObjectStore",
+    "IdbOpenDbRequest",
+    "IdbRequest",
+    "IdbTransaction",
+    "IdbTransactionMode",
+    "Navigator",
     "Node",
+    "Storage",
+    "StorageManager",
+    "Url",
+    "VisibilityState",
     "Window",
 ] }
 

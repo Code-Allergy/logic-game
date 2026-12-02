@@ -95,10 +95,10 @@ pub fn track_challenge_system(active: Res<ActiveCircuit>, mut challenge: ResMut<
 /// if there is one, else a fresh editable copy of the starter.
 pub fn challenge_workspace(challenge: &Challenge, fresh: bool) -> (Arc<WorkspaceDocument>, bool) {
     let name = challenge.workspace_name();
+    let store = super::workspace::WorkspaceStore::player();
     if !fresh
-        && cfg!(not(target_arch = "wasm32"))
-        && super::workspace::load_saved_workspace_names().is_ok_and(|names| names.contains(&name))
-        && let Ok(saved) = super::workspace::read_workspace(&name)
+        && store.list().is_ok_and(|names| names.contains(&name))
+        && let Ok(saved) = store.read(&name)
     {
         return (Arc::new(saved), true);
     }
@@ -107,9 +107,7 @@ pub fn challenge_workspace(challenge: &Challenge, fresh: bool) -> (Arc<Workspace
     // the saved work, so it is the same workspace (the same root id).
     // With an id of its own its saves would be refused, as the name holds
     // another workspace, and the road would go on opening the old work.
-    if let Some(store) = super::workspace::WorkspaceStore::player()
-        && let super::workspace::Stored::Root(saved) = store.stored(&name)
-    {
+    if let super::workspace::Stored::Root(saved) = store.stored(&name) {
         take_root_id(&mut starter, saved);
     }
     (Arc::new(starter), false)
