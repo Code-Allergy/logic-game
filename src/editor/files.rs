@@ -215,6 +215,10 @@ pub fn storage_feedback_system(
     active: Res<ActiveCircuit>,
     mut seen: Local<u64>,
 ) {
+    if editor.open_unsaved {
+        editor.open_unsaved = false;
+        revision.mark_never_saved();
+    }
     if status.generation != *seen {
         *seen = status.generation;
         editor.saved_workspaces = None;

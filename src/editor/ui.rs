@@ -135,7 +135,7 @@ pub struct EditorWriters<'w> {
 /// The save state and the keyboard (Ctrl+S / Cmd+S).
 #[derive(SystemParam)]
 pub struct FileParams<'w, 's> {
-    revision: ResMut<'w, WorkspaceRevision>,
+    revision: Res<'w, WorkspaceRevision>,
     keys: Option<Res<'w, ButtonInput<KeyCode>>>,
     storage: Option<Res<'w, StorageStatus>>,
     /// The player's store, made once (natively it looks at folders).
@@ -999,10 +999,9 @@ pub fn editor_ui_system(
         let open = !active.read_only && name_key(&name) == name_key(&active.name);
         editor_state.status = Some(match store.delete(&name) {
             Ok(deleted) => {
-                if open {
-                    // Its work is open and now saved nowhere.
-                    files.revision.mark_never_saved();
-                }
+                // Its work is open and now saved nowhere (the revision is
+                // marked by `files::storage_feedback_system`).
+                editor_state.open_unsaved = open;
                 let keep = if open {
                     " Your version is still open: save it to keep it."
                 } else {
@@ -1377,6 +1376,24 @@ fn draw_pin_selector(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The editor's systems take their resources without conflicts (Bevy
+    /// checks it when a system is first set up, which only the running
+    /// game does otherwise).
+    #[test]
+    fn editor_systems_have_no_conflicting_parameters() {
+        let mut world = World::new();
+        let mut schedule = Schedule::default();
+        schedule.add_systems((
+            editor_ui_system,
+            super::super::files::storage_feedback_system,
+            super::super::transfer::export_workspace_system,
+            super::super::transfer::import_workspace_system,
+            super::super::hide_save::hide_saved_system,
+            super::super::hide_save::hide_snapshot_system,
+        ));
+        schedule.initialize(&mut world).unwrap();
+    }
 
     /// The file card stays within its room, beside the transport card,
     /// with a long demo title and path, in nested views (both back

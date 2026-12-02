@@ -105,6 +105,9 @@ pub struct EditorState {
     pub last_save: Option<Result<String, String>>,
     /// A saved workspace the player asked to delete, waiting for "Yes".
     pub confirm_delete: Option<String>,
+    /// The open workspace's saved copy was deleted: it is saved nowhere
+    /// now (applied by [`files::storage_feedback_system`]).
+    pub open_unsaved: bool,
 }
 
 impl Default for EditorState {
@@ -131,6 +134,7 @@ impl Default for EditorState {
             pending_open: None,
             last_save: None,
             confirm_delete: None,
+            open_unsaved: false,
         }
     }
 }

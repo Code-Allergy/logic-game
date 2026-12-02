@@ -47,11 +47,11 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::DEFAULT_WORKSPACE_EXT;
 use crate::sim::document::CircuitTests;
 use crate::sim::source::{self, Externals};
 use crate::sim::{CircuitDocument, CircuitLibrary, WorkspaceDocument, demos};
 use crate::storage::slots::{SharedSlots, Slot};
-use crate::{DEFAULT_WORKSPACE_EXT, WORKSPACE_DIR};
 
 pub const WORKSPACE_MANIFEST_FILE: &str = "manifest.json";
 /// Format tag written to every manifest.
@@ -383,7 +383,7 @@ impl WorkspaceStore {
     /// and the built-in [`WEB_WORKSPACES`].
     #[cfg(not(target_arch = "wasm32"))]
     pub fn player() -> Self {
-        let old = Path::new(WORKSPACE_DIR);
+        let old = Path::new(crate::WORKSPACE_DIR);
         match player_data_dir() {
             Some(data) => {
                 let dir = data.join("workspaces");
