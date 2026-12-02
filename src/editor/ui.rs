@@ -35,6 +35,7 @@ use super::transfer::{ExportWorkspace, request_import};
 use super::workspace::{Deleted, Origin, WorkspaceStore, name_key};
 use super::{EditorState, LoadWorkspaceEvent, SaveWorkspaceEvent};
 use crate::sim::HistoryCommand;
+use crate::storage::slots::SlotState;
 use crate::storage::{StorageState, StorageStatus, file_io};
 
 fn gate_name(label: &GateLabel, ty: &GateType) -> String {
@@ -994,6 +995,20 @@ pub fn editor_ui_system(
                             if ui.small_button("Place").on_hover_text("Place it as a chip").clicked() {
                                 place_saved = Some(name.clone());
                             }
+                            // Not held by the storage (a failed write):
+                            // kept for this session only.
+                            match store.slot_state(name) {
+                                Some(SlotState::SessionOnly(why)) => {
+                                    ui.colored_label(error, "not saved").on_hover_text(format!(
+                                        "Not saved in this browser: {why}. Open it and save \
+                                         again, or export it to a file."
+                                    ));
+                                }
+                                Some(SlotState::Pending) => {
+                                    ui.label(caption(&palette, "saving…"));
+                                }
+                                _ => {}
+                            }
                             let reset = origin == Some(Origin::SavedOverBuiltin);
                             match origin {
                                 Some(Origin::Builtin) => {
@@ -1218,12 +1233,17 @@ pub fn editor_ui_system(
         // Reads the store once, on the click.
         match store.read(&name) {
             Ok(ws) => {
+                // Work the storage does not hold opens unsaved: it is
+                // saved again, and leaving asks first.
+                let unsaved = store.opens_unsaved(&name);
                 request = Some(OpenRequest::Workspace {
+                    status: unsaved.then(|| {
+                        format!("\"{name}\" is not saved in this browser yet: save it to keep it.")
+                    }),
                     name,
                     workspace: Arc::new(ws),
                     read_only: false,
-                    unsaved: false,
-                    status: None,
+                    unsaved,
                 });
             }
             Err(err) => {

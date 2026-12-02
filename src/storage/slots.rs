@@ -73,6 +73,30 @@ pub enum Started {
     Pending,
 }
 
+/// Whether the storage holds a slot's text (see [`Slots::slot_state`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlotState {
+    /// The storage has this text.
+    Durable,
+    /// A write of it is running.
+    Pending,
+    /// Its last write failed (the reason): the text is kept for this
+    /// session only, until a later write succeeds.
+    SessionOnly(String),
+}
+
+/// A slot in the mirror, with what is known of its storage.
+#[derive(Debug, Clone)]
+struct Entry {
+    slot: Slot,
+    /// The writer's tag of the text (see [`Slots::put_tagged`]).
+    tag: Option<u64>,
+    /// The last write of it, and its outcome once known (`None`: as read
+    /// from the storage, or written at once).
+    latest: Option<u64>,
+    outcome: Option<Result<(), String>>,
+}
+
 /// The storage behind the mirror.
 pub trait Persist: Send {
     /// Start writing `slot` under `key` (`None` deletes it). The write is
@@ -101,7 +125,7 @@ struct PendingWrite {
 /// The mirror of the stored workspaces, by key (see the module docs).
 pub struct Slots {
     state: StorageState,
-    entries: BTreeMap<String, Slot>,
+    entries: BTreeMap<String, Entry>,
     pending: BTreeMap<u64, PendingWrite>,
     next_seq: u64,
     failures: Vec<WriteFailure>,
@@ -163,7 +187,18 @@ impl Slots {
 
     /// The storage has been read: these are the stored entries.
     pub fn loaded(&mut self, entries: Vec<(String, Slot)>) {
-        self.entries = entries.into_iter().collect();
+        self.entries = entries
+            .into_iter()
+            .map(|(key, slot)| {
+                let entry = Entry {
+                    slot,
+                    tag: None,
+                    latest: None,
+                    outcome: None,
+                };
+                (key, entry)
+            })
+            .collect();
         self.state = StorageState::Ready;
         self.generation += 1;
     }
@@ -199,29 +234,73 @@ impl Slots {
     }
 
     pub fn get(&self, key: &str) -> Option<&Slot> {
-        self.entries.get(key)
+        self.entries.get(key).map(|e| &e.slot)
     }
 
-    /// The stored entries, by key.
+    /// The entries in the mirror, by key.
     pub fn entries(&self) -> impl Iterator<Item = (&String, &Slot)> {
-        self.entries.iter()
+        self.entries.iter().map(|(key, e)| (key, &e.slot))
+    }
+
+    /// Whether the storage holds the slot under `key` as the mirror has
+    /// it: `Durable` only once every write of it has finished and the last
+    /// one succeeded (`None`: no such slot).
+    pub fn slot_state(&self, key: &str) -> Option<SlotState> {
+        let entry = self.entries.get(key)?;
+        let running = self.pending.values().any(|w| w.key == key && !w.delete);
+        Some(match &entry.outcome {
+            _ if running => SlotState::Pending,
+            Some(Err(reason)) => SlotState::SessionOnly(reason.clone()),
+            _ => SlotState::Durable,
+        })
+    }
+
+    /// The slot written with `tag` (see [`Slots::put_tagged`]), with its
+    /// key and state.
+    pub fn tagged(&self, tag: u64) -> Option<(&String, SlotState)> {
+        let (key, _) = self.entries.iter().find(|(_, e)| e.tag == Some(tag))?;
+        Some((key, self.slot_state(key)?))
+    }
+
+    /// Whether every slot is held by the storage and no write (or delete)
+    /// is running.
+    pub fn all_durable(&self) -> bool {
+        self.pending.is_empty()
+            && self
+                .entries
+                .keys()
+                .all(|key| self.slot_state(key) == Some(SlotState::Durable))
     }
 
     /// Save `slot` under `key`: in the mirror at once, in the storage
-    /// behind. An error means nothing changed.
-    pub fn put(&mut self, key: &str, slot: Slot) -> Result<(), String> {
+    /// behind. Returns the write's number. An error means nothing changed.
+    pub fn put(&mut self, key: &str, slot: Slot) -> Result<u64, String> {
+        self.put_tagged(key, slot, None)
+    }
+
+    /// [`Slots::put`], tagging the text with `tag` (the writer's own
+    /// number for what it wrote: see [`Slots::tagged`]).
+    pub fn put_tagged(&mut self, key: &str, slot: Slot, tag: Option<u64>) -> Result<u64, String> {
         self.writable()?;
         let seq = self.begin(key, &slot.name, false);
         let started = self.persist.start(seq, key, Some(&slot));
-        self.entries.insert(key.to_string(), slot);
+        self.entries.insert(
+            key.to_string(),
+            Entry {
+                slot,
+                tag,
+                latest: Some(seq),
+                outcome: None,
+            },
+        );
         self.generation += 1;
-        self.started(seq, started)
+        self.started(seq, started).map(|()| seq)
     }
 
     /// Delete the entry under `key`; `Ok(false)` when there is none.
     pub fn remove(&mut self, key: &str) -> Result<bool, String> {
         self.writable()?;
-        let Some(name) = self.entries.get(key).map(|s| s.name.clone()) else {
+        let Some(name) = self.entries.get(key).map(|e| e.slot.name.clone()) else {
             return Ok(false);
         };
         let seq = self.begin(key, &name, true);
@@ -266,6 +345,13 @@ impl Slots {
         let Some(write) = self.pending.remove(&seq) else {
             return;
         };
+        self.generation += 1;
+        if !write.delete
+            && let Some(entry) = self.entries.get_mut(&write.key)
+            && entry.latest == Some(seq)
+        {
+            entry.outcome = Some(result.clone());
+        }
         if let Err(message) = result {
             self.failures.push(WriteFailure {
                 key: write.key,
@@ -346,6 +432,7 @@ pub(crate) mod tests {
         let before = slots.generation();
         slots.put("a", slot("A", "1")).unwrap();
         slots.put("b", slot("B", "2")).unwrap();
+        assert_eq!(slots.slot_state("a"), Some(SlotState::Pending));
         assert!(slots.generation() > before);
         assert_eq!(slots.pending(), 2);
         let seqs: Vec<u64> = persist
@@ -369,6 +456,14 @@ pub(crate) mod tests {
         assert!(message.contains("Quota"), "{message}");
         assert!(message.contains("export it"), "{message}");
         assert!(slots.take_failures().is_empty(), "reported once");
+        assert_eq!(slots.slot_state("a"), Some(SlotState::Durable));
+        assert_eq!(
+            slots.slot_state("b"),
+            Some(SlotState::SessionOnly(
+                "QuotaExceededError: the quota has been exceeded".into()
+            ))
+        );
+        assert!(!slots.all_durable());
         // The session keeps the text.
         assert_eq!(slots.get("b").unwrap().text.as_ref(), "2");
         // An unknown or repeated outcome is ignored.
@@ -407,5 +502,44 @@ pub(crate) mod tests {
         assert_eq!(slots.pending(), 0);
         assert_eq!(slots.take_failures().len(), 1);
         assert!(slots.get("a").is_some());
+    }
+
+    #[test]
+    fn a_slot_is_durable_only_once_its_last_write_is_stored_and_none_runs() {
+        let persist = ManualPersist::default();
+        let mut slots = Slots::new(Box::new(persist.clone()));
+        slots.loaded(vec![("a".into(), slot("A", "0"))]);
+        assert_eq!(slots.slot_state("a"), Some(SlotState::Durable), "as read");
+        assert!(slots.all_durable());
+        let first = slots.put_tagged("a", slot("A", "1"), Some(7)).unwrap();
+        let second = slots.put_tagged("a", slot("A", "2"), Some(8)).unwrap();
+        assert_eq!(slots.tagged(8).map(|t| t.1), Some(SlotState::Pending));
+        assert_eq!(slots.tagged(7), None, "replaced by the later write");
+        // The later write finishes first: an earlier one still runs.
+        slots.finish(second, Ok(()));
+        assert_eq!(slots.slot_state("a"), Some(SlotState::Pending));
+        // The earlier one fails: it never wrote, the later text is stored.
+        slots.finish(first, Err("aborted".into()));
+        assert_eq!(slots.slot_state("a"), Some(SlotState::Durable));
+        assert!(slots.all_durable());
+
+        // The other way round: the later write fails.
+        let first = slots.put("a", slot("A", "3")).unwrap();
+        let second = slots.put("a", slot("A", "4")).unwrap();
+        slots.finish(first, Ok(()));
+        assert_eq!(slots.slot_state("a"), Some(SlotState::Pending));
+        slots.finish(second, Err("QuotaExceededError".into()));
+        assert_eq!(
+            slots.slot_state("a"),
+            Some(SlotState::SessionOnly("QuotaExceededError".into()))
+        );
+        // Until a later write succeeds.
+        let third = slots.put("a", slot("A", "4")).unwrap();
+        slots.finish(third, Ok(()));
+        assert_eq!(slots.slot_state("a"), Some(SlotState::Durable));
+
+        // A delete that runs keeps the slots from being all durable.
+        slots.remove("a").unwrap();
+        assert!(!slots.all_durable());
     }
 }

@@ -51,7 +51,7 @@ use crate::DEFAULT_WORKSPACE_EXT;
 use crate::sim::document::CircuitTests;
 use crate::sim::source::{self, Externals};
 use crate::sim::{CircuitDocument, CircuitLibrary, WorkspaceDocument, demos};
-use crate::storage::slots::{SharedSlots, Slot, StorageState};
+use crate::storage::slots::{SharedSlots, Slot, SlotState, StorageState};
 
 /// Why the browser store decides nothing yet.
 const STORAGE_OPENING: &str = "Browser storage is still opening; try again in a moment.";
@@ -617,12 +617,13 @@ impl WorkspaceStore {
     ) -> Result<SaveReport, WorkspaceError> {
         let (workspace, named_ports) = label_unlabelled_ports(workspace);
         let text = workspace_json(name, &workspace)?;
-        self.write_text(name, text)?;
+        self.write_text(name, text, None)?;
         Ok(SaveReport { named_ports })
     }
 
-    /// Write the manifest `text` under `name`.
-    fn write_text(&self, name: &str, text: String) -> Result<(), WorkspaceError> {
+    /// Write the manifest `text` under `name` (in browser storage tagged
+    /// with `tag`: see [`crate::storage::slots::Slots::put_tagged`]).
+    fn write_text(&self, name: &str, text: String, tag: Option<u64>) -> Result<(), WorkspaceError> {
         let key = name_key(name);
         match &self.kind {
             StoreKind::Files { dir, .. } => {
@@ -641,13 +642,15 @@ impl WorkspaceStore {
                     .get(&key)
                     .map_or_else(|| sanitize_workspace_name(name), |s| s.name.clone());
                 slots
-                    .put(
+                    .put_tagged(
                         &key,
                         Slot {
                             name: listed,
                             text: text.into(),
                         },
+                        tag,
                     )
+                    .map(|_| ())
                     .map_err(|e| WorkspaceError::Io(io::Error::other(e)))
             }
         }
@@ -767,7 +770,17 @@ impl WorkspaceStore {
 
     /// Write a save made by [`WorkspaceStore::prepare_save`].
     pub fn commit_save(&self, prepared: PreparedSave) -> Result<Saved, String> {
-        self.write_text(&prepared.name, prepared.text)
+        self.commit_save_tagged(prepared, None)
+    }
+
+    /// [`WorkspaceStore::commit_save`], tagging the text in browser
+    /// storage with `tag` (see [`crate::storage::slots::Slots::tagged`]).
+    pub fn commit_save_tagged(
+        &self,
+        prepared: PreparedSave,
+        tag: Option<u64>,
+    ) -> Result<Saved, String> {
+        self.write_text(&prepared.name, prepared.text, tag)
             .map_err(|e| format!("Could not save \"{}\": {e}", prepared.name))?;
         Ok(Saved {
             name: prepared.name,
@@ -775,6 +788,26 @@ impl WorkspaceStore {
             save_as: prepared.save_as,
             report: prepared.report,
         })
+    }
+
+    /// Whether the browser's storage holds the saved workspace `name` as
+    /// the game has it (`None`: not a saved browser workspace). A
+    /// workspace whose last write failed is kept for this session only.
+    pub fn slot_state(&self, name: &str) -> Option<SlotState> {
+        let StoreKind::Browser { slots, .. } = &self.kind else {
+            return None;
+        };
+        slots.lock().slot_state(&name_key(name))
+    }
+
+    /// Whether opening the saved workspace `name` opens work that is not
+    /// stored (a failed or running write): it opens as unsaved then, so it
+    /// is saved again and leaving asks first.
+    pub fn opens_unsaved(&self, name: &str) -> bool {
+        matches!(
+            self.slot_state(name),
+            Some(SlotState::Pending | SlotState::SessionOnly(_))
+        )
     }
 
     /// Save the open workspace `workspace` (named `current`) under
@@ -1542,6 +1575,36 @@ mod tests {
         )]);
         assert_eq!(store.read("nes").unwrap().root.nodes.len(), 2);
         assert_eq!(store.list().unwrap(), ["nes"]);
+    }
+
+    #[test]
+    fn a_workspace_whose_write_failed_opens_as_unsaved() {
+        let persist = crate::storage::slots::tests::ManualPersist::default();
+        let mut slots = Slots::new(Box::new(persist.clone()));
+        slots.loaded(Vec::new());
+        let store = WorkspaceStore::in_browser(SharedSlots::new(slots), &[]);
+        store.save("Adder", &workspace("Adder")).unwrap();
+        assert!(store.opens_unsaved("adder"), "not stored yet");
+        let seq = persist.started.lock().unwrap()[0].0;
+        store
+            .slots()
+            .unwrap()
+            .lock()
+            .finish(seq, Err("QuotaExceededError".into()));
+        // The session still has it, but the storage does not.
+        assert!(store.read("Adder").is_ok());
+        assert_eq!(
+            store.slot_state("Adder"),
+            Some(SlotState::SessionOnly("QuotaExceededError".into()))
+        );
+        assert!(store.opens_unsaved("Adder"));
+        // Saved again: stored.
+        store.save("Adder", &workspace("Adder")).unwrap();
+        let seq = persist.started.lock().unwrap()[1].0;
+        store.slots().unwrap().lock().finish(seq, Ok(()));
+        assert!(!store.opens_unsaved("Adder"));
+        assert_eq!(store.slot_state("Adder"), Some(SlotState::Durable));
+        assert!(!WorkspaceStore::in_dir("/nowhere").opens_unsaved("Adder"));
     }
 
     #[test]

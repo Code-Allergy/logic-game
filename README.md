@@ -153,8 +153,9 @@ as on the desktop.
 
 - The storage is read once when the page opens; a save is in the game at
   once and written to IndexedDB behind it. If that write fails (the
-  browser's storage is full, say), the Library says so and the workspace
-  shows as unsaved again.
+  browser's storage is full, say), the Library says so, marks the
+  workspace "not saved" in its list, and the workspace opens (or stays)
+  unsaved until a later save is stored.
 - When the page is hidden or closed, unsaved changes to the open
   workspace are saved, as the desktop game does on exit. If the last
   edits could not be saved (made a split second before closing, or
