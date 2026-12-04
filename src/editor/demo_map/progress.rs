@@ -212,7 +212,7 @@ impl DemoProgress {
             Some(Place::File(path)) => path,
         };
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+            crate::editor::workspace::create_private_dir_all(dir)?;
         }
         crate::editor::workspace::write_atomic(path, self.to_json().as_bytes())
     }

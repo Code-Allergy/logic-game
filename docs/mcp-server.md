@@ -641,7 +641,9 @@ Routing is the editor's job and happens only in the game host.
   without it the answer is 401. The address and the token are written to
   `mcp.json` in the game's data folder (beside `workspaces/`), readable
   by its owner only on Unix (mode 0600), and the address is printed at
-  start:
+  start. The data folder itself, and the folders in it, are made for
+  their owner only on Unix (mode 0700); a folder that is already there
+  keeps the permissions it has:
 
   ```json
   {"url": "http://127.0.0.1:41873/mcp", "token": "…", "pid": 12345}

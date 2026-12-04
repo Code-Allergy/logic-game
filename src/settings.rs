@@ -270,7 +270,7 @@ impl Settings {
             Some(Place::File(path)) => path,
         };
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+            crate::editor::workspace::create_private_dir_all(dir)?;
         }
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, self.to_json())?;

@@ -1165,9 +1165,29 @@ fn write_manifest_at(folder: &Path, text: &str) -> Result<(), WorkspaceError> {
     if folder.is_file() {
         fs::remove_file(folder)?;
     }
-    fs::create_dir_all(folder)?;
+    create_private_dir_all(folder)?;
     write_atomic(&folder.join(WORKSPACE_MANIFEST_FILE), text.as_bytes())?;
     Ok(())
+}
+
+/// Make the folder `dir` (and the folders above it that are missing) for
+/// the player's data. On Unix every folder this makes is for its owner
+/// only (mode 0700, as the XDG base directory specification asks of a
+/// data folder an application makes): the player's workspaces, settings
+/// and progress are not for the machine's other accounts to read. A
+/// folder that is already there keeps the permissions it has, whoever set
+/// them (it may be one the player chose with `GATEQUEST_DATA_DIR`). On
+/// other systems the folder takes what its parent gives it (the user's
+/// profile, on Windows).
+pub fn create_private_dir_all(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
 }
 
 /// Write `data` to `path` without ever leaving a half-written file: write
@@ -1409,6 +1429,37 @@ fn is_windows_device_name(stem: &str) -> bool {
 /// ignore case).
 pub fn name_key(name: &str) -> String {
     sanitize_workspace_name(name).to_lowercase()
+}
+
+#[cfg(all(test, unix))]
+mod private_dir_tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    /// The folders the game makes for the player's data are for their
+    /// owner only; one that is already there keeps its permissions.
+    #[test]
+    fn data_folders_are_made_for_their_owner_only() {
+        let base = std::env::temp_dir().join(format!(
+            "gatequest-private-dir-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let made = base.join("data/workspaces/first");
+        super::create_private_dir_all(&made).unwrap();
+        for dir in [&made, &base.join("data/workspaces"), &base.join("data")] {
+            assert_eq!(mode(dir), 0o700, "{}", dir.display());
+        }
+        assert_eq!(mode(&base), 0o755, "an existing folder is left as it is");
+        // Again, and a save into it: nothing changes.
+        super::create_private_dir_all(&made).unwrap();
+        super::write_manifest_at(&base.join("data/workspaces/second"), "{}").unwrap();
+        assert_eq!(mode(&base.join("data/workspaces/second")), 0o700);
+        assert_eq!(mode(&base), 0o755);
+        let _ = std::fs::remove_dir_all(base);
+    }
 }
 
 #[cfg(test)]

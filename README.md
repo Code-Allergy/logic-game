@@ -111,6 +111,9 @@ of these variables the game falls back to `./workspaces`. Earlier versions
 saved to `./workspaces` in the launch folder: when that folder exists, its
 workspaces (and demo progress) are still listed and opened, and the next
 save of one writes it to the new folder (the old copy is left alone).
+On Unix the game makes its data folder, and the folders in it, for their
+owner only (mode 0700); a folder that is already there keeps the
+permissions it has.
 
 - Each workspace is a folder `<name>/manifest.json`; every save writes a
   temporary file, flushes it to disk and renames it into place, keeping

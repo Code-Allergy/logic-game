@@ -121,7 +121,7 @@ pub fn serve(server: Server, folder: Option<PathBuf>) -> Result<Endpoint, String
     };
     if let Some(folder) = folder {
         let path = folder.join(ENDPOINT_FILE);
-        let written = std::fs::create_dir_all(&folder)
+        let written = crate::editor::workspace::create_private_dir_all(&folder)
             .and_then(|()| write_private(&path, endpoint.json().as_bytes()));
         match written {
             Ok(()) => endpoint.file = Some(path),
