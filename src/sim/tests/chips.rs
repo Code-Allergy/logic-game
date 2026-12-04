@@ -1140,6 +1140,62 @@ fn a_refreshed_parent_keeps_the_wires_made_for_its_refreshed_chip() {
     assert_eq!(truth(&mut app), [0, 0, 1, 0], "still A and not B");
 }
 
+/// Inside a chip, the 257th port of a side is refused: every port is a
+/// pin of the chip's placements, and a wire names 256 of them. The other
+/// side, and the root, are not held to it.
+#[test]
+fn a_chip_view_refuses_the_257th_port_of_a_side() {
+    let mut chip = CircuitDocument::new("Wide");
+    chip.revision = 1;
+    for i in 0..crate::sim::chip::MAX_CHIP_PINS {
+        chip.add(DocNode::labeled(
+            GateKind::Input { w: 1 },
+            Vec2::new(-200.0, -40.0 * i as f32),
+            format!("P{i:03}"),
+        ));
+    }
+    let mut root = CircuitDocument::new("Bench");
+    root.add(DocNode::new(
+        GateKind::SubCircuit {
+            definition: chip.id,
+        },
+        Vec2::ZERO,
+    ));
+    let mut ws = WorkspaceDocument::new(root);
+    ws.define(chip.clone());
+    let mut app = app();
+    load(&mut app, ws);
+    settle(&mut app);
+    let placed = chip_instances(&mut app)[0].0;
+    send(&mut app, OpenInstanceView { entity: placed });
+    assert!(!app.world().resource::<CircuitView>().is_root());
+    let ports =
+        |app: &App| crate::sim::chip::port_counts(library(app).get(chip.id).expect("the chip"));
+    let place = |app: &mut App, kind: GateKind| {
+        send(
+            app,
+            CreateGate {
+                kind,
+                position: Vec2::new(300.0, 300.0),
+                label: None,
+            },
+        );
+    };
+    place(&mut app, GateKind::Input { w: 1 });
+    let message = feedback(&app);
+    assert!(message.contains("at most 256 inputs"), "{message}");
+    assert_eq!(ports(&app), (256, 0));
+    // An output is the other side, and another part is no port.
+    place(&mut app, GateKind::Output { w: 1 });
+    place(&mut app, GateKind::And { w: 1 });
+    assert_eq!(ports(&app), (256, 1));
+    // The root is no chip.
+    send(&mut app, CloseView { to_root: true });
+    let before = root_doc(&mut app).nodes.len();
+    place(&mut app, GateKind::Input { w: 1 });
+    assert_eq!(root_doc(&mut app).nodes.len(), before + 1);
+}
+
 /// An older saved version is ignored with a note; no question is asked.
 #[test]
 fn an_older_saved_chip_keeps_the_workspace_copy() {

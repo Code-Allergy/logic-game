@@ -115,6 +115,38 @@ fn unique(base: &str, taken: &HashSet<String>) -> String {
 /// wire's pin index (`u8`) can name.
 pub const MAX_CHIP_PINS: usize = 256;
 
+/// Input and output ports of `doc`.
+pub fn port_counts(doc: &CircuitDocument) -> (usize, usize) {
+    let count = |input: bool| {
+        doc.nodes
+            .iter()
+            .filter(|n| match n.kind {
+                GateKind::Input { .. } => input,
+                GateKind::Output { .. } => !input,
+                _ => false,
+            })
+            .count()
+    };
+    (count(true), count(false))
+}
+
+/// `Ok` when `doc` can be a chip: no more than [`MAX_CHIP_PINS`] inputs
+/// and as many outputs. A chip is not given more (edits that would are
+/// refused), so that every port of a chip is a pin a wire can name.
+pub fn check_port_count(doc: &CircuitDocument) -> Result<(), String> {
+    let (inputs, outputs) = port_counts(doc);
+    for (side, count) in [("inputs", inputs), ("outputs", outputs)] {
+        if count > MAX_CHIP_PINS {
+            return Err(format!(
+                "chip \"{}\" would have {count} {side}; a chip has at most {MAX_CHIP_PINS} on a \
+                 side (a wire could not reach the rest)",
+                doc.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Plan making a chip of `selection` in `circuit` (see the module docs).
 pub fn plan_chip(
     circuit: &CircuitDocument,

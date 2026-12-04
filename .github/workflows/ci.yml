@@ -3,7 +3,9 @@ name: CI
 # What runs when (we have 20 concurrent runners; keep everyday pushes cheap):
 # - push to any branch except main: lint (fmt + clippy), 1 runner
 # - pull request into any branch except main: tests + doc tests on Linux,
-#   1 runner (lint already ran on the push of the same commit)
+#   1 runner (lint already ran on the push of the same commit); the same
+#   job also tests the simulator as shipped (JIT without counters) and the
+#   wasm JIT in Node
 # - pull request into main: lint, tests + doc tests on Linux, and tests on
 #   Windows and macOS, 4 runners
 # - push to main, manual run: the same 4 jobs
@@ -59,6 +61,11 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Run clippy
         run: cargo clippy --workspace --all-targets --all-features -- -Dwarnings
+      # `--all-features` turns on the simulator's `counters`, which compiles
+      # out the paths a `--features jit` build of the game runs (the native
+      # keyed tick loop): lint that build of the simulator too.
+      - name: Run clippy on the simulator with the JIT, without counters
+        run: cargo clippy -p logi-sim --features jit --all-targets -- -Dwarnings
 
   test-linux:
     # Every pull request, pushes to main, and manual runs.
@@ -88,6 +95,22 @@ jobs:
         run: cargo test --all-targets --all-features --workspace
       - name: Run doc tests (this also compiles README examples)
         run: cargo test --doc --all-features
+      # The simulator as a `--features jit` build of the game has it: with
+      # the JIT and without `counters`, which `--all-features` never builds.
+      - name: Simulator tests with the JIT, without counters
+        run: cargo test -p logi-sim --features jit
+      # The wasm backend of the JIT (what the web build runs), in Node: the
+      # JIT suite against generated WebAssembly, and the engine's tiering.
+      - name: Add the wasm target
+        run: rustup target add wasm32-unknown-unknown
+      - name: Install wasm-bindgen (the version in Cargo.lock)
+        run: |
+          v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          if ! wasm-bindgen --version 2>/dev/null | grep -q " $v\$"; then
+            cargo install wasm-bindgen-cli --version "$v" --locked --force
+          fi
+      - name: wasm JIT self-test
+        run: logi-sim/scripts/wasm-selftest.sh
 
   test-other-os:
     # Windows and macOS: pull requests into main, pushes to main, manual runs.

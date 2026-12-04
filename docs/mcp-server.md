@@ -319,6 +319,12 @@ others. When an edit (or a replacing import) changes a chip's ports,
 every wire on its placements stays on the port of the same label; a wire
 whose port is gone, changed width, or moved past the 256 pins a wire can reach is removed and reported.
 
+A chip has at most 256 inputs and 256 outputs (a wire names a pin with
+one byte): an edit, an import or Make chip that would give one more is
+refused with the count. The root circuit is no chip and may have more. A
+chip an older file left with more can still be opened and lose ports; its
+ports past the 256th cannot be wired.
+
 A call may hold several `{circuit, ops}` groups (`"edits": […]`), applied
 in order; a circuit that does not exist is created as a definition.
 Groups are applied to a copy and the copy becomes the workspace only if

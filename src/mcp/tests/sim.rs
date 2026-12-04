@@ -583,26 +583,97 @@ fn an_unfinished_comparison_is_said_and_fails_a_stored_test() {
     );
 }
 
-/// An edit that moves a wired port past the 256th drops its wire and says
-/// so: the wire used to be rebound to the wrapped pin (pin 0).
-#[test]
-fn a_port_moved_past_the_256th_drops_its_wire_instead_of_wrapping() {
+/// A workspace with a chip `wide` of 256 inputs `P000`..`P255`, placed in
+/// the root as `w` beside an input `In`, with `wires` in the root; then,
+/// as a file of an older version may hold, `extra` more inputs
+/// (`P256`...) put into the chip by hand (an edit would refuse them).
+fn wide_chip(extra: usize, wires: Value) -> WorkspaceDocument {
     let ports: Vec<Value> = (0..256)
         .map(|i| json!({"name": format!("P{i:03}"), "type": "Input"}))
         .collect();
-    let (ws, _) = edit(
+    let (mut ws, _) = edit(
         &empty(),
         json!({"edits": [
             {"circuit": "wide", "ops": [{"add": ports}]},
             {"ops": [{"add": [{"name": "In", "type": "Input"}, {"name": "w", "use": "wide"}]},
-                     {"wire": [["In", "w.P255"], ["In", "w.P000"]]}]}
+                     {"wire": wires}]}
         ]}),
     );
+    let id = *ws
+        .definitions
+        .iter()
+        .find(|(_, d)| d.name == "wide")
+        .expect("the chip")
+        .0;
+    let def = std::sync::Arc::make_mut(ws.definitions.get_mut(&id).unwrap());
+    for i in 0..extra {
+        def.add(crate::sim::DocNode::labeled(
+            crate::sim::GateKind::Input { w: 1 },
+            bevy::math::Vec2::new(-400.0, -40.0 * i as f32),
+            format!("P{:03}", 256 + i),
+        ));
+    }
+    ws
+}
+
+/// A chip is not given more ports on a side than a wire can name: the
+/// edit that would is refused, and so is the 257th port of a chip that
+/// has 256. A chip that already has more (an older file) can still lose
+/// ports.
+#[test]
+fn a_chip_gets_at_most_256_ports_on_a_side() {
+    let ports: Vec<Value> = (0..257)
+        .map(|i| json!({"name": format!("P{i:03}"), "type": "Input"}))
+        .collect();
+    let e = refused(
+        &empty(),
+        json!({"circuit": "wide", "ops": [{"add": ports}]}),
+    );
+    assert!(e.contains("257 inputs") && e.contains("at most 256"), "{e}");
+    let ws = wide_chip(0, json!([["In", "w.P255"]]));
+    let e = refused(
+        &ws,
+        json!({"circuit": "wide", "ops": [{"add": [{"name": "A", "type": "Input"}]}]}),
+    );
+    assert!(e.contains("257 inputs"), "{e}");
+    // An output is another side: allowed.
+    edit(
+        &ws,
+        json!({"circuit": "wide", "ops": [{"add": [{"name": "Y", "type": "Output"}]}]}),
+    );
+    // The root is no chip: it may have more.
+    let many: Vec<Value> = (0..300)
+        .map(|i| json!({"name": format!("S{i:03}"), "type": "Input"}))
+        .collect();
+    edit(&empty(), json!({"ops": [{"add": many}]}));
+    // An older file's chip with 258 inputs: one fewer is accepted, one
+    // more is not.
+    let old = wide_chip(2, json!([["In", "w.P255"]]));
+    edit(
+        &old,
+        json!({"circuit": "wide", "ops": [{"remove": ["P257"]}]}),
+    );
+    let e = refused(
+        &old,
+        json!({"circuit": "wide", "ops": [{"add": [{"name": "A", "type": "Input"}]}]}),
+    );
+    assert!(e.contains("259 inputs"), "{e}");
+}
+
+/// An edit that moves a wired port past the 256th (in a chip an older
+/// file left with more ports) drops its wire and says so: the wire used
+/// to be rebound to the wrapped pin (pin 0).
+#[test]
+fn a_port_moved_past_the_256th_drops_its_wire_instead_of_wrapping() {
+    let ws = wide_chip(1, json!([["In", "w.P255"], ["In", "w.P000"]]));
     assert_eq!(ws.root.wires.len(), 2);
-    // `A` sorts first: every port moves up by one, `P255` to pin 256.
+    // `A` in place of `P256` sorts first: every port moves up by one,
+    // `P255` to pin 256.
     let (ws, report) = edit(
         &ws,
-        json!({"edits": [{"circuit": "wide", "ops": [{"add": [{"name": "A", "type": "Input"}]}]}]}),
+        json!({"edits": [{"circuit": "wide", "ops": [
+            {"remove": ["P256"]}, {"add": [{"name": "A", "type": "Input"}]}
+        ]}]}),
     );
     let pins: Vec<u8> = ws.root.wires.iter().map(|w| w.to.pin).collect();
     assert_eq!(pins, [1], "P000 follows its port; P255's wire is gone");
@@ -1161,18 +1232,9 @@ fn a_kept_session_is_not_continued_as_another_program() {
 
 #[test]
 fn a_pin_past_the_256th_is_refused_not_wrapped() {
-    // A chip with 257 one-bit inputs, `P000` to `P256`.
-    let ports: Vec<Value> = (0..257)
-        .map(|i| json!({"name": format!("P{i:03}"), "type": "Input"}))
-        .collect();
-    let (ws, _) = edit(
-        &empty(),
-        json!({"edits": [
-            {"circuit": "wide", "ops": [{"add": ports}]},
-            {"ops": [{"add": [{"name": "In", "type": "Input"}, {"name": "w", "use": "wide"}]},
-                     {"wire": [["In", "w.P255"]]}]}
-        ]}),
-    );
+    // A chip with 257 one-bit inputs, `P000` to `P256` (as an older file
+    // may hold: an edit no longer makes one).
+    let ws = wide_chip(1, json!([["In", "w.P255"]]));
     assert_eq!(ws.root.wires.len(), 1);
     assert_eq!(ws.root.wires[0].to.pin, 255);
     for pin in ["w.P256", "w.256"] {

@@ -655,11 +655,43 @@ pub fn apply_create_gate_system(
     mut feedback: ResMut<AuthoringFeedback>,
     library: Res<CircuitLibrary>,
     labels: Query<&GateLabel>,
+    kinds: Query<&GateType>,
 ) {
     let mut taken: Vec<String> = Vec::new();
+    // Ports placed by this run of the system: (inputs, outputs).
+    let mut placed = (0usize, 0usize);
     for event in events.read() {
         if active.refuse_edit(&mut feedback) {
             continue;
+        }
+        // Inside a chip, a port is a pin of every placement: no more of
+        // them than a wire can name (`chip::MAX_CHIP_PINS`).
+        let side = match event.kind {
+            GateKind::Input { .. } => Some(true),
+            GateKind::Output { .. } => Some(false),
+            _ => None,
+        };
+        if let (false, Some(input)) = (view.is_root(), side) {
+            let same_side = |kind: &GateKind| match kind {
+                GateKind::Input { .. } => input,
+                GateKind::Output { .. } => !input,
+                _ => false,
+            };
+            let have = kinds.iter().filter(|ty| same_side(&ty.kind)).count()
+                + if input { placed.0 } else { placed.1 };
+            if have >= super::chip::MAX_CHIP_PINS {
+                feedback.refuse(format!(
+                    "A chip has at most {} {} (a wire could not reach more).",
+                    super::chip::MAX_CHIP_PINS,
+                    if input { "inputs" } else { "outputs" }
+                ));
+                continue;
+            }
+            if input {
+                placed.0 += 1;
+            } else {
+                placed.1 += 1;
+            }
         }
         if let Err(reason) = event.kind.check() {
             feedback.refuse(format!(

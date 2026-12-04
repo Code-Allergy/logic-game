@@ -214,6 +214,10 @@ pub fn add_as_chips(
         ));
     }
 
+    for doc in &circuits {
+        crate::sim::chip::check_port_count(doc)?;
+    }
+
     // The imported circuits are wired for one another's new ports: only
     // the placements the workspace already had follow a replaced chip.
     let incoming: HashSet<Uuid> = circuits

@@ -228,6 +228,20 @@ pub fn apply(
         let name = library.get(id).map_or("?", |d| d.name.as_str());
         return Err(BatchError(format!("chip \"{name}\" would contain itself")));
     }
+    // A chip this edit made, or gave more ports, stays within the pins a
+    // wire can name (one a workspace already had past them is left alone).
+    let mut chips: Vec<&Arc<CircuitDocument>> = ws.definitions.values().collect();
+    chips.sort_by_key(|d| d.id);
+    for def in chips {
+        let (ins, outs) = crate::sim::chip::port_counts(def);
+        let (old_ins, old_outs) = workspace
+            .definitions
+            .get(&def.id)
+            .map_or((0, 0), |old| crate::sim::chip::port_counts(old));
+        if ins > old_ins || outs > old_outs {
+            crate::sim::chip::check_port_count(def).map_err(BatchError)?;
+        }
+    }
     report.build = build(&ws);
     report.advisories = advisories(&ws);
     Ok((ws, report))
