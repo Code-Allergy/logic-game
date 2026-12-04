@@ -825,9 +825,23 @@ impl SpecContext {
                     }
                 }
                 Op::Switch if ka().nonzero() => alias(ops[1]),
-                // `a & b` is `a` where `b` is 1 wherever `a` can be.
-                Op::And if (dm & pa()) & !kb().ones == 0 => alias(ops[0]),
-                Op::And if (dm & pb()) & !ka().ones == 0 => alias(ops[1]),
+                // `a & b` is `a` where `b` is 1 wherever `a` can be: the
+                // true `a`. What stands for `a` here (its own slot, or the
+                // slot it is an alias of) is exact only on the bits
+                // demanded of `a`, and an `And` with a constant demands
+                // of `a` only the constant's bits (`pull`): outside them
+                // it may hold bits the true `a` has not, which this `And`
+                // was what cleared. So `a` must be demanded on all of `dm`.
+                Op::And
+                    if (dm & pa()) & !kb().ones == 0 && dm & !self.demanded[i.a as usize] == 0 =>
+                {
+                    alias(ops[0])
+                }
+                Op::And
+                    if (dm & pb()) & !ka().ones == 0 && dm & !self.demanded[i.b as usize] == 0 =>
+                {
+                    alias(ops[1])
+                }
                 Op::Or | Op::Xor if dm & !kb().zeros == 0 => alias(ops[0]),
                 Op::Or | Op::Xor if dm & !ka().zeros == 0 => alias(ops[1]),
                 Op::Concat

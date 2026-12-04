@@ -816,3 +816,34 @@ fn shift_ops_specialize_exactly() {
     let n = check_design("shifter", &d, 12, 8);
     assert!(n > 0, "{n}");
 }
+
+/// A word masked by a narrow register and then by a constant of the
+/// register's bits: `(t & m) & 0x0F`, with `t` also kept whole elsewhere.
+fn masked_twice() -> Design {
+    let mut d = Design::new("top");
+    let r = d.root;
+    let mut b = d.builder(r);
+    let din = b.input("din", 8);
+    let min = b.input("min", 4);
+    let one = b.one();
+    let t = b.register(one, din);
+    let m = b.register(one, min);
+    let wide = b.zext(m, 8);
+    let a = b.and(t, wide);
+    let k = b.konst(8, 0x0F);
+    let dd = b.and(a, k);
+    let low = b.register(one, dd);
+    let whole = b.register(one, t);
+    b.output("low", low);
+    b.output("whole", whole);
+    d
+}
+
+/// An `And` whose other operand is 1 wherever the first can be is that
+/// operand only on the bits the first one's readers demand of it: its
+/// stand-in may be a wider slot that is exact on fewer bits.
+#[test]
+fn an_and_is_its_operand_only_where_the_operand_is_exact() {
+    let n = check_design("masked twice", &masked_twice(), 24, 8);
+    assert!(n > 0, "{n}");
+}
