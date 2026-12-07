@@ -8,6 +8,8 @@
 //! [`SoundId::def`](super::sounds::SoundId::def), bake, and delete the
 //! candidates that lost. See `docs/audio.md`.
 
+mod parts;
+
 use super::sounds::SoundClass;
 use super::synth::{Envelope, Filter, Layer, SoundSpec, Sweep, Wave};
 
@@ -50,7 +52,7 @@ pub fn candidates() -> Vec<Candidate> {
         ])
         .gain(0.3)
     };
-    vec![
+    let mut all = vec![
         Candidate {
             name: "ui_click.soft",
             class: SoundClass::UiTick,
@@ -61,7 +63,9 @@ pub fn candidates() -> Vec<Candidate> {
             class: SoundClass::UiTick,
             spec: click(2400.0, 1700.0, 0.006, Wave::Triangle, 9000.0),
         },
-    ]
+    ];
+    all.extend(parts::candidates());
+    all
 }
 
 #[cfg(test)]
