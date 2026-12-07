@@ -31,3 +31,4 @@ riscv/sw/build/
 riscv/tests/build/
 riscv/tests/riscv-tests/
 riscv/tests/*.report/
+sound_report/
