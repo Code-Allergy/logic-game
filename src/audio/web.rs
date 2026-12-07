@@ -7,8 +7,13 @@
 //! keeps its context to itself. So:
 //!
 //! * [`capture_audio_contexts`] (called first thing in `main`, before the
-//!   engine's plugins open the output) wraps the page's `AudioContext`
-//!   constructor in a `Proxy` that remembers every context made;
+//!   engine's plugins open the output) remembers every context the page
+//!   uses. The constructor cannot be wrapped from here (the generated
+//!   bindings take `AudioContext` once, when their module loads, before
+//!   any Rust runs), so the methods are: `resume` and `createBuffer` on
+//!   the prototypes are replaced by `Proxy`s that note which context they
+//!   were called on and then call the original. The backend calls both as
+//!   it opens its stream.
 //! * [`install`] listens for the first `pointerdown`, `keydown` or
 //!   `touchend` on the window and resumes the remembered contexts from
 //!   inside that event (where every browser allows it); [`unlocked`] is
@@ -33,6 +38,7 @@ static HIDDEN: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static CONTEXTS: RefCell<Vec<AudioContext>> = const { RefCell::new(Vec::new()) };
+    static WATCHED: RefCell<Vec<(JsValue, &'static str)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A pointer or key event has been seen: the page may play sound.
@@ -45,60 +51,84 @@ pub fn page_hidden() -> bool {
     HIDDEN.load(Ordering::Relaxed)
 }
 
-/// Remember every `AudioContext` the page makes from now on. Call before
+fn remember(ctx: &AudioContext) {
+    CONTEXTS.with_borrow_mut(|all| {
+        if !all.iter().any(|known| js_sys::Object::is(known, ctx)) {
+            all.push(ctx.clone());
+        }
+    });
+}
+
+/// Replace method `name` of `prototype` by a `Proxy` of it that remembers
+/// the `AudioContext` it is called on, then calls the original.
+fn watch_method(prototype: &JsValue, name: &str) {
+    let key = JsValue::from_str(name);
+    let Ok(original) = js_sys::Reflect::get(prototype, &key) else {
+        return;
+    };
+    let Ok(original) = original.dyn_into::<js_sys::Function>() else {
+        return;
+    };
+    let apply = Closure::<dyn FnMut(JsValue, JsValue, JsValue) -> Result<JsValue, JsValue>>::new(
+        |target: JsValue, this: JsValue, args: JsValue| {
+            if let Some(ctx) = this.dyn_ref::<AudioContext>() {
+                remember(ctx);
+            }
+            let target: js_sys::Function = target.unchecked_into();
+            let args: js_sys::Array = args.unchecked_into();
+            js_sys::Reflect::apply(&target, &this, &args)
+        },
+    );
+    let handler = js_sys::Object::new();
+    if js_sys::Reflect::set(&handler, &JsValue::from_str("apply"), apply.as_ref()).is_ok() {
+        let proxy = js_sys::Proxy::new(&original, &handler);
+        let _ = js_sys::Reflect::set(prototype, &key, &proxy);
+    }
+    apply.forget();
+}
+
+/// Remember every `AudioContext` the page uses from now on. Call before
 /// anything opens the audio output. Does nothing where there is no
 /// `AudioContext` (and logs nothing: the game is then silent).
 pub fn capture_audio_contexts() {
     let Some(window) = web_sys::window() else {
         return;
     };
-    for name in ["AudioContext", "webkitAudioContext"] {
-        let key = JsValue::from_str(name);
-        let Ok(ctor) = js_sys::Reflect::get(&window, &key) else {
+    for (class, method) in [
+        ("AudioContext", "resume"),
+        ("webkitAudioContext", "resume"),
+        ("BaseAudioContext", "createBuffer"),
+    ] {
+        let Ok(ctor) = js_sys::Reflect::get(&window, &JsValue::from_str(class)) else {
             continue;
         };
-        let Ok(ctor) = ctor.dyn_into::<js_sys::Function>() else {
+        let Ok(prototype) = js_sys::Reflect::get(&ctor, &JsValue::from_str("prototype")) else {
             continue;
         };
-        let construct = Closure::<dyn FnMut(JsValue, JsValue) -> Result<JsValue, JsValue>>::new(
-            |target: JsValue, args: JsValue| {
-                let target: js_sys::Function = target.unchecked_into();
-                let args: js_sys::Array = args.unchecked_into();
-                let made = js_sys::Reflect::construct(&target, &args)?;
-                if let Some(ctx) = made.dyn_ref::<AudioContext>() {
-                    CONTEXTS.with_borrow_mut(|all| all.push(ctx.clone()));
-                    // Made after the first gesture: it may start at once.
-                    if unlocked() {
-                        let _ = ctx.resume();
-                    }
-                }
-                Ok(made)
-            },
-        );
-        let handler = js_sys::Object::new();
-        let set = js_sys::Reflect::set(
-            &handler,
-            &JsValue::from_str("construct"),
-            construct.as_ref(),
-        );
-        if set.is_ok() {
-            let proxy = js_sys::Proxy::new(&ctor, &handler);
-            let _ = js_sys::Reflect::set(&window, &key, &proxy);
+        // The same prototype under two names (the prefixed alias): once
+        // is enough.
+        let watched = WATCHED.with_borrow(|w| {
+            w.iter()
+                .any(|(p, m)| *m == method && js_sys::Object::is(p, &prototype))
+        });
+        if prototype.is_object() && !watched {
+            watch_method(&prototype, method);
+            WATCHED.with_borrow_mut(|w| w.push((prototype, method)));
         }
-        construct.forget();
     }
 }
 
 fn resume_contexts() {
-    CONTEXTS.with_borrow(|all| {
-        for ctx in all {
-            if ctx.state() != AudioContextState::Running {
-                // The promise settles on its own; a refusal leaves the
-                // context suspended and the next gesture tries again.
-                let _ = ctx.resume();
-            }
+    // A copy of the list: `resume` is one of the watched methods, so the
+    // call comes back into `remember` while this runs.
+    let contexts = CONTEXTS.with_borrow(Vec::clone);
+    for ctx in contexts {
+        if ctx.state() != AudioContextState::Running {
+            // The promise settles on its own; a refusal leaves the
+            // context suspended and the next gesture tries again.
+            let _ = ctx.resume();
         }
-    });
+    }
 }
 
 /// Listen for the gestures that unlock the audio and for the page being

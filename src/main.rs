@@ -54,6 +54,14 @@ fn main() {
                 }),
                 ..default()
             })
+            // The sound files have no `.meta` files beside them: do not
+            // ask for them (on the web each is a request that fails, and a
+            // host that answers a missing file with a page breaks the
+            // load).
+            .set(AssetPlugin {
+                meta_check: bevy::asset::AssetMetaCheck::Never,
+                ..default()
+            })
             .set(bevy::log::LogPlugin {
                 filter: log_filter,
                 ..default()

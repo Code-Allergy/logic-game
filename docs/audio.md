@@ -325,9 +325,13 @@ with it. The audio backend opens its `AudioContext` at start-up (so it
 starts `suspended`), calls `resume()` once, too early, and keeps the
 context to itself. `src/audio/web.rs` deals with that:
 
-* `capture_audio_contexts()`, first thing in `main`, wraps the page's
-  `AudioContext` constructor in a `Proxy` that remembers each context
-  made.
+* `capture_audio_contexts()`, first thing in `main`, remembers each
+  context the page uses. It cannot wrap the constructor (the generated
+  bindings take `AudioContext` once, when their module loads, before any
+  Rust runs), so it replaces `AudioContext.prototype.resume` and
+  `BaseAudioContext.prototype.createBuffer` by `Proxy`s that note which
+  context they were called on and call the original. The backend calls
+  both while opening its stream.
 * A capturing listener on the window for `pointerdown`, `keydown` and
   `touchend` calls `resume()` on those contexts from inside the event and
   sets the "unlocked" flag.
@@ -336,8 +340,22 @@ context to itself. `src/audio/web.rs` deals with that:
 
 This was checked in headless Chromium against a `trunk build --release`:
 the context is `suspended` after load and `running` after one click, with
-no console errors. Whether sound then comes out of a speaker was not
-checked, and cannot be from here.
+no console errors; no sample other than silence reaches WebAudio before
+the click, and letting go of a volume slider afterwards sends about 0.2 s
+of samples at the level the bus gain predicts. (When checking this with a
+browser driver, do not call `page.evaluate` before the click: DevTools
+evaluation counts as a user gesture and unlocks the audio by itself.)
+Whether sound then comes out of a speaker was not checked, and cannot be
+from here.
+
+At start-up Chrome prints "The AudioContext was not allowed to start" a
+few times. That is the backend's early `resume()`; it is a browser
+warning, not an error, and is what the unlock is for.
+
+The asset server is told not to look for `.meta` files
+(`AssetMetaCheck::Never` in `main.rs`): the sound files have none, each
+would be a failed request, and a host that answers a missing file with an
+HTML page would break the load.
 
 ## Focus
 
