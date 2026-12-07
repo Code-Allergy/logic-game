@@ -43,6 +43,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # The sound files (assets/audio) are in Git LFS; the release
+          # ships the assets folder.
+          lfs: true
+      - name: Check the sound files are audio
+        run: scripts/check-audio-assets.sh assets/audio
       - name: Install rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
@@ -129,6 +135,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # The sound files (assets/audio) are in Git LFS; the release
+          # ships the assets folder.
+          lfs: true
+      - name: Check the sound files are audio
+        run: scripts/check-audio-assets.sh assets/audio
       - name: Install rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:

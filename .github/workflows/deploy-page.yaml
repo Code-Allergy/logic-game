@@ -18,6 +18,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # The sound files (assets/audio) are in Git LFS, and Pages
+          # serves what is pushed as it is: without this the page would
+          # carry LFS pointers instead of audio.
+          lfs: true
       - name: Install rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
@@ -46,6 +51,13 @@ jobs:
               --enable-sign-ext --enable-mutable-globals --enable-reference-types \
               --enable-multivalue "$f" -o "$f"
           done
+      - name: Check the sound files are audio
+        # Trunk copies assets/ into dist/: never publish an LFS pointer.
+        run: scripts/check-audio-assets.sh dist/assets/audio
+      - name: Build the sound audition page
+        # dist/sounds/: every sound with its picture, measurements and a
+        # player (docs/audio.md, "Auditioning and reviewing sounds").
+        run: scripts/build-sound-site.sh dist/sounds
       - name: Deploy to GitHub Pages
         uses: JamesIves/github-pages-deploy-action@v4.2.5
         with:

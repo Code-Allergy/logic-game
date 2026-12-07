@@ -1,0 +1,337 @@
+//! The audio plugin in a headless app: with no audio output device (CI),
+//! with and without Bevy's audio and asset plugins.
+
+use std::time::{Duration, Instant};
+
+use bevy::audio::{AudioPlayer, AudioPlugin};
+
+use super::analysis::report::{AssetState, asset_state, assets_dir};
+use super::player::{SoundClip, Voice};
+use super::*;
+use crate::settings::Settings;
+use crate::sim::{SimRuntime, SimulationRuntimePlugin};
+
+fn send(app: &mut App, request: PlaySound) {
+    app.world_mut()
+        .resource_mut::<Messages<PlaySound>>()
+        .write(request);
+}
+
+fn stats(app: &App) -> AudioStats {
+    app.world().resource::<SoundPlayer>().stats
+}
+
+/// Without Bevy's audio: requests are taken, filtered and counted, and
+/// nothing is spawned.
+#[test]
+fn the_plugin_runs_without_an_audio_backend() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, GameAudioPlugin));
+    app.update();
+    send(&mut app, PlaySound::new(SoundId::Confirm));
+    send(&mut app, PlaySound::new(SoundId::Error).on(Bus::Circuit));
+    app.update();
+    app.update();
+    // No files without the asset plugin: counted as such, not played.
+    let s = stats(&app);
+    assert_eq!((s.played, s.no_clip), (0, 2));
+    assert_eq!(app.world().resource::<SoundPlayer>().voices(), 0);
+    assert_eq!(
+        *app.world().resource::<SimActivity>(),
+        SimActivity::default()
+    );
+    assert!(
+        app.world().resource::<AudioGate>().unlocked,
+        "native: no lock"
+    );
+}
+
+/// The mixer starts from the saved settings and follows them; the mix
+/// the voices read follows the mixer.
+#[test]
+fn the_mixer_follows_the_settings() {
+    let mut settings = Settings::in_memory();
+    settings.audio.volume = [0.5, 1.0, 0.5, 0.0, 0.6];
+    settings.audio.reduce = true;
+    let mut app = App::new();
+    app.insert_resource(settings)
+        .add_plugins((MinimalPlugins, GameAudioPlugin));
+    let live = app.world().resource::<AudioMixer>().live().clone();
+    assert_eq!(live.bus_gain(Bus::Circuit), 0.0625, "from the start");
+    app.update();
+    assert!(app.world().resource::<AudioMixer>().settings.reduce);
+    // "Reduce sound" drops a tick before anything else is looked at.
+    send(&mut app, PlaySound::new(SoundId::UiClick));
+    app.update();
+    assert_eq!(stats(&app).reduced, 1);
+    // The settings change (loaded, edited elsewhere): the mixer follows.
+    app.world_mut().resource_mut::<Settings>().audio.muted[Bus::Master.index()] = true;
+    app.update();
+    for bus in Bus::ALL {
+        assert_eq!(live.bus_gain(bus), 0.0, "{bus:?}");
+    }
+    // The panel edits the mixer directly (a slider being dragged): live
+    // at once, and the settings are left for the panel to commit.
+    {
+        let mut mixer = app.world_mut().resource_mut::<AudioMixer>();
+        mixer.settings.muted = [false; Bus::COUNT];
+        mixer.settings.volume[Bus::Master.index()] = 1.0;
+    }
+    app.update();
+    assert_eq!(live.bus_gain(Bus::Interface), 1.0);
+    assert!(app.world().resource::<Settings>().audio.muted[0]);
+    // Another part of the settings is touched while the slider is held
+    // (the Display section marks them changed every frame it is drawn):
+    // the drag is not undone.
+    app.world_mut().resource_mut::<Settings>().set_changed();
+    app.update();
+    assert_eq!(live.bus_gain(Bus::Interface), 1.0);
+    assert!(!app.world().resource::<AudioMixer>().settings.muted[0]);
+}
+
+/// The whole stack as the game has it, on a machine with no audio output
+/// device: Bevy's audio plugin, the asset server, the sound files. No
+/// panic, the request is handled, and no entity is left behind.
+#[test]
+fn the_game_audio_boots_and_plays_without_a_device() {
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        AudioPlugin::default(),
+        GameAudioPlugin,
+    ));
+    // Wait for the files (read on another thread).
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let loaded = |app: &App| {
+        let bank = app.world().resource::<SoundBank>();
+        let clips = app.world().resource::<Assets<SoundClip>>();
+        SoundId::ALL
+            .into_iter()
+            .all(|id| bank.clip(id).is_some_and(|h| clips.get(h).is_some()))
+    };
+    while !loaded(&app) && Instant::now() < deadline {
+        app.update();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let files_are_audio = SoundId::ALL
+        .into_iter()
+        .all(|id| asset_state(id, &id.def(), &assets_dir()) == AssetState::InSync);
+    if !files_are_audio {
+        // A checkout without the LFS files: the loader has made silent
+        // clips (or none); the game must still take requests quietly.
+        eprintln!(
+            "note: assets/audio holds Git LFS pointers (or no files) here, so no voice is \
+             started; checking only that requests are dropped without a panic"
+        );
+        send(&mut app, PlaySound::new(SoundId::Confirm));
+        app.update();
+        assert_eq!(stats(&app).played, 0);
+        assert_eq!(stats(&app).no_clip, 1);
+        return;
+    }
+    assert!(loaded(&app), "the sound files load");
+    let clip_seconds = {
+        let bank = app.world().resource::<SoundBank>();
+        let clips = app.world().resource::<Assets<SoundClip>>();
+        let clip = clips.get(bank.clip(SoundId::Confirm).unwrap()).unwrap();
+        assert_eq!((clip.channels, clip.sample_rate), (1, 44_100));
+        clip.seconds()
+    };
+    send(&mut app, PlaySound::new(SoundId::Confirm));
+    send(
+        &mut app,
+        PlaySound::new(SoundId::Preview).on(Bus::Ambient).pan(-0.5),
+    );
+    app.update();
+    assert_eq!(stats(&app).played, 2);
+    assert_eq!(stats(&app).skipped(), 0);
+    let voices = |app: &mut App| {
+        app.world_mut()
+            .query::<&AudioPlayer<Voice>>()
+            .iter(app.world())
+            .count()
+    };
+    assert_eq!(voices(&mut app), 2, "one audio entity a voice");
+    assert_eq!(app.world().resource::<Assets<Voice>>().len(), 2);
+    // They end: with a device Bevy removes them when the sound is over,
+    // without one the player does after its grace. Either way none stay.
+    let deadline = Instant::now() + Duration::from_secs_f32(clip_seconds + 5.0);
+    while voices(&mut app) > 0 && Instant::now() < deadline {
+        app.update();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(voices(&mut app), 0, "no voice entity is left behind");
+    app.update();
+    app.update();
+    assert_eq!(
+        app.world().resource::<Assets<Voice>>().len(),
+        0,
+        "nor its asset"
+    );
+    assert_eq!(app.world().resource::<SoundPlayer>().voices(), 0);
+}
+
+/// A checkout without Git LFS: every sound file is a pointer, and one is
+/// missing altogether. The game starts, loads what there is as silence,
+/// and drops the requests; nothing panics and nothing is spawned.
+#[test]
+fn lfs_pointers_and_missing_files_leave_the_game_silent() {
+    let dir = std::env::temp_dir().join(format!("gq-audio-pointers-{}", uuid::Uuid::new_v4()));
+    for id in [SoundId::UiClick, SoundId::Confirm, SoundId::Preview] {
+        let path = dir.join(id.asset_path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            path,
+            "version https://git-lfs.github.com/spec/v1\noid sha256:\
+             9aaf9256b3925e9c02bfe1c07e5b8ff4856698f1f8474f3afe7f973bead5d695\nsize 4014\n",
+        )
+        .unwrap();
+    }
+    // `error.wav` is not there at all.
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin {
+            file_path: dir.to_string_lossy().into_owned(),
+            ..default()
+        },
+        AudioPlugin::default(),
+        GameAudioPlugin,
+    ));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let pointer_clips = |app: &App| {
+        let bank = app.world().resource::<SoundBank>();
+        let clips = app.world().resource::<Assets<SoundClip>>();
+        [SoundId::UiClick, SoundId::Confirm, SoundId::Preview]
+            .into_iter()
+            .filter_map(|id| clips.get(bank.clip(id)?))
+            .map(SoundClip::is_usable)
+            .collect::<Vec<_>>()
+    };
+    while pointer_clips(&app).len() < 3 && Instant::now() < deadline {
+        app.update();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(pointer_clips(&app), [false; 3], "loaded, as silence");
+    for id in SoundId::ALL {
+        send(&mut app, PlaySound::new(id));
+    }
+    for _ in 0..5 {
+        app.update();
+    }
+    let s = stats(&app);
+    assert_eq!((s.played, s.no_clip), (0, 4));
+    let voices = app
+        .world_mut()
+        .query::<&AudioPlayer<Voice>>()
+        .iter(app.world())
+        .count();
+    assert_eq!(voices, 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Every registered sound has its file, and a spec-backed sound's file
+/// is what its spec renders: the specs and the assets cannot drift.
+///
+/// In a checkout without Git LFS the files are pointers; the comparison
+/// cannot be made there and the test says so and passes. CI's Linux test
+/// job fetches LFS, so it does run there.
+#[test]
+fn every_sound_has_its_file_and_it_matches_its_spec() {
+    let assets = assets_dir();
+    let mut pointers = Vec::new();
+    for id in SoundId::ALL {
+        let path = assets.join(id.asset_path());
+        match asset_state(id, &id.def(), &assets) {
+            AssetState::InSync | AssetState::FileOnly => {}
+            AssetState::LfsPointer => pointers.push(id.name()),
+            state => panic!(
+                "{}: {} ({}). Run `cargo run --example sound_report -- --bake` and commit \
+                 the file.",
+                id.name(),
+                state.describe(),
+                path.display()
+            ),
+        }
+    }
+    if !pointers.is_empty() {
+        eprintln!(
+            "SKIPPED: {} sound file(s) are Git LFS pointers in this checkout ({}), so they \
+             were not compared with their specs. Run `git lfs pull` to check them.",
+            pointers.len(),
+            pointers.join(", ")
+        );
+    }
+}
+
+/// The frame's `SimActivity` follows the bridge: ticks advanced since
+/// the last frame, running or paused.
+#[test]
+fn sim_activity_summarizes_the_frame() {
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        SimulationRuntimePlugin {
+            runtime: SimRuntime::Threadless,
+        },
+        GameAudioPlugin,
+    ));
+    // A circuit to tick: the counter demo.
+    let catalog = crate::sim::demos::catalog().expect("the demos load");
+    let workspace = catalog
+        .get("counter")
+        .expect("the counter demo")
+        .workspace
+        .clone();
+    app.world_mut()
+        .write_message(crate::sim::LoadWorkspaceEvent {
+            name: workspace.root.name.clone(),
+            workspace,
+            read_only: false,
+            unsaved: false,
+        });
+    app.update();
+    app.update();
+    fn bridge(app: &mut App) -> Mut<'_, crate::sim::SimBridge> {
+        app.world_mut().resource_mut::<crate::sim::SimBridge>()
+    }
+    bridge(&mut app).pause();
+    // Let the load compile and the pause take hold: a step shows the
+    // circuit is there, then the counter stands still.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let ticks = |app: &App| app.world().resource::<SimActivity>().tick_count;
+    let start = ticks(&app);
+    bridge(&mut app).step(1);
+    while ticks(&app) == start {
+        app.update();
+        assert!(Instant::now() < deadline, "the circuit did not start");
+    }
+    for _ in 0..4 {
+        app.update();
+    }
+    let before = *app.world().resource::<SimActivity>();
+    assert!(!before.running);
+    assert_eq!(before.ticks, 0);
+    // Seven steps while paused: one summary of seven ticks, then none.
+    bridge(&mut app).step(7);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seen = 0;
+    while seen < 7 && Instant::now() < deadline {
+        app.update();
+        let activity = *app.world().resource::<SimActivity>();
+        assert!(!activity.running);
+        assert_eq!(activity.signals_changed, 0, "a placeholder for now");
+        seen += activity.ticks;
+    }
+    assert_eq!(seen, 7);
+    assert_eq!(
+        app.world().resource::<SimActivity>().tick_count,
+        before.tick_count + 7
+    );
+    app.update();
+    assert_eq!(app.world().resource::<SimActivity>().ticks, 0);
+    bridge(&mut app).resume();
+    app.update();
+    assert!(app.world().resource::<SimActivity>().running);
+}

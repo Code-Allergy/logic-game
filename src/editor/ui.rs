@@ -137,6 +137,15 @@ pub struct EditorWriters<'w> {
     export: MessageWriter<'w, ExportWorkspace>,
 }
 
+/// What the Sound section of the Library drawer edits and sends: the
+/// live mix and the sound requests. Both are absent without the audio
+/// plugin (tools, tests); the section is then not shown.
+#[derive(SystemParam)]
+pub struct SoundPanel<'w> {
+    mixer: Option<ResMut<'w, crate::audio::AudioMixer>>,
+    play: Option<ResMut<'w, Messages<crate::audio::PlaySound>>>,
+}
+
 /// The save state and the keyboard (Ctrl+S / Cmd+S).
 #[derive(SystemParam)]
 pub struct FileParams<'w, 's> {
@@ -555,10 +564,11 @@ pub fn editor_ui_system(
     mut seen_active: Local<Option<(Uuid, String)>>,
     mut undo: super::undo::UndoControls,
     // Grouped: a system takes at most 16 parameters.
-    (progress, active_challenge, mut settings): (
+    (progress, active_challenge, mut settings, mut sound): (
         Res<super::demo_map::progress::DemoProgress>,
         Res<super::challenge::ActiveChallenge>,
         Option<ResMut<Settings>>,
+        SoundPanel,
     ),
 ) -> Result<(), BevyError> {
     if game_state.get() != &GameState::Simulating {
@@ -1065,6 +1075,34 @@ pub fn editor_ui_system(
                     }
                 });
 
+            if let Some(mixer) = sound.mixer.as_deref_mut() {
+                egui::CollapsingHeader::new(egui::RichText::new("Sound").font(heavy(15.0)))
+                    .show(ui, |ui| {
+                        // The mix follows the sliders at once; the settings
+                        // (and their file) only when a slider is let go.
+                        let mut audio = mixer.settings;
+                        let response = sound_settings(ui, &palette, &mut audio);
+                        if mixer.settings != audio {
+                            mixer.settings = audio;
+                        }
+                        if response.commit
+                            && let Some(settings) = settings.as_deref_mut()
+                            && settings.audio != audio
+                        {
+                            settings.audio = audio;
+                        }
+                        if let Some(play) = sound.play.as_deref_mut() {
+                            use crate::audio::{PlaySound, SoundId};
+                            if let Some(bus) = response.preview {
+                                play.write(PlaySound::new(SoundId::Preview).on(bus));
+                            }
+                            if response.clicked {
+                                play.write(PlaySound::new(SoundId::UiClick));
+                            }
+                        }
+                    });
+            }
+
             egui::CollapsingHeader::new(egui::RichText::new("Keys and mouse").font(heavy(15.0)))
                 .show(ui, |ui| {
             for tip in [
@@ -1425,6 +1463,87 @@ pub fn display_settings(
     );
 }
 
+/// What the player did in [`sound_settings`] this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SoundSettingsResponse {
+    /// A volume slider was let go (or stepped with the keyboard): play
+    /// the preview on this bus.
+    pub preview: Option<crate::audio::Bus>,
+    /// The settings are worth saving now: a slider was let go, or a
+    /// switch flipped (not on every step of a drag).
+    pub commit: bool,
+    /// A mute or "Reduce sound" was switched.
+    pub clicked: bool,
+}
+
+/// The Sound section of the library drawer: a volume slider and a mute
+/// for each bus, and "Reduce sound".
+pub fn sound_settings(
+    ui: &mut egui::Ui,
+    palette: &crate::theme::Palette,
+    audio: &mut crate::audio::AudioSettings,
+) -> SoundSettingsResponse {
+    use crate::audio::Bus;
+    let mut out = SoundSettingsResponse::default();
+    // Columns: the bus's name, its mute, the slider, the value.
+    const LABEL: f32 = 78.0;
+    const MUTE: f32 = 54.0;
+    const VALUE: f32 = 52.0;
+    const GAP: f32 = 6.0;
+    let width = ui.available_width();
+    for bus in Bus::ALL {
+        let i = bus.index();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            ui.allocate_ui_with_layout(
+                egui::vec2(LABEL, 24.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(LABEL);
+                    ui.label(caption(palette, bus.label()));
+                },
+            );
+            if chip(ui, palette, "Mute", audio.muted[i])
+                .on_hover_text(format!("Silence the {} bus", bus.label()))
+                .clicked()
+            {
+                audio.muted[i] = !audio.muted[i];
+                out.commit = true;
+                out.clicked = true;
+            }
+            let mut percent = (audio.volume[i] * 100.0).round() as u8;
+            ui.spacing_mut().slider_width =
+                (width - LABEL - MUTE - VALUE - 4.0 * GAP - 8.0).max(40.0);
+            let slider = ui.add(egui::Slider::new(&mut percent, 0..=100).suffix("%"));
+            if slider.changed() {
+                audio.volume[i] = f32::from(percent) / 100.0;
+            }
+            if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
+                out.preview = Some(bus);
+                out.commit = true;
+            }
+        });
+    }
+    if chip(ui, palette, "Reduce sound", audio.reduce)
+        .on_hover_text("Only confirmations and errors make a sound")
+        .clicked()
+    {
+        audio.reduce = !audio.reduce;
+        out.commit = true;
+        out.clicked = true;
+    }
+    ui.label(
+        egui::RichText::new(if audio.reduce {
+            "Only confirmations and errors make a sound."
+        } else {
+            "A slider plays its level when you let go."
+        })
+        .size(13.0)
+        .color(egui_color(palette.text_secondary)),
+    );
+    out
+}
+
 fn ui_armed_hint(
     ctx: &egui::Context,
     palette: &crate::theme::Palette,
@@ -1591,6 +1710,36 @@ mod tests {
                 assert!(rect.width() <= room + 0.5, "{} at {w}x{h}", rect.width());
                 assert!(rect.height() < 160.0, "{} at {w}x{h}", rect.height());
                 assert_eq!(settings.ui_scale, choice, "drawing changes nothing");
+            }
+        }
+    }
+
+    /// The Sound section's rows stay inside the library drawer, in both
+    /// layouts, and drawing alone changes nothing and asks for nothing.
+    #[test]
+    fn sound_settings_fit_the_library_drawer() {
+        let theme = Theme::night();
+        let ctx = crate::ui_style::test_ui::ctx(&theme);
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+            let layout = HudLayout::new(Vec2::new(w, h));
+            let room = layout.library_width - 2.0 * 14.0;
+            for reduce in [false, true] {
+                let before = crate::audio::AudioSettings {
+                    volume: [1.0, 0.0, 0.5, 0.07, 0.6],
+                    muted: [false, true, false, true, false],
+                    reduce,
+                };
+                let mut audio = before;
+                let mut response = None;
+                let rect = crate::ui_style::test_ui::measure(&ctx, |ui| {
+                    ui.set_max_width(room);
+                    response = Some(sound_settings(ui, &theme.palette, &mut audio));
+                });
+                assert!(rect.width() <= room + 0.5, "{} at {w}x{h}", rect.width());
+                // Five bus rows and the "Reduce sound" switch.
+                assert!(rect.height() < 250.0, "{} at {w}x{h}", rect.height());
+                assert_eq!(audio, before, "drawing changes nothing");
+                assert_eq!(response, Some(SoundSettingsResponse::default()));
             }
         }
     }

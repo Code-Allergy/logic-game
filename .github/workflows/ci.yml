@@ -76,6 +76,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The sound files (assets/audio) are in Git LFS. This job is the
+          # one that compares them with their specs (the other jobs see
+          # pointers there and skip that comparison, saying so).
+          lfs: true
       - uses: actions/cache@v4
         with:
           path: |

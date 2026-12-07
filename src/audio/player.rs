@@ -1,0 +1,989 @@
+//! Playing sounds: the [`PlaySound`] message, the loaded files
+//! ([`SoundClip`], [`SoundBank`]), the voices ([`Voice`]) and the systems
+//! that turn requests into voices.
+//!
+//! A voice is a Bevy audio entity (`AudioPlayer<Voice>`). Its samples
+//! come from [`VoiceDecoder`], which reads the shared clip and applies
+//! the play's own gain and pan, then the live gain of its bus and the
+//! focus ([`LiveMix`]), smoothed per sample: volume changes, mutes and
+//! losing the focus reach a voice that is already playing, without a
+//! click. A stolen voice fades out over [`STEAL_FADE`] seconds.
+
+use std::num::NonZero;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use bevy::asset::{AssetLoader, LoadContext, io::Reader};
+use bevy::audio::{AudioPlayer, Decodable, PlaybackSettings, Source};
+use bevy::prelude::*;
+
+use super::mix::{AudioSettings, GainSmoother, LiveMix, pan_gains};
+use super::policy::{Decision, VoiceId, VoicePolicy, vary};
+use super::sounds::{Bus, SoundDef, SoundId};
+use super::synth::{Noise, SAMPLE_RATE};
+use super::wav::{self, WavError};
+
+/// Ask for a sound: `sounds.write(PlaySound::new(SoundId::Confirm))` from
+/// any system with a `MessageWriter<PlaySound>`.
+///
+/// A request is a wish, not a queue: it is dropped when the sound may not
+/// play now (see [`Skipped`]), never kept for later.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub struct PlaySound {
+    pub id: SoundId,
+    /// The bus to play on; `None` is the sound's own ([`SoundDef::bus`]).
+    pub bus: Option<Bus>,
+    /// Linear gain of this play, on top of the bus (1 is the file as it
+    /// is; above 1 is clamped to 1).
+    pub gain: f32,
+    /// Playback speed (1 is the file's pitch, 2 an octave up).
+    pub pitch: f32,
+    /// -1 left, 0 centre, 1 right.
+    pub pan: f32,
+}
+
+impl PlaySound {
+    /// The sound as it is, on its own bus.
+    pub const fn new(id: SoundId) -> Self {
+        Self {
+            id,
+            bus: None,
+            gain: 1.0,
+            pitch: 1.0,
+            pan: 0.0,
+        }
+    }
+
+    pub const fn on(mut self, bus: Bus) -> Self {
+        self.bus = Some(bus);
+        self
+    }
+
+    pub const fn gain(mut self, gain: f32) -> Self {
+        self.gain = gain;
+        self
+    }
+
+    pub const fn pitch(mut self, pitch: f32) -> Self {
+        self.pitch = pitch;
+        self
+    }
+
+    pub const fn pan(mut self, pan: f32) -> Self {
+        self.pan = pan;
+        self
+    }
+}
+
+/// A loaded sound file: interleaved samples. Empty when the file could
+/// not be used (it then plays as nothing).
+#[derive(Asset, TypePath, Debug, Clone)]
+pub struct SoundClip {
+    pub channels: u16,
+    pub sample_rate: u32,
+    pub samples: Arc<[f32]>,
+}
+
+impl SoundClip {
+    pub fn silent() -> Self {
+        Self {
+            channels: 1,
+            sample_rate: SAMPLE_RATE,
+            samples: Arc::from([]),
+        }
+    }
+
+    pub fn from_pcm(pcm: wav::Pcm) -> Self {
+        Self {
+            channels: pcm.channels,
+            sample_rate: pcm.sample_rate,
+            samples: pcm.samples.into(),
+        }
+    }
+
+    /// The clip of a file's bytes.
+    pub fn from_wav(bytes: &[u8]) -> Result<Self, WavError> {
+        wav::decode(bytes).map(Self::from_pcm)
+    }
+
+    pub fn frames(&self) -> usize {
+        self.samples.len() / usize::from(self.channels.max(1))
+    }
+
+    pub fn seconds(&self) -> f32 {
+        self.frames() as f32 / self.sample_rate.max(1) as f32
+    }
+
+    pub fn is_usable(&self) -> bool {
+        self.frames() > 0
+    }
+}
+
+/// Loads `.wav` files as [`SoundClip`]s.
+///
+/// A file that is not a WAV (above all a Git LFS pointer, in a checkout
+/// made without LFS) loads as a silent clip: the game runs without that
+/// sound. The first such file is logged as a warning, the rest at debug
+/// level.
+#[derive(Default, TypePath)]
+pub struct SoundClipLoader;
+
+static WARNED_UNUSABLE: AtomicBool = AtomicBool::new(false);
+
+impl AssetLoader for SoundClipLoader {
+    type Asset = SoundClip;
+    type Settings = ();
+    type Error = std::io::Error;
+
+    async fn load(
+        &self,
+        reader: &mut dyn Reader,
+        _settings: &Self::Settings,
+        load_context: &mut LoadContext<'_>,
+    ) -> Result<SoundClip, Self::Error> {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await?;
+        Ok(SoundClip::from_wav(&bytes).unwrap_or_else(|e| {
+            let path = load_context.path();
+            if WARNED_UNUSABLE.swap(true, Ordering::Relaxed) {
+                debug!("No sound from {path}: it is {e}.");
+            } else {
+                warn!(
+                    "No sound from {path}: it is {e}. The game runs without the sounds \
+                     it cannot read (further ones are not reported)."
+                );
+            }
+            SoundClip::silent()
+        }))
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["wav"]
+    }
+}
+
+/// The registry: every [`SoundId`]'s definition and, once the game has
+/// asked for the files, its clip.
+#[derive(Resource)]
+pub struct SoundBank {
+    defs: Vec<SoundDef>,
+    clips: Vec<Handle<SoundClip>>,
+}
+
+impl Default for SoundBank {
+    fn default() -> Self {
+        Self {
+            defs: SoundId::ALL.into_iter().map(SoundId::def).collect(),
+            clips: Vec::new(),
+        }
+    }
+}
+
+impl SoundBank {
+    pub fn def(&self, id: SoundId) -> &SoundDef {
+        &self.defs[id.index()]
+    }
+
+    /// Replace a sound's definition (its bus, class or limits; the file
+    /// stays).
+    pub fn set_def(&mut self, id: SoundId, def: SoundDef) {
+        self.defs[id.index()] = def;
+    }
+
+    /// The handle of the sound's file, once [`load_sounds_system`] has
+    /// run.
+    pub fn clip(&self, id: SoundId) -> Option<&Handle<SoundClip>> {
+        self.clips.get(id.index())
+    }
+}
+
+/// Ask the asset server for every sound's file (at start-up; each file
+/// is read once and its samples shared by every play).
+pub fn load_sounds_system(mut bank: ResMut<SoundBank>, assets: Res<AssetServer>) {
+    bank.clips = SoundId::ALL
+        .into_iter()
+        .map(|id| assets.load(id.asset_path()))
+        .collect();
+}
+
+/// The live mix: the settings in effect (edited by the settings panel,
+/// saved with [`crate::settings::Settings`]) and the gains the voices
+/// read.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct AudioMixer {
+    pub settings: AudioSettings,
+    live: Arc<LiveMix>,
+}
+
+impl AudioMixer {
+    pub fn new(settings: AudioSettings) -> Self {
+        let mixer = Self {
+            settings,
+            live: LiveMix::shared(),
+        };
+        mixer.publish();
+        mixer
+    }
+
+    /// The gains the voices read.
+    pub fn live(&self) -> &Arc<LiveMix> {
+        &self.live
+    }
+
+    /// Make the settings the live gains.
+    pub fn publish(&self) {
+        self.live.apply(&self.settings);
+    }
+}
+
+/// Whether sound may start: false in a browser until the first pointer
+/// or key event (`web`), always true elsewhere.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioGate {
+    pub unlocked: bool,
+}
+
+impl Default for AudioGate {
+    fn default() -> Self {
+        Self {
+            unlocked: !cfg!(target_arch = "wasm32"),
+        }
+    }
+}
+
+/// Why a request was not played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skipped {
+    /// The browser has not allowed sound yet (no gesture so far).
+    Locked,
+    /// The window is not focused, or the page is hidden.
+    Unfocused,
+    /// "Reduce sound" is on and the sound's class is not essential.
+    Reduced,
+    /// The bus (or the master) is muted or at zero.
+    Muted,
+    /// The file is not loaded (yet), or could not be read.
+    NoClip,
+    /// Inside the sound's minimum retrigger interval.
+    TooSoon,
+}
+
+/// A voice to start.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Start {
+    pub voice: VoiceId,
+    /// Voices to stop first.
+    pub stolen: Vec<VoiceId>,
+    pub bus: Bus,
+    /// The play's own gain (the request's times the variation), at most 1.
+    pub gain: f32,
+    /// The playback speed.
+    pub pitch: f32,
+    pub pan: f32,
+    /// How long it plays at that speed, in seconds.
+    pub seconds: f32,
+}
+
+/// What happened to the requests so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AudioStats {
+    pub played: u64,
+    pub stolen: u64,
+    pub locked: u64,
+    pub unfocused: u64,
+    pub reduced: u64,
+    pub muted: u64,
+    pub no_clip: u64,
+    pub too_soon: u64,
+}
+
+impl AudioStats {
+    /// Requests that did not play.
+    pub fn skipped(&self) -> u64 {
+        self.locked + self.unfocused + self.reduced + self.muted + self.no_clip + self.too_soon
+    }
+}
+
+struct Playing {
+    voice: VoiceId,
+    entity: Option<Entity>,
+    stop: Arc<AtomicBool>,
+    /// When the entity is despawned if it is still there.
+    despawn_at: f64,
+}
+
+/// How long after a voice should have ended its entity is removed if the
+/// audio output has not done so (it does when there is an output; with
+/// no device nothing else would).
+pub const DESPAWN_GRACE: f64 = 0.5;
+
+/// The player: the voices playing and the anti-fatigue state.
+#[derive(Resource)]
+pub struct SoundPlayer {
+    policy: VoicePolicy,
+    rng: Noise,
+    playing: Vec<Playing>,
+    pub stats: AudioStats,
+}
+
+impl Default for SoundPlayer {
+    fn default() -> Self {
+        Self {
+            policy: VoicePolicy::default(),
+            rng: Noise::new(0x5EED),
+            playing: Vec::new(),
+            stats: AudioStats::default(),
+        }
+    }
+}
+
+impl SoundPlayer {
+    /// Decide a request at `now` (seconds on the player's clock).
+    /// `seconds` is the length of the sound's clip, `None` when there is
+    /// no usable clip. The filters apply in the order of [`Skipped`].
+    pub fn decide(
+        &mut self,
+        now: f64,
+        request: &PlaySound,
+        def: &SoundDef,
+        mixer: &AudioMixer,
+        gate: AudioGate,
+        seconds: Option<f32>,
+    ) -> Result<Start, Skipped> {
+        let bus = request.bus.unwrap_or(def.bus);
+        let result = self.decide_inner(now, request, def, mixer, gate, seconds, bus);
+        match &result {
+            Ok(start) => {
+                self.stats.played += 1;
+                self.stats.stolen += start.stolen.len() as u64;
+            }
+            Err(Skipped::Locked) => self.stats.locked += 1,
+            Err(Skipped::Unfocused) => self.stats.unfocused += 1,
+            Err(Skipped::Reduced) => self.stats.reduced += 1,
+            Err(Skipped::Muted) => self.stats.muted += 1,
+            Err(Skipped::NoClip) => self.stats.no_clip += 1,
+            Err(Skipped::TooSoon) => self.stats.too_soon += 1,
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decide_inner(
+        &mut self,
+        now: f64,
+        request: &PlaySound,
+        def: &SoundDef,
+        mixer: &AudioMixer,
+        gate: AudioGate,
+        seconds: Option<f32>,
+        bus: Bus,
+    ) -> Result<Start, Skipped> {
+        if !gate.unlocked {
+            return Err(Skipped::Locked);
+        }
+        if !mixer.live.is_focused() {
+            return Err(Skipped::Unfocused);
+        }
+        if mixer.settings.reduce && !def.class.essential() {
+            return Err(Skipped::Reduced);
+        }
+        let gain = if request.gain.is_finite() {
+            request.gain.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if mixer.settings.bus_gain(bus) <= 0.0 || gain <= 0.0 {
+            return Err(Skipped::Muted);
+        }
+        let Some(seconds) = seconds.filter(|s| *s > 0.0) else {
+            return Err(Skipped::NoClip);
+        };
+        let variation = vary(&def.fatigue, &mut self.rng);
+        let pitch = if request.pitch.is_finite() {
+            request.pitch.clamp(0.25, 4.0)
+        } else {
+            1.0
+        } * variation.pitch;
+        let gain = gain * variation.gain;
+        let seconds = seconds / pitch;
+        match self
+            .policy
+            .request(now, request.id, &def.fatigue, gain, seconds)
+        {
+            Decision::Drop(_) => Err(Skipped::TooSoon),
+            Decision::Play { voice, stolen } => Ok(Start {
+                voice,
+                stolen,
+                bus,
+                gain,
+                pitch,
+                pan: request.pan,
+                seconds,
+            }),
+        }
+    }
+
+    /// The number of voices playing, by the player's clock.
+    pub fn voices(&self) -> usize {
+        self.policy.playing()
+    }
+}
+
+/// How long a stolen voice takes to fade out, in seconds.
+pub const STEAL_FADE: f32 = 0.005;
+
+/// One play of a clip: what Bevy's audio plays.
+#[derive(Asset, TypePath, Clone)]
+pub struct Voice {
+    pub clip: SoundClip,
+    pub bus: Bus,
+    /// The play's own gain.
+    pub gain: f32,
+    pub pan: f32,
+    pub live: Arc<LiveMix>,
+    /// Set to fade the voice out and end it.
+    pub stop: Arc<AtomicBool>,
+}
+
+impl Decodable for Voice {
+    type Decoder = VoiceDecoder;
+
+    fn decoder(&self) -> VoiceDecoder {
+        VoiceDecoder::new(self)
+    }
+}
+
+/// The samples of a [`Voice`]: stereo, at the clip's rate.
+pub struct VoiceDecoder {
+    clip: SoundClip,
+    bus: Bus,
+    live: Arc<LiveMix>,
+    stop: Arc<AtomicBool>,
+    left: f32,
+    right: f32,
+    smoother: GainSmoother,
+    /// The live gain's target, read every [`Self::POLL`] frames.
+    target: f32,
+    frame: usize,
+    /// The right sample of the current frame, waiting to go out.
+    pending: Option<f32>,
+    /// Frames left of the fade-out once stopped.
+    fade_left: Option<usize>,
+    fade_frames: usize,
+}
+
+impl VoiceDecoder {
+    /// Frames between reads of the live gains (0.7 ms at 44.1 kHz).
+    const POLL: usize = 32;
+
+    pub fn new(voice: &Voice) -> Self {
+        let (left, right) = pan_gains(voice.pan);
+        let target = voice.live.target(voice.bus);
+        let rate = voice.clip.sample_rate.max(1);
+        Self {
+            clip: voice.clip.clone(),
+            bus: voice.bus,
+            live: voice.live.clone(),
+            stop: voice.stop.clone(),
+            left: left * voice.gain,
+            right: right * voice.gain,
+            smoother: GainSmoother::new(target, rate),
+            target,
+            frame: 0,
+            pending: None,
+            fade_left: None,
+            fade_frames: ((STEAL_FADE * rate as f32) as usize).max(1),
+        }
+    }
+}
+
+impl Iterator for VoiceDecoder {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if let Some(right) = self.pending.take() {
+            return Some(right);
+        }
+        if self.frame >= self.clip.frames() {
+            return None;
+        }
+        if self.frame.is_multiple_of(Self::POLL) {
+            self.target = self.live.target(self.bus);
+            if self.fade_left.is_none() && self.stop.load(Ordering::Relaxed) {
+                self.fade_left = Some(self.fade_frames);
+            }
+        }
+        let mut gain = self.smoother.next(self.target);
+        if let Some(left) = &mut self.fade_left {
+            if *left == 0 {
+                self.frame = self.clip.frames();
+                return None;
+            }
+            *left -= 1;
+            gain *= *left as f32 / self.fade_frames as f32;
+        }
+        let (l, r) = if self.clip.channels >= 2 {
+            let at = self.frame * usize::from(self.clip.channels);
+            (self.clip.samples[at], self.clip.samples[at + 1])
+        } else {
+            let s = self.clip.samples[self.frame];
+            (s, s)
+        };
+        self.frame += 1;
+        self.pending = Some((r * self.right * gain).clamp(-1.0, 1.0));
+        Some((l * self.left * gain).clamp(-1.0, 1.0))
+    }
+}
+
+impl Source for VoiceDecoder {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> NonZero<u16> {
+        NonZero::<u16>::MIN.saturating_add(1)
+    }
+
+    fn sample_rate(&self) -> NonZero<u32> {
+        NonZero::new(self.clip.sample_rate).unwrap_or(NonZero::<u32>::MIN)
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        Some(Duration::from_secs_f32(self.clip.seconds()))
+    }
+}
+
+/// Bring the mixer in line with the saved audio settings when those
+/// change (loaded, or edited elsewhere), and publish the mixer's gains
+/// when it changes.
+///
+/// "Change" is a new value of the audio settings, not the resource's
+/// change flag: other code marks the settings changed every frame
+/// without touching the audio part, and copying the saved values back
+/// then would undo a slider that is being dragged and not yet saved.
+pub fn sync_mixer_system(
+    settings: Option<Res<crate::settings::Settings>>,
+    mut mixer: ResMut<AudioMixer>,
+    mut seen: Local<Option<AudioSettings>>,
+) {
+    if let Some(settings) = settings
+        && *seen != Some(settings.audio)
+    {
+        *seen = Some(settings.audio);
+        if mixer.settings != settings.audio {
+            mixer.settings = settings.audio;
+        }
+    }
+    if mixer.is_changed() {
+        mixer.publish();
+    }
+}
+
+/// Mute when the window loses the focus or the page is hidden; restore
+/// when it is back. The voices fade to the new gain on their own.
+pub fn focus_system(
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mixer: Res<AudioMixer>,
+) {
+    // No window (headless): nothing to lose the focus of.
+    let focused = windows.iter().next().is_none_or(|w| w.focused);
+    #[cfg(target_arch = "wasm32")]
+    let focused = focused && !super::web::page_hidden();
+    if mixer.live.is_focused() != focused {
+        mixer.live.set_focused(focused);
+    }
+}
+
+/// Open the gate once the browser allows sound.
+pub fn unlock_system(mut gate: ResMut<AudioGate>) {
+    #[cfg(target_arch = "wasm32")]
+    if !gate.unlocked && super::web::unlocked() {
+        gate.unlocked = true;
+    }
+    let _ = &mut gate;
+}
+
+/// Turn the frame's [`PlaySound`] requests into voices.
+#[allow(clippy::too_many_arguments)]
+pub fn play_sounds_system(
+    mut requests: MessageReader<PlaySound>,
+    time: Res<Time<Real>>,
+    bank: Res<SoundBank>,
+    mixer: Res<AudioMixer>,
+    gate: Res<AudioGate>,
+    mut player: ResMut<SoundPlayer>,
+    clips: Option<Res<Assets<SoundClip>>>,
+    mut voices: Option<ResMut<Assets<Voice>>>,
+    mut commands: Commands,
+) {
+    let now = time.elapsed_secs_f64();
+    // Voices that have ended: forget them, and remove what the output
+    // left behind.
+    player.policy.expire(now);
+    player.bypass_change_detection().playing.retain(|p| {
+        if p.despawn_at > now {
+            return true;
+        }
+        if let Some(entity) = p.entity
+            && let Ok(mut entity) = commands.get_entity(entity)
+        {
+            entity.try_despawn();
+        }
+        false
+    });
+    for request in requests.read() {
+        let def = bank.def(request.id);
+        let clip = clips
+            .as_deref()
+            .zip(bank.clip(request.id))
+            .and_then(|(clips, handle)| clips.get(handle))
+            .filter(|clip| clip.is_usable());
+        let seconds = clip.map(SoundClip::seconds);
+        let Ok(start) = player.decide(now, request, def, &mixer, *gate, seconds) else {
+            continue;
+        };
+        for stolen in &start.stolen {
+            if let Some(p) = player.playing.iter_mut().find(|p| p.voice == *stolen) {
+                p.stop.store(true, Ordering::Relaxed);
+                p.despawn_at = now + DESPAWN_GRACE;
+            }
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let entity = match (clip, voices.as_deref_mut()) {
+            (Some(clip), Some(voices)) => {
+                let voice = voices.add(Voice {
+                    clip: clip.clone(),
+                    bus: start.bus,
+                    gain: start.gain,
+                    pan: start.pan,
+                    live: mixer.live.clone(),
+                    stop: stop.clone(),
+                });
+                Some(
+                    commands
+                        .spawn((
+                            AudioPlayer(voice),
+                            PlaybackSettings::DESPAWN.with_speed(start.pitch),
+                        ))
+                        .id(),
+                )
+            }
+            _ => None,
+        };
+        player.playing.push(Playing {
+            voice: start.voice,
+            entity,
+            stop,
+            despawn_at: now + f64::from(start.seconds) + DESPAWN_GRACE,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::sounds::SoundClass;
+
+    fn clip(frames: usize) -> SoundClip {
+        SoundClip {
+            channels: 1,
+            sample_rate: 44_100,
+            samples: vec![0.5; frames].into(),
+        }
+    }
+
+    fn voice(clip: SoundClip, live: &Arc<LiveMix>) -> Voice {
+        Voice {
+            clip,
+            bus: Bus::Interface,
+            gain: 1.0,
+            pan: 0.0,
+            live: live.clone(),
+            stop: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    const OPEN: AudioGate = AudioGate { unlocked: true };
+
+    #[test]
+    fn a_voice_is_the_clip_in_stereo_at_the_bus_gain() {
+        let live = LiveMix::shared();
+        live.apply(&AudioSettings {
+            volume: [1.0, 0.5, 1.0, 1.0, 1.0],
+            ..AudioSettings::default()
+        });
+        let v = voice(clip(100), &live);
+        let decoder = v.decoder();
+        assert_eq!(decoder.channels().get(), 2);
+        assert_eq!(decoder.sample_rate().get(), 44_100);
+        assert_eq!(decoder.current_span_len(), None);
+        let out: Vec<f32> = decoder.collect();
+        assert_eq!(out.len(), 200);
+        // 0.5 (the clip) x 0.25 (the slider at 0.5), both sides.
+        assert!(out.iter().all(|s| (s - 0.125).abs() < 1e-6));
+        // The play's own gain and pan.
+        let hard_left = Voice {
+            gain: 0.5,
+            pan: -1.0,
+            ..voice(clip(10), &LiveMix::shared())
+        };
+        let out: Vec<f32> = hard_left.decoder().collect();
+        assert!((out[0] - 0.5 * 0.5 * std::f32::consts::SQRT_2).abs() < 1e-6);
+        assert!(out[1].abs() < 1e-6);
+        // A stereo clip keeps its sides.
+        let stereo = SoundClip {
+            channels: 2,
+            sample_rate: 48_000,
+            samples: vec![0.25, -0.5, 0.25, -0.5].into(),
+        };
+        let out: Vec<f32> = voice(stereo, &LiveMix::shared()).decoder().collect();
+        for (got, want) in out.iter().zip([0.25, -0.5, 0.25, -0.5]) {
+            assert!((got - want).abs() < 1e-6);
+        }
+        assert_eq!(out.len(), 4);
+        // Nothing to play: an empty voice, not a panic.
+        assert_eq!(voice(SoundClip::silent(), &live).decoder().count(), 0);
+    }
+
+    #[test]
+    fn a_playing_voice_follows_the_bus_and_the_focus_without_a_jump() {
+        let live = LiveMix::shared();
+        let mut decoder = voice(clip(44_100), &live).decoder();
+        let mut take = |n: usize| -> Vec<f32> {
+            // Left samples only.
+            (0..n)
+                .map(|_| {
+                    let l = decoder.next().unwrap();
+                    decoder.next().unwrap();
+                    l
+                })
+                .collect()
+        };
+        let full = take(1000);
+        assert!(full.iter().all(|s| (s - 0.5).abs() < 1e-6));
+        // The window loses the focus: silent within 60 ms, no step.
+        live.set_focused(false);
+        let fading = take(4410);
+        let mut last = 0.5;
+        for s in &fading {
+            assert!(*s <= last + 1e-6 && last - s < 0.002, "{last} -> {s}");
+            last = *s;
+        }
+        assert!(fading[2646] < 0.001, "{}", fading[2646]);
+        // Back: restored.
+        live.set_focused(true);
+        let back = take(4410);
+        assert!((back[4409] - 0.5).abs() < 0.001);
+        // The slider moves while it plays.
+        live.apply(&AudioSettings {
+            volume: [0.5, 1.0, 1.0, 1.0, 1.0],
+            ..AudioSettings::default()
+        });
+        let quieter = take(4410);
+        assert!((quieter[4409] - 0.125).abs() < 0.001);
+        // A mute while it plays.
+        live.apply(&AudioSettings {
+            muted: [false, true, false, false, false],
+            ..AudioSettings::default()
+        });
+        assert!(take(4410)[4409] < 0.0005);
+    }
+
+    #[test]
+    fn a_stolen_voice_fades_out_and_ends_early() {
+        let live = LiveMix::shared();
+        let v = voice(clip(44_100), &live);
+        let mut decoder = v.decoder();
+        for _ in 0..2000 {
+            decoder.next();
+        }
+        v.stop.store(true, Ordering::Relaxed);
+        let rest: Vec<f32> = decoder.collect();
+        let left: Vec<f32> = rest.iter().step_by(2).copied().collect();
+        // Within one poll and the fade: about 6 ms, not the second left.
+        assert!(left.len() <= VoiceDecoder::POLL + 221, "{}", left.len());
+        assert!(left.len() >= 200);
+        assert!(left.last().unwrap().abs() < 0.01, "ends near zero");
+        for w in left.windows(2) {
+            assert!((w[0] - w[1]).abs() < 0.01, "no step");
+        }
+    }
+
+    fn mixer() -> AudioMixer {
+        AudioMixer::new(AudioSettings::default())
+    }
+
+    #[test]
+    fn requests_are_filtered_in_order() {
+        let click = SoundId::UiClick.def();
+        let confirm = SoundId::Confirm.def();
+        let request = PlaySound::new(SoundId::UiClick);
+        let mut player = SoundPlayer::default();
+        let mut m = mixer();
+
+        // The browser has not allowed sound: dropped, whatever else.
+        let locked = AudioGate { unlocked: false };
+        assert_eq!(
+            player.decide(0.0, &request, &click, &m, locked, Some(0.1)),
+            Err(Skipped::Locked)
+        );
+        // Not focused.
+        m.live().set_focused(false);
+        assert_eq!(
+            player.decide(0.0, &request, &click, &m, OPEN, Some(0.1)),
+            Err(Skipped::Unfocused)
+        );
+        m.live().set_focused(true);
+        // Reduce sound: a tick is dropped, a confirmation plays.
+        m.settings.reduce = true;
+        assert_eq!(
+            player.decide(0.0, &request, &click, &m, OPEN, Some(0.1)),
+            Err(Skipped::Reduced)
+        );
+        assert!(
+            player
+                .decide(
+                    0.0,
+                    &PlaySound::new(SoundId::Confirm),
+                    &confirm,
+                    &m,
+                    OPEN,
+                    Some(0.1)
+                )
+                .is_ok()
+        );
+        m.settings.reduce = false;
+        // A muted bus, a muted master, a zero slider, a zero gain.
+        m.settings.muted[Bus::Interface.index()] = true;
+        assert_eq!(
+            player.decide(0.0, &request, &click, &m, OPEN, Some(0.1)),
+            Err(Skipped::Muted)
+        );
+        // On another bus it plays.
+        assert!(
+            player
+                .decide(0.0, &request.on(Bus::Circuit), &click, &m, OPEN, Some(0.1))
+                .is_ok()
+        );
+        m.settings.muted = [false; Bus::COUNT];
+        m.settings.volume[Bus::Master.index()] = 0.0;
+        assert_eq!(
+            player.decide(1.0, &request, &click, &m, OPEN, Some(0.1)),
+            Err(Skipped::Muted)
+        );
+        m.settings.volume[Bus::Master.index()] = 1.0;
+        assert_eq!(
+            player.decide(1.0, &request.gain(0.0), &click, &m, OPEN, Some(0.1)),
+            Err(Skipped::Muted)
+        );
+        // No file.
+        assert_eq!(
+            player.decide(1.0, &request, &click, &m, OPEN, None),
+            Err(Skipped::NoClip)
+        );
+        // It plays; again at once is inside its minimum interval.
+        assert!(
+            player
+                .decide(1.0, &request, &click, &m, OPEN, Some(0.1))
+                .is_ok()
+        );
+        assert_eq!(
+            player.decide(1.01, &request, &click, &m, OPEN, Some(0.1)),
+            Err(Skipped::TooSoon)
+        );
+        let stats = player.stats;
+        assert_eq!(stats.played, 3);
+        assert_eq!(
+            (
+                stats.locked,
+                stats.unfocused,
+                stats.reduced,
+                stats.no_clip,
+                stats.too_soon
+            ),
+            (1, 1, 1, 1, 1)
+        );
+        assert_eq!(stats.muted, 3);
+        assert_eq!(stats.skipped(), 8);
+    }
+
+    #[test]
+    fn reduce_sound_is_decided_by_the_class() {
+        let mut m = mixer();
+        m.settings.reduce = true;
+        let mut player = SoundPlayer::default();
+        for (i, class) in SoundClass::ALL.into_iter().enumerate() {
+            let mut def = SoundId::UiClick.def();
+            def.class = class;
+            let result = player.decide(
+                i as f64,
+                &PlaySound::new(SoundId::UiClick),
+                &def,
+                &m,
+                OPEN,
+                Some(0.1),
+            );
+            assert_eq!(result.is_ok(), class.essential(), "{class:?}");
+        }
+    }
+
+    #[test]
+    fn a_play_is_varied_within_the_sounds_ranges() {
+        let def = SoundId::UiClick.def();
+        let m = mixer();
+        let mut player = SoundPlayer::default();
+        let mut pitches = Vec::new();
+        for i in 0..200 {
+            let start = player
+                .decide(
+                    f64::from(i),
+                    &PlaySound::new(SoundId::UiClick)
+                        .gain(0.8)
+                        .pitch(2.0)
+                        .pan(0.5),
+                    &def,
+                    &m,
+                    OPEN,
+                    Some(0.2),
+                )
+                .unwrap();
+            let semitones = 12.0 * (start.pitch / 2.0).log2();
+            assert!(semitones.abs() <= def.fatigue.pitch_semitones + 1e-3);
+            let db = 20.0 * (start.gain / 0.8).log10();
+            assert!(db <= 1e-4 && db >= -def.fatigue.gain_db - 1e-3, "{db}");
+            assert_eq!((start.bus, start.pan), (Bus::Interface, 0.5));
+            assert!((start.seconds - 0.2 / start.pitch).abs() < 1e-6);
+            pitches.push(start.pitch);
+        }
+        pitches.dedup();
+        assert!(pitches.len() > 100, "no two in a row alike");
+        // Out-of-range requests are brought in range.
+        let start = player
+            .decide(
+                999.0,
+                &PlaySound::new(SoundId::Preview).gain(9.0).pitch(f32::NAN),
+                &SoundId::Preview.def(),
+                &m,
+                OPEN,
+                Some(0.2),
+            )
+            .unwrap();
+        assert_eq!((start.gain, start.pitch), (1.0, 1.0));
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_wav_is_no_clip() {
+        let bytes = wav::encode_pcm16(&[0.0, 0.5, -0.5], 1, 44_100);
+        let clip = SoundClip::from_wav(&bytes).unwrap();
+        assert_eq!((clip.frames(), clip.channels), (3, 1));
+        assert!(clip.is_usable());
+        assert!((clip.seconds() - 3.0 / 44_100.0).abs() < 1e-9);
+        let pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 1\n";
+        assert_eq!(
+            SoundClip::from_wav(pointer).unwrap_err(),
+            WavError::LfsPointer
+        );
+        assert!(!SoundClip::silent().is_usable());
+    }
+}
