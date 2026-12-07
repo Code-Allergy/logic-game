@@ -1,0 +1,531 @@
+# Audio
+
+The plumbing every sound of the game goes through. There are four
+placeholder sounds (`UiClick`, `Confirm`, `Error`, `Preview`) and they are
+wired only into the Sound section of the settings; game sounds come later
+and use what is described here.
+
+Nobody has listened to any of this yet. Everything below was checked by
+measurement, by tests and in a headless browser; how it sounds is still to
+be judged by ear (see [Known limits](#known-limits)).
+
+## At a glance
+
+```text
+authoring                                  the game
+---------                                  --------
+SoundSpec (src/audio/sounds.rs)            assets/audio/<class>/<name>.wav
+   | sound_report --bake                      | AssetServer + SoundClipLoader
+   v                                          v
+assets/audio/<class>/<name>.wav  (Git LFS) SoundClip (samples, shared)
+                                              |
+any system:  PlaySound { id, bus, gain, pitch, pan }
+                                              v
+              play_sounds_system: browser lock -> focus -> Reduce sound
+                                  -> mute -> anti-fatigue policy
+                                              v
+              Voice (one Bevy audio entity) --VoiceDecoder--> rodio mixer
+                 gain x pan x live bus gain x focus, smoothed per sample
+```
+
+| Module | What it holds |
+| --- | --- |
+| `src/audio/synth.rs` | The synthesis toolkit: oscillators, envelopes, sweep, one-pole filters, mixing, `SoundSpec` and `render`. Authoring only. |
+| `src/audio/sounds.rs` | The registry: `SoundId`, `SoundDef` (source, class, bus, `Fatigue`), `Bus`, `SoundClass` and its targets. |
+| `src/audio/candidates.rs` | Named candidate specs, for trying variants before registering one. |
+| `src/audio/wav.rs` | The WAV writer (16-bit PCM) and reader, and Git LFS pointer detection. |
+| `src/audio/mix.rs` | `AudioSettings`, the bus gain math, the live gains the voices read (`LiveMix`), gain smoothing, pan. |
+| `src/audio/policy.rs` | The anti-fatigue policy (`VoicePolicy`) and the random variation. |
+| `src/audio/player.rs` | `PlaySound`, the asset types (`SoundClip`, `Voice`), the decoder, and the systems. |
+| `src/audio/activity.rs` | `SimActivity`. |
+| `src/audio/web.rs` | The browser: unlocking the `AudioContext`, page visibility (wasm only). |
+| `src/audio/analysis/` | The sound report: FFT, metrics, PNG encoder, plots, report and page. |
+| `examples/sound_report.rs` | The command-line tool (`--bake`, `--compare`, `--site`, ...). |
+
+`GameAudioPlugin` (`src/audio/mod.rs`) adds all of it. It is added in
+`main.rs` after `SettingsPlugin`.
+
+## The engine and what it costs
+
+Bevy's own audio: the `bevy_audio` feature, which is rodio 0.22 on cpal
+0.17. No codec feature is enabled (no `wav`, `vorbis`, `mp3`, `flac`): the
+game reads its WAV files itself (`src/audio/wav.rs`, about 150 lines), so
+rodio's decoders and their crates are not built. There is no new direct
+dependency; `web-sys` (already a direct dependency) gained the
+`AudioContext`, `AudioContextState`, `BaseAudioContext` and
+`AddEventListenerOptions` features, which the audio backend compiles
+anyway.
+
+Crates added to the game's dependency tree (`Cargo.lock` gains nothing:
+they were already locked for other workspace members):
+
+* everywhere: `bevy_audio`, `rodio`, `cpal`, `dasp_sample`, `num-rational`,
+  `num-integer`, `num-bigint`;
+* Linux only: `alsa`, `alsa-sys` (needs `libasound2-dev` to build, which
+  the workflows already install).
+
+The `wav` feature would add `hound` and rodio's WAV decoder. It was left
+out because its decoder panics on a file that is not audio (Bevy calls
+`Decoder::build().unwrap()`), which is exactly what a checkout without LFS
+has, and because a sound here needs more than Bevy's sink offers (see
+[How a voice is played](#how-a-voice-is-played)). Compressed formats
+(Ogg) would need a codec feature and a second loader; nothing needs them
+yet.
+
+The size of the web build is in the pull request that added this.
+
+## Sounds are files
+
+The game plays `assets/audio/<class>/<name>.wav`
+(`SoundId::asset_path`): 16-bit PCM, mono, 44.1 kHz. The files are in Git
+LFS (`.gitattributes` tracks `*.wav`).
+
+A registered sound is one of two things (`SoundSource`):
+
+* `Spec(SoundSpec)`: its file is **baked** from the spec. The spec is the
+  source; the file is a build product that is committed so the game (and
+  the web build) need no synthesis at run time.
+* `File`: a recorded or hand-made file with no spec. The reader takes 8,
+  16, 24 and 32-bit PCM and 32-bit float WAV, mono or stereo, at any
+  sample rate.
+
+```sh
+cargo run --example sound_report -- --bake    # write the files from the specs
+git add assets/audio && git commit            # LFS takes the .wav files
+```
+
+The test `every_sound_has_its_file_and_it_matches_its_spec`
+(`src/audio/tests.rs`) fails when a registered sound has no file, or when
+a spec-backed sound's file is not what its spec renders now: change a
+spec, forget to bake, and the test says which sound and what to run. "The
+same" allows one step of the 16-bit scale per sample, because `sin` and
+`exp` may differ in their last bit between platforms.
+
+In a checkout **without LFS** the files are small pointer files. Then:
+
+* the test cannot compare them: it prints `SKIPPED: ... Git LFS pointers`
+  and passes. CI's Linux test job checks out with `lfs: true`, so the
+  comparison does run there;
+* the game runs silently: the loader makes an empty clip, logs one warning
+  (`No sound from audio/...: it is a Git LFS pointer ... run git lfs
+  pull`) and reports the rest at debug level. A missing file is reported
+  by Bevy's asset server, once per file. Neither is a panic;
+* `scripts/check-audio-assets.sh [dir]` fails if any `.wav` under a folder
+  is a pointer or not a WAV. The deploy and release workflows run it on
+  what they ship, and check out with `lfs: true`. GitHub Pages serves the
+  pushed files as they are (the `gh-pages` branch has no `.gitattributes`,
+  so the built files are plain git objects there).
+
+## Adding a sound
+
+1. **Id.** Add a variant to `SoundId` in `src/audio/sounds.rs`, and add it
+   to `SoundId::ALL` and `SoundId::name` (the name is the file's name).
+2. **Definition.** Add its arm to `SoundId::def`:
+
+   ```rust
+   SoundId::WirePlaced => SoundDef {
+       source: SoundSource::Spec(SoundSpec::new(vec![
+           Layer::new(
+               Wave::Triangle,
+               Sweep::new(700.0, 1100.0),                    // Hz, start to end
+               Envelope::ExpDecay { attack: 0.002, tau: 0.03 },
+               0.12,                                         // seconds
+           ),
+       ]).gain(0.3)),
+       class: SoundClass::UiConfirm,
+       bus: Bus::Circuit,
+       fatigue: Fatigue {
+           pitch_semitones: 0.4,
+           gain_db: 1.5,
+           max_voices: 3,
+           min_interval: 0.05,
+           steal: Steal::Oldest,
+       },
+   },
+   ```
+
+3. **Look at it.** `cargo run --example sound_report -- --only wire_placed`
+   and read `sound_report/report.md` and `wire_placed.png` (see
+   [Auditioning and reviewing sounds](#auditioning-and-reviewing-sounds)).
+   Adjust until it raises no warning.
+4. **Bake and commit** the file (above).
+5. **Trigger it** from the system where the thing happens:
+
+   ```rust
+   fn on_wire_placed(mut sounds: MessageWriter<PlaySound>, /* ... */) {
+       sounds.write(PlaySound::new(SoundId::WirePlaced));
+   }
+   ```
+
+For a **recorded file**: steps 1 and 2 with `source: SoundSource::File`,
+put the file at `assets/audio/<class>/<name>.wav`, run the report (it
+measures the file), commit. Trim it, fade its ends and keep its peak below
+full scale first; the report warns about each of those.
+
+To **try variants** before registering anything, add them to
+`src/audio/candidates.rs` as `<sound>.<label>` (see
+[Candidates and comparing](#candidates-and-comparing)).
+
+## Playing a sound
+
+```rust
+sounds.write(PlaySound::new(SoundId::Confirm));
+sounds.write(PlaySound::new(SoundId::UiClick).gain(0.6).pitch(1.2).pan(-0.3));
+sounds.write(PlaySound::new(SoundId::Preview).on(Bus::Ambient));
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Which sound. |
+| `bus` | `None` (the sound's own bus) or a bus to play on instead. |
+| `gain` | Linear, 0 to 1, on top of the bus. |
+| `pitch` | Playback speed, 0.25 to 4 (2 is an octave up; the sound is that much shorter). |
+| `pan` | -1 left, 0 centre, 1 right (equal power). |
+
+A request is a wish, not a queue. It is dropped, never kept for later, when
+(in this order; `Skipped` in `player.rs`, counted in `SoundPlayer::stats`):
+
+1. the browser has not allowed sound yet (`Locked`);
+2. the window is not focused or the page is hidden (`Unfocused`);
+3. "Reduce sound" is on and the sound's class is not essential (`Reduced`);
+4. its bus or the master is muted or at zero (`Muted`);
+5. its file is not loaded or could not be read (`NoClip`);
+6. it is inside the sound's minimum retrigger interval (`TooSoon`).
+
+### How a voice is played
+
+Each play is one entity with `AudioPlayer<Voice>` and
+`PlaybackSettings::DESPAWN` at the play's speed. `Voice` is a custom Bevy
+`Decodable` asset: a reference to the shared clip plus the play's gain, pan
+and bus. Its decoder (`VoiceDecoder`) produces stereo samples and
+multiplies each by:
+
+* the play's own gain and pan (fixed when it starts);
+* the **live** gain of its bus and the focus gain, read from `LiveMix`
+  (atomics shared with the main thread) every 32 frames and smoothed with
+  a one-pole filter of 8 ms.
+
+So a slider, a mute or the window losing focus changes sounds that are
+already playing, sample by sample and without a click, with no per-frame
+system touching sinks. Bevy's `AudioSink` volume is not used (it steps
+once per frame and cannot fade when frames stop, as on a hidden browser
+tab); only its speed is, for pitch.
+
+A stolen voice is told to stop through a flag the decoder reads: it fades
+out over 5 ms and ends. Bevy removes the entity when the sink is empty;
+with no output device nothing would, so the player removes any voice
+entity still there half a second after it should have ended.
+
+### Buses
+
+`Master`, `Interface`, `Circuit`, `Ambient` (`Bus`). Each has a volume
+(0 to 100%) and a mute in `AudioSettings`:
+
+```text
+gain(bus)    = slider(master)^2 x slider(bus)^2     (0 if either is muted)
+gain(Master) = slider(master)^2                     (a sound played on Master itself)
+```
+
+The square gives the slider an even feel (50% is -12 dB). Defaults:
+Master 80%, Interface 100%, Circuit 80%, Ambient 60%, nothing muted.
+
+### Classes, "Reduce sound" and the targets
+
+Every sound has a `SoundClass`. One table (`SoundClass::target`) gives
+each class its loudness and length targets (which the report checks) and
+whether "Reduce sound" keeps it:
+
+| Class | For | Loudness target | Longest | Kept by "Reduce sound" |
+| --- | --- | ---: | ---: | --- |
+| `ui_tick` | buttons, toggles, hovers | -30 dB | 80 ms | no |
+| `ui_confirm` | something took effect | -24 dB | 350 ms | yes |
+| `error` | something was refused | -22 dB | 450 ms | yes |
+| `reward` | a level solved | -20 dB | 1500 ms | no |
+| `circuit` | the circuit at work | -32 dB | 250 ms | no |
+| `ambient` | background beds | -38 dB | 10 s | no |
+
+Loudness is the report's A-weighted figure, of the file itself (before any
+bus volume), with a tolerance of 3 dB either way. The numbers are a
+starting point chosen without listening; change them in that one table.
+
+`Preview` is in `ui_confirm` so that the volume sliders still answer with
+"Reduce sound" on.
+
+### Anti-fatigue (`Fatigue`, per sound)
+
+| Field | Effect |
+| --- | --- |
+| `pitch_semitones` | Each play is shifted by a random amount within this many semitones, up or down. |
+| `gain_db` | Each play is made quieter by a random amount up to this many dB (never louder). |
+| `max_voices` | How many of this sound may play at once. One more steals a voice. |
+| `steal` | Which voice gives way: `Oldest`, or `Quietest` (the oldest of equals). |
+| `min_interval` | A request sooner than this many seconds after the last one that played is dropped. |
+
+Over all sounds at most 16 voices play (`policy::MAX_VOICES`); beyond that
+the oldest voice of any sound is stolen. `VoicePolicy` takes the time as an
+argument, so its tests run on a fake clock. The variation comes from a
+seeded generator: a run is repeatable.
+
+## Settings
+
+The sound settings are part of `Settings` (`src/settings.rs`) and are
+saved with the rest: a file natively, localStorage on the web.
+
+```json
+"audio": { "master": 80, "interface": 100, "circuit": 80, "ambient": 60,
+           "muted": ["ambient"], "reduce_sound": false }
+```
+
+Volumes are whole percentages. The format version did not change: a file
+written before the game had sound has no `audio` and loads with the
+defaults; a partly present or odd `audio` keeps what it can and defaults
+the rest (tests in `src/settings.rs`).
+
+The panel is the **Sound** section of the Library drawer in the editor
+(next to Display): for each bus a Mute chip and a slider, and a "Reduce
+sound" chip. Dragging a slider changes the live mix at once
+(`AudioMixer`); the settings, and so the file, are written when the slider
+is let go, which is also when the `Preview` tone plays on that bus. The
+mute and "Reduce sound" chips play `UiClick`. Those are the only places
+the game triggers a sound today.
+
+## SimActivity: how circuit sounds will be driven
+
+`SimActivity` (`src/audio/activity.rs`) is a resource written once per
+frame:
+
+| Field | Meaning |
+| --- | --- |
+| `running` | The simulation is running (not paused). |
+| `ticks` | Ticks advanced since the previous frame (0 on the frame the counter went back). |
+| `tick_count` | The engine's tick counter as of this frame. |
+| `restarted` | The counter went back this frame: a reset or a new circuit. |
+| `signals_changed` | **Placeholder, always 0.** Later work fills it. |
+
+The contract:
+
+* It is written in `PreUpdate`, after `project_probes_system`. Read it in
+  `Update` or later.
+* Circuit sounds are driven from it, so **at most once per frame**,
+  whatever the tick rate. At 1 MHz a frame holds about 16 000 ticks; turn
+  `ticks` and `signals_changed` into a level or a rate (how busy, how
+  fast), never into a sound each.
+* It reads only what the bridge already has on the UI thread: the
+  run/pause flag and the tick counter (an atomic load on the threaded
+  engine). It adds nothing to the engine thread. Filling
+  `signals_changed` should keep to that: count from the probe frames the
+  bridge already receives, or have the engine publish a counter with them.
+* Without a simulation (no `SimBridge`) it is the default: paused, nothing
+  advanced.
+
+## The web
+
+A browser does not let a page make sound before the player has interacted
+with it. The audio backend opens its `AudioContext` at start-up (so it
+starts `suspended`), calls `resume()` once, too early, and keeps the
+context to itself. `src/audio/web.rs` deals with that:
+
+* `capture_audio_contexts()`, first thing in `main`, wraps the page's
+  `AudioContext` constructor in a `Proxy` that remembers each context
+  made.
+* A capturing listener on the window for `pointerdown`, `keydown` and
+  `touchend` calls `resume()` on those contexts from inside the event and
+  sets the "unlocked" flag.
+* Until that flag is set the player drops every request (`Locked`).
+  Nothing is queued, so nothing bursts out on the first click.
+
+This was checked in headless Chromium against a `trunk build --release`:
+the context is `suspended` after load and `running` after one click, with
+no console errors. Whether sound then comes out of a speaker was not
+checked, and cannot be from here.
+
+## Focus
+
+When the window loses the focus, or the page is hidden, the game falls
+silent: `focus_system` sets the focus flag in `LiveMix` and every playing
+voice fades to zero in about 25 ms (the same smoothing as volume changes);
+on return it fades back. New requests are dropped while unfocused. On the
+web a hidden page stops running frames, so the `visibilitychange` handler
+sets the flag directly; the voices' own decoders do the fade.
+
+## Without an audio device
+
+On a machine with no output (CI, a container) Bevy logs `No audio device
+found.` once and its playback systems do not run. The game's side then
+still accepts requests, filters and counts them, and removes its voice
+entities itself. ALSA may print a few lines of its own to stderr when it
+finds no card; that is the library, once, at start-up. The test
+`the_game_audio_boots_and_plays_without_a_device` runs the real plugin
+stack (Bevy's `AssetPlugin` and `AudioPlugin`) headless.
+
+`GameAudioPlugin` also works without Bevy's audio and asset plugins (other
+headless tests and tools): requests are then counted as `NoClip`.
+
+## Auditioning and reviewing sounds
+
+`sound_report` renders sounds and describes them in numbers and pictures,
+so that someone who cannot listen (an agent, a reviewer on a train) can
+still judge them, and someone who can has everything on one page.
+
+```sh
+cargo run --example sound_report                         # every registered sound
+cargo run --example sound_report -- --candidates         # and the candidates
+cargo run --example sound_report -- --only error,confirm
+cargo run --example sound_report -- --context            # also at default bus volume
+cargo run --example sound_report -- --compare ui_click,ui_click.soft,ui_click.bright
+cargo run --example sound_report -- --bake               # write assets/audio from the specs
+cargo run --example sound_report -- --check              # fail if a file is missing or stale
+cargo run --example sound_report -- --site out/sounds    # the audition page
+cargo run --example sound_report -- --out some/dir
+```
+
+Output goes to `sound_report/` (gitignored) unless `--out` or `--site`
+says otherwise. It is generated, never committed (the repository's `*.png`
+LFS rule would catch the pictures). The same input gives the same bytes.
+Per sound:
+
+* `<name>.wav`: 16-bit PCM at 44.1 kHz, the buffer the game plays (a
+  spec's render through 16 bits; a file-only sound's file). With
+  `--context`, `<name>.context.wav` is the same at its bus's default
+  volume, for comparing loudness between sounds as the player would first
+  hear them.
+* `<name>.png`: the waveform (blue; its envelope in orange) above a
+  spectrogram. The time axis is scaled to the sound, so a 45 ms click
+  fills the width as a 2 s sound does; the report states the milliseconds
+  per pixel. The amplitude axis is scaled to the peak (its limit is
+  printed at the top left). The spectrogram's frequency axis is
+  logarithmic, 50 Hz to 20 kHz, with dotted lines at 100 Hz, 1 kHz and
+  10 kHz; colour is level, black at -90 dBFS through violet and orange to
+  pale yellow at 0 dBFS (scale at the right).
+* an entry in `report.md`, `report.json` and `index.html`.
+
+### The measurements
+
+| Metric | What it is |
+| --- | --- |
+| Length | Milliseconds, frames, sample rate, channels. |
+| Peak, RMS | dBFS (0 dB is full scale). |
+| Loudness | **A-weighted RMS** in dBFS over the active part of the sound (first to last sample within 40 dB of the peak). Not LUFS: K-weighting with gating is defined on 400 ms blocks, longer than most of these sounds. A 1 kHz tone reads its plain RMS; low tones read lower, as they sound. |
+| Loudness in context | The same with the bus's default volume applied. |
+| Crest factor | Peak over RMS: 3 dB for a sine, more for something spiky. |
+| Attack | Time from 10% to 90% of the peak level. |
+| Decay to -20 / -60 dB | Time from the peak until the level is last within 20 / 60 dB of it; "not reached" if the sound ends first. |
+| DC offset | The mean of the samples. |
+| First / last sample | Should be about 0, or the sound clicks. |
+| Clipped samples | Samples at full scale. |
+| Zero crossings | Per second; twice the frequency for a plain tone, high for noise. |
+| Dominant frequency | The strongest frequency in the first, middle and last third, with the nearest note. |
+| Spectral centroid / rolloff / flatness | For the same thirds: brightness; the frequency below which 85% of the energy lies; 0 for a tone to 1 for noise. |
+| Energy above 12 kHz / below 60 Hz | Shares of the total. |
+
+Warnings: clipping; DC offset above 0.01; first sample above 0.02 or last
+above 0.005 (click risk); ends within 20 dB of its peak (cut off); more
+than 10% of the energy above 12 kHz or below 60 Hz; longer than its class
+allows; louder or quieter than its class's target by more than the
+tolerance; for a registered sound, a missing or stale file. The test
+`the_registered_sounds_raise_no_warnings` keeps the registered specs
+clean.
+
+### A checklist for reviewing a sound from its report
+
+1. **Warnings first.** Any warning is a reason to send the sound back, or
+   to say why it is fine.
+2. **Level.** Is the loudness within 3 dB of its class's target, and the
+   peak below about -3 dBFS? Compare "in context" figures between sounds
+   that play near each other: one should not stand out by more than a few
+   dB.
+3. **Length and tail.** Is it as short as its class wants? Does it reach
+   -60 dB before the file ends (in the picture: the waveform thins to the
+   zero line before the right edge)?
+4. **Start and end.** First and last sample at about 0. Attack under 1 ms
+   reads as a click or a tick (wanted for `ui_tick`, harsh for a
+   confirmation); 3 to 10 ms is soft.
+5. **Pitch and direction.** Read the dominant frequency start, middle,
+   end: rising reads as positive or finishing, falling as negative or
+   cancelling. Does that fit what the sound is for? Are the notes ones
+   that go with the other sounds?
+6. **Brightness.** Centroid of 1 to 3 kHz is clear without being sharp;
+   much above 5 kHz is thin or hissy; below about 300 Hz it will vanish on
+   a laptop or a phone.
+7. **The picture.** In the spectrogram: one or a few clean horizontal
+   bands is a tone; a vertical smear at the start is the click of the
+   attack; a haze across all frequencies is noise. Look for things that
+   should not be there: energy at the very top, a bright line that does
+   not fade, a band that starts or stops abruptly (a hard edge in time is
+   a click).
+8. **Variants.** With `--compare`, check that they differ in what was
+   meant to differ and nothing else (same length and level, different
+   colour, say).
+9. Say plainly that you have not heard it. The measurements show a sound
+   is well-formed and roughly what it is meant to be, not that it is
+   pleasant.
+
+### Candidates and comparing
+
+`src/audio/candidates.rs` holds named candidate specs, `<sound>.<label>`
+(`ui_click.soft`): variants of a registered sound, or of one not yet
+registered. `--candidates` adds them to the report, the page shows the
+variants of one sound next to each other with their labels and a "Play
+variants in turn" button, and `--compare a,b,c` writes `compare.png` (the
+sounds side by side on one time scale and one amplitude scale) and
+`compare.md` (the measurements, a column per sound). When one is chosen,
+move its spec into `SoundId::def`, bake, and delete the losers.
+
+### The audition page
+
+`index.html` in the report folder is a contact sheet: sounds grouped by
+class, each with a Play button, a native player, its picture, its
+warnings and (folded) its measurements; "Play all in group" plays a class
+through. It is one self-contained file with relative links to the `.wav`
+and `.png` files beside it: no network, works from disk or from any path,
+laid out for a phone (16 px gutter) and for a desktop, light and dark by
+the system setting.
+
+```sh
+scripts/build-sound-site.sh [out-dir]     # default sound_report/site; prints the folder
+```
+
+builds it with the candidates included, checks that every committed file
+is in step with its spec, and checks that every `.wav` in the folder is
+audio. The Pages deploy (`.github/workflows/deploy-page.yaml`) runs it
+into `dist/sounds`, so the published site has the current sounds at
+`<site>/sounds/`.
+
+## Tests
+
+`cargo test -p gate_quest --lib audio::` runs them: the synthesis toolkit
+(shapes, frequency by zero crossings, RMS, envelopes, filters,
+determinism, peak at most 1, ends at 0), the WAV writer and reader, the
+bus gain math and smoothing, the anti-fatigue policy on a fake clock, the
+request filters and "Reduce sound", the decoder (live gain, focus fade,
+stolen-voice fade), the FFT, the metrics on synthetic tones, the PNG
+encoder (signature, CRCs, dimensions, and the pixels inflated back), the
+report end to end, the plugin headless with no device, the files against
+their specs, and `SimActivity`. The settings round trip and the migration
+test are in `src/settings.rs`; the panel's layout test is in
+`src/editor/ui.rs`.
+
+## Known limits
+
+* **Nobody has heard it.** The four sounds are placeholders designed by
+  numbers. Their levels, the class targets, the slider curve, the fade
+  times and the variation ranges all want tuning by ear.
+* Playback on a real output device was not exercised here (no device);
+  the path from `VoiceDecoder` into rodio is covered only by the decoder's
+  own tests and by Bevy accepting the source.
+* The web unlock was checked in Chromium only. Safari and Firefox follow
+  the same rule and the same code path, but were not run.
+* `signals_changed` is always 0, and nothing plays circuit or ambient
+  sounds yet. There is no looping voice yet either: an ambient bed will
+  need a looping variant of `Voice` (and a way to stop it), which the
+  decoder's stop flag is ready for.
+* Pitch is playback speed (a higher pitch is a shorter sound).
+* A request at the moment of the unlocking click plays; one made a frame
+  before it is dropped. Sounds requested while unfocused are dropped, not
+  delayed.
+* On the web the mixer keeps running in a hidden tab (muted). It is not
+  suspended.
+* Sounds are loaded at start-up, all of them; with many long files that
+  will want loading on demand.
+* The report's loudness is an estimate for comparing these sounds with
+  each other, not a broadcast measure.
