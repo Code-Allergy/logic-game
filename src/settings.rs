@@ -1,4 +1,4 @@
-//! The player's display settings: the UI scale and the theme.
+//! The player's settings: the UI scale, the theme and the sound.
 //!
 //! On native builds they are a small JSON file next to the demo progress,
 //! `.settings.json` in the workspaces folder of the player's data folder
@@ -7,17 +7,23 @@
 //!
 //! ```json
 //! { "format": "gatequest-settings", "version": 1,
-//!   "ui_scale": "auto", "theme": "night" }
+//!   "ui_scale": "auto", "theme": "night",
+//!   "audio": { "master": 80, "interface": 100, "circuit": 80, "ambient": 60,
+//!              "muted": [], "reduce_sound": false } }
 //! ```
 //!
 //! `ui_scale` is `"auto"` or a percentage (`90`, `100`, `115`, `130`).
+//! `audio` holds each bus's volume in percent, the names of the muted
+//! buses and the "Reduce sound" switch ([`AudioSettings`]); a file
+//! without it (written before the game had sound), or with only some of
+//! its values, takes the defaults for what is missing.
 //! The web build keeps the same JSON in the page's localStorage, under
 //! [`SETTINGS_KEY`] (see [`crate::storage::kv`]).
 //!
 //! The load / save API is pure ([`Settings::from_json`],
 //! [`Settings::to_json`], [`Settings::load_in`]); [`SettingsPlugin`]
 //! loads them at start-up, applies the theme, and saves after every
-//! change of the scale or the theme.
+//! change.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,6 +31,7 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::audio::{AudioSettings, Bus};
 use crate::storage::kv::{self, Place};
 use crate::theme::{Theme, ThemeMode};
 
@@ -144,13 +151,62 @@ struct SettingsFile {
     ui_scale: serde_json::Value,
     #[serde(default)]
     theme: Option<String>,
+    #[serde(default)]
+    audio: serde_json::Value,
 }
 
-/// The display settings and where they are kept.
+/// A bus volume as the file keeps it: a whole percentage.
+fn volume_percent(volume: f32) -> u8 {
+    (volume.clamp(0.0, 1.0) * 100.0).round() as u8
+}
+
+fn audio_to_value(audio: &AudioSettings) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    for bus in Bus::ALL {
+        map.insert(bus.name().into(), volume_percent(audio.volume(bus)).into());
+    }
+    let muted: Vec<serde_json::Value> = Bus::ALL
+        .into_iter()
+        .filter(|bus| audio.is_muted(*bus))
+        .map(|bus| bus.name().into())
+        .collect();
+    map.insert("muted".into(), muted.into());
+    map.insert("reduce_sound".into(), audio.reduce.into());
+    map.into()
+}
+
+/// The sound settings of a file's `audio` value. Whatever is missing or
+/// not understood (the whole value, in a file from before the game had
+/// sound) keeps its default.
+fn audio_from_value(value: &serde_json::Value) -> AudioSettings {
+    let mut audio = AudioSettings::default();
+    for bus in Bus::ALL {
+        if let Some(percent) = value.get(bus.name()).and_then(serde_json::Value::as_f64) {
+            audio.volume[bus.index()] = f32::from(volume_percent(percent as f32 / 100.0)) / 100.0;
+        }
+    }
+    if let Some(muted) = value.get("muted").and_then(serde_json::Value::as_array) {
+        for bus in Bus::ALL {
+            audio.muted[bus.index()] = muted.iter().any(|m| m.as_str() == Some(bus.name()));
+        }
+    }
+    if let Some(reduce) = value
+        .get("reduce_sound")
+        .and_then(serde_json::Value::as_bool)
+    {
+        audio.reduce = reduce;
+    }
+    audio
+}
+
+/// The settings and where they are kept.
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub struct Settings {
     pub ui_scale: UiScale,
     pub theme: ThemeMode,
+    /// The bus volumes, mutes and "Reduce sound" (volumes are kept to the
+    /// whole percent).
+    pub audio: AudioSettings,
     /// Where the settings are saved after every change (a file, or a
     /// localStorage key on the web); `None` keeps them in memory (tests,
     /// tools).
@@ -227,6 +283,7 @@ impl Settings {
                 Some("night") => ThemeMode::Night,
                 _ => ThemeMode::Day,
             },
+            audio: audio_from_value(&file.audio),
             place: None,
         })
     }
@@ -242,6 +299,7 @@ impl Settings {
             version: SETTINGS_VERSION,
             ui_scale: self.ui_scale.to_value(),
             theme: Some(theme.into()),
+            audio: audio_to_value(&self.audio),
         };
         serde_json::to_string_pretty(&file).unwrap_or_default()
     }
@@ -318,6 +376,7 @@ mod tests {
                 let s = Settings {
                     ui_scale,
                     theme,
+                    audio: AudioSettings::default(),
                     place: None,
                 };
                 assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
@@ -325,6 +384,83 @@ mod tests {
         }
         let text = Settings::default().to_json();
         assert!(text.contains("\"ui_scale\": \"auto\""), "{text}");
+    }
+
+    #[test]
+    fn sound_settings_round_trip_through_json() {
+        let mut s = Settings::in_memory();
+        s.audio = AudioSettings {
+            volume: [0.35, 1.0, 0.0, 0.07],
+            muted: [false, true, false, true],
+            reduce: true,
+        };
+        let text = s.to_json();
+        assert!(text.contains("\"master\": 35"), "{text}");
+        assert!(text.contains("\"reduce_sound\": true"), "{text}");
+        assert_eq!(Settings::from_json(&text).unwrap(), s);
+        // Every whole percent survives exactly.
+        for percent in 0..=100u8 {
+            s.audio.volume = [f32::from(percent) / 100.0; 4];
+            assert_eq!(Settings::from_json(&s.to_json()).unwrap().audio, s.audio);
+        }
+        // Every mute on its own.
+        for bus in Bus::ALL {
+            s.audio.muted = [false; 4];
+            s.audio.muted[bus.index()] = true;
+            assert_eq!(Settings::from_json(&s.to_json()).unwrap().audio, s.audio);
+        }
+    }
+
+    /// A settings file written before the game had sound (no `audio`)
+    /// still loads, with its scale and theme, and the default sound.
+    #[test]
+    fn a_settings_file_from_before_sound_still_loads() {
+        let old = r#"{
+  "format": "gatequest-settings",
+  "version": 1,
+  "ui_scale": 115,
+  "theme": "night"
+}"#;
+        let s = Settings::from_json(old).unwrap();
+        assert_eq!(s.ui_scale, UiScale::Percent(115));
+        assert_eq!(s.theme, ThemeMode::Night);
+        assert_eq!(s.audio, AudioSettings::default());
+        assert_eq!(s.audio.volume, [0.8, 1.0, 0.8, 0.6]);
+        assert!(!s.audio.reduce && s.audio.muted == [false; 4]);
+        // Saved again, it gains the audio section and reads back the same.
+        let text = s.to_json();
+        assert!(text.contains("\"audio\""), "{text}");
+        assert_eq!(Settings::from_json(&text).unwrap(), s);
+        // From a folder, as the game loads it.
+        let dir = std::env::temp_dir().join(format!("gq-settings-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(SETTINGS_FILE), old).unwrap();
+        let loaded = Settings::load_in(&dir);
+        assert_eq!(loaded.ui_scale, UiScale::Percent(115));
+        assert_eq!(loaded.audio, AudioSettings::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn partial_or_odd_sound_settings_keep_the_rest() {
+        let text = r#"{"format":"gatequest-settings","version":1,"theme":"night",
+            "audio":{"master":250,"circuit":"loud","ambient":-3,"muted":["circuit","tuba"],
+                     "reduce_sound":"yes"}}"#;
+        let s = Settings::from_json(text).unwrap();
+        assert_eq!(s.theme, ThemeMode::Night, "the rest of the file is kept");
+        let default = AudioSettings::default();
+        assert_eq!(s.audio.volume(Bus::Master), 1.0, "clamped");
+        assert_eq!(
+            s.audio.volume(Bus::Interface),
+            default.volume(Bus::Interface)
+        );
+        assert_eq!(s.audio.volume(Bus::Circuit), default.volume(Bus::Circuit));
+        assert_eq!(s.audio.volume(Bus::Ambient), 0.0, "clamped");
+        assert_eq!(s.audio.muted, [false, false, true, false]);
+        assert!(!s.audio.reduce);
+        // Not an object at all.
+        let text = r#"{"format":"gatequest-settings","version":1,"audio":[1,2]}"#;
+        assert_eq!(Settings::from_json(text).unwrap().audio, default);
     }
 
     #[test]

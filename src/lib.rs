@@ -5,6 +5,7 @@
 use bevy::{camera::ScalingMode, prelude::*, window::PrimaryWindow};
 use bevy_egui::EguiContexts;
 
+pub mod audio;
 pub mod camera;
 pub mod editor;
 pub mod fonts;

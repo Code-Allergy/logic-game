@@ -6,6 +6,7 @@ use bevy_egui::EguiPlugin;
 #[cfg(feature = "inspector")]
 use bevy_inspector_egui::quick::WorldInspectorPlugin;
 
+use gate_quest::audio::GameAudioPlugin;
 use gate_quest::configure_camera_scaling;
 use gate_quest::editor::EditorPlugin;
 use gate_quest::settings::SettingsPlugin;
@@ -24,6 +25,10 @@ use gate_quest::{key_pan_camera, pan_camera, zoom_camera};
 fn main() {
     let disable_egui = env::var_os("GATEQUEST_DISABLE_EGUI").is_some();
     let disable_editor = env::var_os("GATEQUEST_DISABLE_EDITOR").is_some();
+
+    // Before anything opens the audio output (docs/audio.md, Web).
+    #[cfg(target_arch = "wasm32")]
+    gate_quest::audio::web::capture_audio_contexts();
 
     let mut app = App::new();
 
@@ -64,7 +69,7 @@ fn main() {
         app = app.add_plugins(WorldInspectorPlugin::new());
     }
 
-    app.add_plugins((StoragePlugin, ThemePlugin, SettingsPlugin))
+    app.add_plugins((StoragePlugin, ThemePlugin, SettingsPlugin, GameAudioPlugin))
         .add_plugins(MainMenuPlugin {
             state: GameState::MainMenu,
         })
