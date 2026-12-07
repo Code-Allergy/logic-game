@@ -9,6 +9,7 @@
 //! candidates that lost. See `docs/audio.md`.
 
 mod wiring;
+mod parts;
 
 use super::sounds::SoundClass;
 use super::synth::{Envelope, Filter, Layer, SoundSpec, Sweep, Wave};
@@ -65,6 +66,7 @@ pub fn candidates() -> Vec<Candidate> {
         },
     ];
     all.extend(wiring::candidates());
+    all.extend(parts::candidates());
     all
 }
 
