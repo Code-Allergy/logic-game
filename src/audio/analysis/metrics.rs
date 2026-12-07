@@ -113,13 +113,28 @@ pub struct Metrics {
     pub below_60: f32,
 }
 
-/// The mono samples the metrics are taken from.
+/// The mono samples the metrics are taken from: the file's one channel,
+/// or the loudest channel of a file with several. The channels are not
+/// averaged: channels out of phase with each other would cancel, and
+/// the report would call an audible file silent.
 pub fn analysis_samples(pcm: &Pcm) -> Vec<f32> {
-    if pcm.channels <= 1 {
-        pcm.samples.clone()
-    } else {
-        pcm.to_mono()
+    let n = usize::from(pcm.channels.max(1));
+    if n == 1 {
+        return pcm.samples.clone();
     }
+    let energy = |ch: usize| -> f64 {
+        pcm.samples
+            .chunks_exact(n)
+            .map(|frame| f64::from(frame[ch]) * f64::from(frame[ch]))
+            .sum()
+    };
+    let loudest = (0..n)
+        .max_by(|a, b| energy(*a).total_cmp(&energy(*b)).then(b.cmp(a)))
+        .unwrap_or(0);
+    pcm.samples
+        .chunks_exact(n)
+        .map(|frame| frame[loudest])
+        .collect()
 }
 
 /// The first and one past the last frame within 40 dB of the peak.
@@ -395,6 +410,29 @@ mod tests {
             })
             .collect();
         Pcm::mono(samples, RATE)
+    }
+
+    /// A stereo file whose channels are out of phase is as loud as one
+    /// of them, not silent: both channels are played.
+    #[test]
+    fn out_of_phase_channels_do_not_cancel() {
+        let mono = tone(1000.0, 0.5, 1.0, 0.0, 0.0);
+        let stereo = Pcm {
+            channels: 2,
+            sample_rate: RATE,
+            samples: mono.samples.iter().flat_map(|s| [*s, -*s]).collect(),
+        };
+        let (m, s) = (analyze(&mono), analyze(&stereo));
+        assert!((s.peak_db - m.peak_db).abs() < 0.01, "{}", s.peak_db);
+        assert!((s.rms_db - m.rms_db).abs() < 0.01, "{}", s.rms_db);
+        assert!((s.loudness_db - m.loudness_db).abs() < 0.01);
+        // The louder channel is the one measured.
+        let uneven = Pcm {
+            channels: 2,
+            sample_rate: RATE,
+            samples: mono.samples.iter().flat_map(|s| [*s * 0.1, *s]).collect(),
+        };
+        assert!((analyze(&uneven).peak_db - m.peak_db).abs() < 0.01);
     }
 
     #[test]
