@@ -246,7 +246,11 @@ multiple of 4), as compilers make them. The screens cannot be read back.
 
 You need **clang with lld** (`apt install clang lld llvm`, `brew install
 llvm`, or the LLVM installer on Windows). There is no RISC-V-specific
-toolchain to install: clang compiles for every target.
+toolchain to install: clang compiles for every target. The repository's
+Nix dev shell (`nix develop`, or direnv) has everything, the Rust target
+too. The scripts take `RISCV_CC`, `RISCV_LD`, `RISCV_OBJCOPY`,
+`RISCV_OBJDUMP` and `RISCV_NM` to use other tools (not `CC` and `LD`,
+which name the host's compiler).
 
 ```c
 // riscv/sw/programs/first.c (it is there already: change it)
@@ -305,8 +309,8 @@ Things to know:
   bottom. 64 KiB is all there is.
 - Returning from `main` stops the machine: `halted` lights up.
 - In Rust: `riscv/sw/programs/hello_rs.rs` is a complete example
-  (`rustup target add riscv32i-unknown-none-elf`, then `riscv/sw/build.sh
-  hello_rs`).
+  (`rustup target add riscv32i-unknown-none-elf`, already in the Nix dev
+  shell, then `riscv/sw/build.sh hello_rs`).
 
 ## The programs that come with it
 

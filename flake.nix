@@ -40,6 +40,8 @@
             "x86_64-unknown-linux-gnu"
             "x86_64-pc-windows-gnu"
             "wasm32-unknown-unknown"
+            # Programs for the `riscv` workspace (riscv/sw/build.sh).
+            "riscv32i-unknown-none-elf"
           ];
         };
         androidPkgs = pkgs.androidenv.androidPkgs;
@@ -61,6 +63,9 @@
             pkgs.trunk
             # Verilog import through the MCP server (docs/mcp-server.md).
             pkgs.yosys
+            # Programs for the `riscv` workspace (riscv/sw/build.sh):
+            # llvm-objcopy, llvm-objdump and llvm-nm, of the clang's LLVM.
+            pkgs.llvmPackages.llvm
             pkgs.wayland
             pkgs.vulkan-loader
           ];
@@ -91,6 +96,12 @@
           ];
 
           RUST_BACKTRACE = 1;
+
+          # The C compiler of the `riscv` programs: clang without Nix's
+          # cc-wrapper, which adds this machine's hardening flags (some
+          # are x86-only) and libc paths to a freestanding RV32I build.
+          # The riscv scripts read RISCV_CC, not CC (which is gcc here).
+          RISCV_CC = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
 
           # Optional: Add shellHook for additional setup
           shellHook = ''

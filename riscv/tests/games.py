@@ -34,7 +34,7 @@ TITLE = 400000
 
 
 def symbols(name):
-    out = subprocess.run(["llvm-nm", os.path.join(SW, name + ".elf")], capture_output=True, text=True,
+    out = subprocess.run([os.environ.get("RISCV_NM", "llvm-nm"), os.path.join(SW, name + ".elf")], capture_output=True, text=True,
                          check=True).stdout
     return {line.split()[2]: int(line.split()[0], 16) for line in out.splitlines() if len(line.split()) == 3}
 

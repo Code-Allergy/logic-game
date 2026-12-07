@@ -11,7 +11,9 @@ riscv/tests/run.sh       # run them all on riscv/workspace
 riscv/tests/run.sh riscv/workspace -- --unoptimized   # the same with the simulator's word passes off
 ```
 
-Needs clang, ld.lld and llvm-objcopy, as the programs do.
+Needs clang, ld.lld, llvm-objcopy and llvm-nm, as the programs do (the Nix
+dev shell has them; `RISCV_CC`, `RISCV_LD`, `RISCV_OBJCOPY` and `RISCV_NM`
+choose others).
 
 ## The official ISA tests
 

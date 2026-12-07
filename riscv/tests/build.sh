@@ -17,6 +17,7 @@ if [ ! -d "$src/isa" ]; then
   git clone -q https://github.com/riscv-software-src/riscv-tests.git "$src"
   git -C "$src" checkout -q "$COMMIT"
 fi
+: "${RISCV_CC:=clang}" "${RISCV_LD:=ld.lld}" "${RISCV_OBJCOPY:=llvm-objcopy}"
 mkdir -p "$out"
 case "$set_name" in
   rv32um) ARCH=rv32im ;;
@@ -27,10 +28,10 @@ esac
 for s in "$src/isa/$set_name"/*.S; do
   t="$(basename "$s" .S)"
   case "$t" in fence_i|ma_data) continue ;; esac
-  clang --target=riscv32-unknown-elf -march=$ARCH -mabi=ilp32 -mno-relax -nostdlib \
+  "$RISCV_CC" --target=riscv32-unknown-elf -march=$ARCH -mabi=ilp32 -mno-relax -nostdlib \
     -I"$here/env" -I"$src/isa/macros/scalar" -c "$s" -o "$out/$set_name-$t.o"
-  ld.lld -T "$here/../sw/rt/link.ld" -o "$out/$set_name-$t.elf" "$out/$set_name-$t.o"
-  llvm-objcopy -O binary "$out/$set_name-$t.elf" "$out/$set_name-$t.bin"
+  "$RISCV_LD" -T "$here/../sw/rt/link.ld" -o "$out/$set_name-$t.elf" "$out/$set_name-$t.o"
+  "$RISCV_OBJCOPY" -O binary "$out/$set_name-$t.elf" "$out/$set_name-$t.bin"
   cat > "$out/$set_name-$t.json" <<EOF
 {
   "kind": "klaus",

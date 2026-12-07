@@ -9,19 +9,22 @@
 # words), <name>.elf and <name>.lst (a disassembly).
 #
 # Needs clang, ld.lld and llvm-objcopy (any recent LLVM: `apt install
-# clang lld llvm`, `brew install llvm`), and for the .rs programs rustc
-# with `rustup target add riscv32i-unknown-none-elf`.
+# clang lld llvm`, `brew install llvm`; the repository's Nix dev shell
+# has them), and for the .rs programs rustc with `rustup target add
+# riscv32i-unknown-none-elf`. RISCV_CC, RISCV_LD, RISCV_OBJCOPY and
+# RISCV_OBJDUMP choose other tools; the generic CC and LD are not read,
+# since they usually name the host's compiler (gcc in the Nix shell).
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 out="$here/build"
 mkdir -p "$out"
-: "${CC:=clang}" "${LD:=ld.lld}" "${OBJCOPY:=llvm-objcopy}" "${OBJDUMP:=llvm-objdump}"
+: "${RISCV_CC:=clang}" "${RISCV_LD:=ld.lld}" "${RISCV_OBJCOPY:=llvm-objcopy}" "${RISCV_OBJDUMP:=llvm-objdump}"
 ARCH="${ARCH:-rv32i}"
 CFLAGS="--target=riscv32-unknown-elf -march=$ARCH -mabi=ilp32 -mno-relax -Os -ffreestanding -fno-builtin \
 -nostdlib -ffunction-sections -fdata-sections -Wall -Wextra -I$here/rt"
 
 for f in crt0.S gq.c libc.c; do
-  $CC $CFLAGS -c "$here/rt/$f" -o "$out/rt_${f%.*}.o"
+  $RISCV_CC $CFLAGS -c "$here/rt/$f" -o "$out/rt_${f%.*}.o"
 done
 
 build() {
@@ -30,12 +33,12 @@ build() {
   case "$src" in
     *.rs) rustc --edition 2021 --target riscv32i-unknown-none-elf -C opt-level=s -C panic=abort \
             -C relocation-model=static --emit obj -o "$out/$name.o" "$src" ;;
-    *) $CC $CFLAGS -c "$src" -o "$out/$name.o" ;;
+    *) $RISCV_CC $CFLAGS -c "$src" -o "$out/$name.o" ;;
   esac
-  $LD -T "$here/rt/link.ld" --gc-sections -o "$out/$name.elf" \
+  $RISCV_LD -T "$here/rt/link.ld" --gc-sections -o "$out/$name.elf" \
     "$out/rt_crt0.o" "$out/$name.o" "$out/rt_gq.o" "$out/rt_libc.o"
-  $OBJCOPY -O binary "$out/$name.elf" "$out/$name.bin"
-  $OBJDUMP -d "$out/$name.elf" > "$out/$name.lst"
+  $RISCV_OBJCOPY -O binary "$out/$name.elf" "$out/$name.bin"
+  $RISCV_OBJDUMP -d "$out/$name.elf" > "$out/$name.lst"
   echo "$name.bin: $(wc -c < "$out/$name.bin") bytes"
 }
 
