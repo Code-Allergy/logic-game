@@ -1485,15 +1485,23 @@ pub fn sound_settings(
 ) -> SoundSettingsResponse {
     use crate::audio::Bus;
     let mut out = SoundSettingsResponse::default();
+    // Columns: the bus's name, its mute, the slider, the value.
+    const LABEL: f32 = 78.0;
+    const MUTE: f32 = 54.0;
+    const VALUE: f32 = 52.0;
+    const GAP: f32 = 6.0;
     let width = ui.available_width();
     for bus in Bus::ALL {
         let i = bus.index();
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = GAP;
             ui.allocate_ui_with_layout(
-                egui::vec2(76.0, 24.0),
+                egui::vec2(LABEL, 24.0),
                 egui::Layout::left_to_right(egui::Align::Center),
-                |ui| ui.label(caption(palette, bus.label())),
+                |ui| {
+                    ui.set_min_width(LABEL);
+                    ui.label(caption(palette, bus.label()));
+                },
             );
             if chip(ui, palette, "Mute", audio.muted[i])
                 .on_hover_text(format!("Silence the {} bus", bus.label()))
@@ -1504,8 +1512,8 @@ pub fn sound_settings(
                 out.clicked = true;
             }
             let mut percent = (audio.volume[i] * 100.0).round() as u8;
-            // The value's text takes about 44 points beside the slider.
-            ui.spacing_mut().slider_width = (width - 76.0 - 62.0 - 62.0).max(40.0);
+            ui.spacing_mut().slider_width =
+                (width - LABEL - MUTE - VALUE - 4.0 * GAP - 8.0).max(40.0);
             let slider = ui.add(egui::Slider::new(&mut percent, 0..=100).suffix("%"));
             if slider.changed() {
                 audio.volume[i] = f32::from(percent) / 100.0;
