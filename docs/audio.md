@@ -218,7 +218,9 @@ entity still there half a second after it should have ended.
 
 ### Buses
 
-`Master`, `Interface`, `Circuit`, `Ambient` (`Bus`). Each has a volume
+`Master`, `Interface`, `Circuit`, `Ambient`, `Music` (`Bus`). Nothing
+plays on `Music` yet: the bus and its slider are there for background
+music later. Each has a volume
 (0 to 100%) and a mute in `AudioSettings`:
 
 ```text
@@ -227,7 +229,8 @@ gain(Master) = slider(master)^2                     (a sound played on Master it
 ```
 
 The square gives the slider an even feel (50% is -12 dB). Defaults:
-Master 80%, Interface 100%, Circuit 80%, Ambient 60%, nothing muted.
+Master 80%, Interface 100%, Circuit 80%, Ambient 60%, Music 60%,
+nothing muted.
 
 ### Classes, "Reduce sound" and the targets
 

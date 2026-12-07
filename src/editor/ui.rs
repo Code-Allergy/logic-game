@@ -1725,8 +1725,8 @@ mod tests {
             let room = layout.library_width - 2.0 * 14.0;
             for reduce in [false, true] {
                 let before = crate::audio::AudioSettings {
-                    volume: [1.0, 0.0, 0.5, 0.07],
-                    muted: [false, true, false, true],
+                    volume: [1.0, 0.0, 0.5, 0.07, 0.6],
+                    muted: [false, true, false, true, false],
                     reduce,
                 };
                 let mut audio = before;
@@ -1736,7 +1736,8 @@ mod tests {
                     response = Some(sound_settings(ui, &theme.palette, &mut audio));
                 });
                 assert!(rect.width() <= room + 0.5, "{} at {w}x{h}", rect.width());
-                assert!(rect.height() < 220.0, "{} at {w}x{h}", rect.height());
+                // Five bus rows and the "Reduce sound" switch.
+                assert!(rect.height() < 250.0, "{} at {w}x{h}", rect.height());
                 assert_eq!(audio, before, "drawing changes nothing");
                 assert_eq!(response, Some(SoundSettingsResponse::default()));
             }

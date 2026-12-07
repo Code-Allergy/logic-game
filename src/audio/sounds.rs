@@ -28,10 +28,22 @@ pub enum Bus {
     Circuit,
     /// Background beds.
     Ambient,
+    /// Background music. Nothing plays on it yet; it has its slider so
+    /// the setting is there when music arrives.
+    Music,
 }
 
 impl Bus {
-    pub const ALL: [Bus; 4] = [Bus::Master, Bus::Interface, Bus::Circuit, Bus::Ambient];
+    /// How many buses there are.
+    pub const COUNT: usize = 5;
+
+    pub const ALL: [Bus; Bus::COUNT] = [
+        Bus::Master,
+        Bus::Interface,
+        Bus::Circuit,
+        Bus::Ambient,
+        Bus::Music,
+    ];
 
     pub const fn index(self) -> usize {
         self as usize
@@ -44,6 +56,7 @@ impl Bus {
             Bus::Interface => "interface",
             Bus::Circuit => "circuit",
             Bus::Ambient => "ambient",
+            Bus::Music => "music",
         }
     }
 
@@ -54,6 +67,7 @@ impl Bus {
             Bus::Interface => "Interface",
             Bus::Circuit => "Circuit",
             Bus::Ambient => "Ambient",
+            Bus::Music => "Music",
         }
     }
 }

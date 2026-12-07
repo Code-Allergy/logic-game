@@ -554,18 +554,26 @@ impl Source for VoiceDecoder {
     }
 }
 
-/// Bring the mixer in line with the saved settings when those change
-/// (loaded, or edited elsewhere), and publish the mixer's gains when it
-/// changes.
+/// Bring the mixer in line with the saved audio settings when those
+/// change (loaded, or edited elsewhere), and publish the mixer's gains
+/// when it changes.
+///
+/// "Change" is a new value of the audio settings, not the resource's
+/// change flag: other code marks the settings changed every frame
+/// without touching the audio part, and copying the saved values back
+/// then would undo a slider that is being dragged and not yet saved.
 pub fn sync_mixer_system(
     settings: Option<Res<crate::settings::Settings>>,
     mut mixer: ResMut<AudioMixer>,
+    mut seen: Local<Option<AudioSettings>>,
 ) {
     if let Some(settings) = settings
-        && settings.is_changed()
-        && mixer.settings != settings.audio
+        && *seen != Some(settings.audio)
     {
-        mixer.settings = settings.audio;
+        *seen = Some(settings.audio);
+        if mixer.settings != settings.audio {
+            mixer.settings = settings.audio;
+        }
     }
     if mixer.is_changed() {
         mixer.publish();
@@ -702,7 +710,7 @@ mod tests {
     fn a_voice_is_the_clip_in_stereo_at_the_bus_gain() {
         let live = LiveMix::shared();
         live.apply(&AudioSettings {
-            volume: [1.0, 0.5, 1.0, 1.0],
+            volume: [1.0, 0.5, 1.0, 1.0, 1.0],
             ..AudioSettings::default()
         });
         let v = voice(clip(100), &live);
@@ -769,14 +777,14 @@ mod tests {
         assert!((back[4409] - 0.5).abs() < 0.001);
         // The slider moves while it plays.
         live.apply(&AudioSettings {
-            volume: [0.5, 1.0, 1.0, 1.0],
+            volume: [0.5, 1.0, 1.0, 1.0, 1.0],
             ..AudioSettings::default()
         });
         let quieter = take(4410);
         assert!((quieter[4409] - 0.125).abs() < 0.001);
         // A mute while it plays.
         live.apply(&AudioSettings {
-            muted: [false, true, false, false],
+            muted: [false, true, false, false, false],
             ..AudioSettings::default()
         });
         assert!(take(4410)[4409] < 0.0005);
@@ -858,7 +866,7 @@ mod tests {
                 .decide(0.0, &request.on(Bus::Circuit), &click, &m, OPEN, Some(0.1))
                 .is_ok()
         );
-        m.settings.muted = [false; 4];
+        m.settings.muted = [false; Bus::COUNT];
         m.settings.volume[Bus::Master.index()] = 0.0;
         assert_eq!(
             player.decide(1.0, &request, &click, &m, OPEN, Some(0.1)),

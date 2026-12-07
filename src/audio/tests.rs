@@ -51,7 +51,7 @@ fn the_plugin_runs_without_an_audio_backend() {
 #[test]
 fn the_mixer_follows_the_settings() {
     let mut settings = Settings::in_memory();
-    settings.audio.volume = [0.5, 1.0, 0.5, 0.0];
+    settings.audio.volume = [0.5, 1.0, 0.5, 0.0, 0.6];
     settings.audio.reduce = true;
     let mut app = App::new();
     app.insert_resource(settings)
@@ -74,12 +74,19 @@ fn the_mixer_follows_the_settings() {
     // at once, and the settings are left for the panel to commit.
     {
         let mut mixer = app.world_mut().resource_mut::<AudioMixer>();
-        mixer.settings.muted = [false; 4];
+        mixer.settings.muted = [false; Bus::COUNT];
         mixer.settings.volume[Bus::Master.index()] = 1.0;
     }
     app.update();
     assert_eq!(live.bus_gain(Bus::Interface), 1.0);
     assert!(app.world().resource::<Settings>().audio.muted[0]);
+    // Another part of the settings is touched while the slider is held
+    // (the Display section marks them changed every frame it is drawn):
+    // the drag is not undone.
+    app.world_mut().resource_mut::<Settings>().set_changed();
+    app.update();
+    assert_eq!(live.bus_gain(Bus::Interface), 1.0);
+    assert!(!app.world().resource::<AudioMixer>().settings.muted[0]);
 }
 
 /// The whole stack as the game has it, on a machine with no audio output
