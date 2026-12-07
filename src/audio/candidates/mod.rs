@@ -5,14 +5,15 @@
 //! of one sound side by side on the audition page (a candidate named
 //! `<sound>.<label>` is a variant of `<sound>`), and compares any of them
 //! with `--compare`. Once one is chosen, copy its spec into
-//! [`SoundId::def`](super::sounds::SoundId::def), bake, and delete the
+//! [`SoundId::def`](crate::audio::sounds::SoundId::def), bake, and delete the
 //! candidates that lost. See `docs/audio.md`.
 
-mod wiring;
+mod interface;
 mod parts;
+mod wiring;
 
-use super::sounds::SoundClass;
-use super::synth::{Envelope, Filter, Layer, SoundSpec, Sweep, Wave};
+use crate::audio::sounds::SoundClass;
+use crate::audio::synth::{Envelope, Filter, Layer, SoundSpec, Sweep, Wave};
 
 /// A spec under consideration.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +68,7 @@ pub fn candidates() -> Vec<Candidate> {
     ];
     all.extend(wiring::candidates());
     all.extend(parts::candidates());
+    all.extend(interface::candidates());
     all
 }
 
