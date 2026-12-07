@@ -167,10 +167,12 @@ pub fn fill(bytes: &[u8], width: u8, addr_bits: u8, skip: usize) -> Result<Fill,
         ));
     };
     let word_bytes = memfile::width_bytes(width);
-    let mut words = memfile::binary_words(bytes, word_bytes, false);
     let room = 1usize << addr_bits.min(40);
-    let cut = words.len().saturating_sub(room);
-    words.truncate(room);
+    // Cut the bytes, not the words: a file much larger than the memory
+    // (anything dropped on it) must not become eight bytes a byte first.
+    let cut = bytes.len().div_ceil(word_bytes).saturating_sub(room);
+    let bytes = &bytes[..bytes.len().min(room.saturating_mul(word_bytes))];
+    let mut words = memfile::binary_words(bytes, word_bytes, false);
     let mask = logi_sim::netlist::mask(width);
     let mut masked = 0;
     for w in &mut words {
@@ -658,6 +660,13 @@ mod tests {
         assert_eq!(f.cut, 0);
         assert!(fill(&bytes, 8, 5, 41).unwrap_err().contains("only 40"));
         assert!(fill(&bytes, 8, 5, 40).unwrap().words.is_empty());
+        // Wider words: the cut counts words, a short last one included.
+        let f = fill(&bytes[..39], 16, 4, 0).unwrap();
+        assert_eq!((f.words.len(), f.cut, f.padded), (16, 4, false));
+        assert_eq!(f.words[15], 0x1F1E);
+        let f = fill(&bytes[..31], 16, 4, 0).unwrap();
+        assert_eq!((f.words.len(), f.cut, f.padded), (16, 0, true));
+        assert_eq!(f.words[15], 0x1E);
     }
 
     #[test]

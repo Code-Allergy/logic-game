@@ -104,12 +104,27 @@ def insert(args):
     rom = open(args.rom, "rb").read()
     if rom[:4] != b"NES\x1a":
         raise SystemExit(f"{args.rom} is not an iNES file")
-    mapper = (rom[6] >> 4) | (rom[7] & 0xF0)
+    if len(rom) < 16:
+        raise SystemExit(f"{args.rom} is shorter than an iNES header")
+    nes2 = rom[7] & 0x0C == 0x08
+    if nes2 and (rom[8] & 0x0F or rom[9]):
+        raise SystemExit("the NES 2.0 header names a mapper above 255 or a ROM larger than 4 MiB")
+    # An archaic header (bytes 12-15 not all 0, not NES 2.0) has a dumping
+    # tool's name over bytes 7-15 ("DiskDude!"): flags 7 is text, so the
+    # mapper is flags 6's alone (src/editor/cartridge.rs does the same).
+    archaic = not nes2 and any(rom[12:16])
+    mapper = (rom[6] >> 4) | (0 if archaic else rom[7] & 0xF0)
     if mapper not in CARTS:
         raise SystemExit(f"mapper {mapper} has no cartridge yet (there are: {sorted(CARTS)})")
     prg_len, chr_len = rom[4] * 16384, rom[5] * 8192
-    prg = list(rom[16:16 + prg_len])
-    chr_ = list(rom[16 + prg_len:16 + prg_len + chr_len])
+    if prg_len == 0:
+        raise SystemExit("the iNES header has no PRG ROM")
+    start = 16 + (512 if rom[6] & 0x04 else 0)  # a trainer is skipped
+    if len(rom) < start + prg_len + chr_len:
+        raise SystemExit(f"{args.rom} is {len(rom)} bytes, shorter than its header says "
+                         f"({prg_len // 1024} KiB PRG, {chr_len // 1024} KiB CHR)")
+    prg = list(rom[start:start + prg_len])
+    chr_ = list(rom[start + prg_len:start + prg_len + chr_len])
     doc = load(args.workspace)
     empty_carts(doc)
     cart = circuit(doc, CARTS[mapper])

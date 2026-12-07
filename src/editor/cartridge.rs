@@ -69,13 +69,23 @@ pub fn is_ines(bytes: &[u8]) -> bool {
 
 /// Read an iNES file: the header, then the trainer if flags 6 bit 2 says
 /// there is one (skipped), then the PRG and CHR ROM. The mapper number is
-/// flags 6's high nibble with flags 7's high nibble above it.
+/// flags 6's high nibble with flags 7's high nibble above it, except in
+/// an archaic header ([`mapper_high`]).
 pub fn parse(bytes: &[u8]) -> Result<Ines, String> {
     if !is_ines(bytes) || bytes.len() < HEADER_LEN {
         return Err("not an iNES file (it does not start with \"NES\" and 0x1A)".into());
     }
-    let (flags6, flags7) = (bytes[6], bytes[7]);
-    let mapper = (flags6 >> 4) | (flags7 & 0xF0);
+    let flags6 = bytes[6];
+    let nes2 = bytes[7] & 0x0C == 0x08;
+    if nes2 && (bytes[8] & 0x0F != 0 || bytes[9] != 0) {
+        // NES 2.0: a mapper above 255, or ROM sizes beyond byte 4 and 5.
+        return Err(
+            "the NES 2.0 header names a mapper above 255 or a ROM larger than 4 MiB; no \
+             cartridge takes it"
+                .into(),
+        );
+    }
+    let mapper = (flags6 >> 4) | mapper_high(bytes);
     let prg_len = usize::from(bytes[4]) * PRG_UNIT;
     let chr_len = usize::from(bytes[5]) * CHR_UNIT;
     if prg_len == 0 {
@@ -98,6 +108,20 @@ pub fn parse(bytes: &[u8]) -> Result<Ines, String> {
         chr: bytes[start + prg_len..need].to_vec(),
         vertical: flags6 & 1 != 0,
     })
+}
+
+/// The high nibble of the mapper number, from flags 7. An iNES header
+/// whose bytes 12 to 15 are not all 0 (and that is not NES 2.0, which
+/// uses them) is an archaic one: old dumping tools wrote their name over
+/// bytes 7 to 15 ("DiskDude!"), so flags 7 is text, and emulators take
+/// the mapper from flags 6 alone.
+fn mapper_high(header: &[u8]) -> u8 {
+    let nes2 = header[7] & 0x0C == 0x08;
+    if !nes2 && header[12..HEADER_LEN].iter().any(|&b| b != 0) {
+        0
+    } else {
+        header[7] & 0xF0
+    }
 }
 
 /// The cartridge chip's name for `mapper`, if there is one.
@@ -641,5 +665,34 @@ mod tests {
         let rom = parse(&file).unwrap();
         assert_eq!(rom.prg, body[..PRG_UNIT]);
         assert_eq!(rom.chr, body[PRG_UNIT..]);
+    }
+
+    /// "DiskDude!" over bytes 7 to 15: flags 7 is text, the mapper is
+    /// flags 6's alone (an MMC3 dump read as mapper 68 before).
+    #[test]
+    fn an_archaic_header_takes_the_mapper_from_flags_6() {
+        let mut file = image(4, 2, 1, 0);
+        file[7..HEADER_LEN].copy_from_slice(b"DiskDude!");
+        assert_eq!(file[7] & 0xF0, 0x40);
+        let rom = parse(&file).unwrap();
+        assert_eq!(rom.mapper, 4);
+        assert_eq!(rom.prg.len(), 2 * PRG_UNIT);
+    }
+
+    /// NES 2.0 keeps flags 7's mapper bits, whatever bytes 12 to 15 hold,
+    /// and a mapper or size it extends past iNES is refused.
+    #[test]
+    fn a_nes_2_header_is_read_as_one() {
+        let mut file = image(0, 1, 1, 0);
+        file[7] |= 0x08;
+        file[12] = 1;
+        assert_eq!(parse(&file).unwrap().mapper, 0);
+        file[6] |= 0x40;
+        assert_eq!(parse(&file).unwrap().mapper, 4);
+        file[9] = 0x01;
+        assert!(parse(&file).unwrap_err().contains("NES 2.0"));
+        file[9] = 0;
+        file[8] = 0x01;
+        assert!(parse(&file).unwrap_err().contains("NES 2.0"));
     }
 }
