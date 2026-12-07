@@ -5,11 +5,13 @@
 //! of one sound side by side on the audition page (a candidate named
 //! `<sound>.<label>` is a variant of `<sound>`), and compares any of them
 //! with `--compare`. Once one is chosen, copy its spec into
-//! [`SoundId::def`](super::sounds::SoundId::def), bake, and delete the
+//! [`SoundId::def`](crate::audio::sounds::SoundId::def), bake, and delete the
 //! candidates that lost. See `docs/audio.md`.
 
-use super::sounds::SoundClass;
-use super::synth::{Envelope, Filter, Layer, SoundSpec, Sweep, Wave};
+mod interface;
+
+use crate::audio::sounds::SoundClass;
+use crate::audio::synth::{Envelope, Filter, Layer, SoundSpec, Sweep, Wave};
 
 /// A spec under consideration.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,7 +52,7 @@ pub fn candidates() -> Vec<Candidate> {
         ])
         .gain(0.3)
     };
-    vec![
+    let mut all = vec![
         Candidate {
             name: "ui_click.soft",
             class: SoundClass::UiTick,
@@ -61,7 +63,9 @@ pub fn candidates() -> Vec<Candidate> {
             class: SoundClass::UiTick,
             spec: click(2400.0, 1700.0, 0.006, Wave::Triangle, 9000.0),
         },
-    ]
+    ];
+    all.extend(interface::candidates());
+    all
 }
 
 #[cfg(test)]
