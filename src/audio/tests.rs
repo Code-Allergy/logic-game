@@ -165,6 +165,65 @@ fn the_game_audio_boots_and_plays_without_a_device() {
     assert_eq!(app.world().resource::<SoundPlayer>().voices(), 0);
 }
 
+/// A checkout without Git LFS: every sound file is a pointer, and one is
+/// missing altogether. The game starts, loads what there is as silence,
+/// and drops the requests; nothing panics and nothing is spawned.
+#[test]
+fn lfs_pointers_and_missing_files_leave_the_game_silent() {
+    let dir = std::env::temp_dir().join(format!("gq-audio-pointers-{}", uuid::Uuid::new_v4()));
+    for id in [SoundId::UiClick, SoundId::Confirm, SoundId::Preview] {
+        let path = dir.join(id.asset_path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            path,
+            "version https://git-lfs.github.com/spec/v1\noid sha256:\
+             9aaf9256b3925e9c02bfe1c07e5b8ff4856698f1f8474f3afe7f973bead5d695\nsize 4014\n",
+        )
+        .unwrap();
+    }
+    // `error.wav` is not there at all.
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin {
+            file_path: dir.to_string_lossy().into_owned(),
+            ..default()
+        },
+        AudioPlugin::default(),
+        GameAudioPlugin,
+    ));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let pointer_clips = |app: &App| {
+        let bank = app.world().resource::<SoundBank>();
+        let clips = app.world().resource::<Assets<SoundClip>>();
+        [SoundId::UiClick, SoundId::Confirm, SoundId::Preview]
+            .into_iter()
+            .filter_map(|id| clips.get(bank.clip(id)?))
+            .map(SoundClip::is_usable)
+            .collect::<Vec<_>>()
+    };
+    while pointer_clips(&app).len() < 3 && Instant::now() < deadline {
+        app.update();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(pointer_clips(&app), [false; 3], "loaded, as silence");
+    for id in SoundId::ALL {
+        send(&mut app, PlaySound::new(id));
+    }
+    for _ in 0..5 {
+        app.update();
+    }
+    let s = stats(&app);
+    assert_eq!((s.played, s.no_clip), (0, 4));
+    let voices = app
+        .world_mut()
+        .query::<&AudioPlayer<Voice>>()
+        .iter(app.world())
+        .count();
+    assert_eq!(voices, 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Every registered sound has its file, and a spec-backed sound's file
 /// is what its spec renders: the specs and the assets cannot drift.
 ///
