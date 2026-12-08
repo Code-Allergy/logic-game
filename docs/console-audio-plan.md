@@ -151,7 +151,11 @@ node under every backend for free.
   `(u64, u64)` with two atomics, written in the style of `LiveMix` (no
   new dependency). The worker never waits: when the audio side is not
   reading (no device, muted, unfocused, a headless test) the ring fills
-  and the worker drops the oldest data and marks a gap.
+  and the worker drops the **incoming** events and remembers that it
+  did; once there is room again it pushes one gap marker first. The
+  producer never writes a slot the consumer may be reading: the
+  payloads are plain words, so overwriting the oldest entry in place
+  would race with a read in progress.
 * The bridge registers a stream probe for **every speaker in the
   instance tree**, not only the open view's (a speaker inside the
   console must sound while you look at the CPU). It resolves them when
@@ -296,8 +300,11 @@ left and right, or a stereo speaker: see milestone 6).
 **Where it connects.** `gb/rtl/gb.v` today keeps the sound registers as
 plain high-RAM storage (the `ioq` decode: "sound registers as plain
 storage"). A `gb_apu` module replaces that range, on the CPU's `ce`
-(M-cycles); the wave channel steps twice per M-cycle, done as two steps
-in one `ce` rather than a live dot-rate path. Speaker `clock` =
+(M-cycles), except the wave channel's output, which stays on its own
+dot-rate schedule (it can step twice per M-cycle; computing both steps
+in one `ce` would show the speaker only the second value and lose the
+first edge and its time, which is unfiltered downsampling and aliases
+high wave frequencies). Speaker `clock` =
 4 194 304.
 
 **Size and cost.** 450 to 600 lines, 500 to 800 nodes against about
