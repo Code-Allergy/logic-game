@@ -187,7 +187,14 @@ pub struct FrameReceiver {
 impl FrameReceiver {
     /// The probe list the app uses now (see [`ToWorker::SetProbes`]):
     /// frames of another epoch are dropped.
+    ///
+    /// The frame shown so far was built for the old list: it goes, so that
+    /// nothing reads the old probes' values at the new indices. (Until the
+    /// first frame of the new epoch arrives the frame is empty.)
     pub fn set_epoch(&mut self, epoch: u32) {
+        if epoch != self.epoch {
+            self.frame = ProbeFrame::default();
+        }
         self.epoch = epoch;
     }
 
@@ -202,6 +209,7 @@ impl FrameReceiver {
         let f = &mut self.frame;
         f.revision = w.revision;
         f.tick = w.tick;
+        f.epoch = w.epoch;
         f.values = w.values;
         f.present = w.present;
         let old = std::mem::take(&mut f.mems);
@@ -229,7 +237,6 @@ impl FrameReceiver {
 /// frame) and consumes [`FromWorker`] ones ([`Client::receive`]).
 pub struct Client {
     out: Vec<ToWorker>,
-    inputs: Vec<(NodeId, u64)>,
     rx: FrameReceiver,
     events: std::collections::VecDeque<EngineEvent>,
     epoch: u32,
@@ -253,7 +260,6 @@ impl Client {
     pub fn new() -> Self {
         Client {
             out: Vec::new(),
-            inputs: Vec::new(),
             rx: FrameReceiver::default(),
             events: Default::default(),
             epoch: 0,
@@ -277,7 +283,12 @@ impl Client {
     /// Queued; the last value per node is sent, in one message per page
     /// frame.
     pub fn set_input(&mut self, node: NodeId, value: u64) {
-        self.inputs.push((node, value));
+        // In order with the rest: an input set before a load is applied
+        // at that load's first settle, one set after it by the next tick.
+        match self.out.last_mut() {
+            Some(ToWorker::SetInputs(v)) => v.push((node, value)),
+            _ => self.out.push(ToWorker::SetInputs(vec![(node, value)])),
+        }
     }
 
     pub fn set_rate(&mut self, rate: Rate) {
@@ -321,19 +332,16 @@ impl Client {
             return Vec::new();
         }
         let mut out = std::mem::take(&mut self.out);
-        if !self.inputs.is_empty() {
-            // Last value per node wins; keep first-seen order.
-            let mut seen = std::collections::HashSet::new();
-            let mut v: Vec<(NodeId, u64)> = self
-                .inputs
-                .drain(..)
-                .rev()
-                .filter(|(n, _)| seen.insert(*n))
-                .collect();
-            v.reverse();
-            // Inputs follow a load that is waiting (they apply to the
-            // program it makes), and precede nothing else that matters.
-            out.push(ToWorker::SetInputs(v));
+        // Last value per node wins within a run of inputs (first-seen
+        // order); a run stays where it was, between the messages around it.
+        for m in &mut out {
+            if let ToWorker::SetInputs(v) = m {
+                let mut seen = std::collections::HashSet::new();
+                let mut kept: Vec<(NodeId, u64)> =
+                    v.drain(..).rev().filter(|(n, _)| seen.insert(*n)).collect();
+                kept.reverse();
+                *v = kept;
+            }
         }
         out
     }
@@ -869,5 +877,84 @@ mod tests {
         ));
         // The counter counts: the output differs from tick to tick.
         assert!(c.frame().values.iter().any(|&v| v != 0));
+    }
+
+    #[test]
+    fn a_new_probe_list_hides_the_old_frame_and_its_frame_is_a_new_one() {
+        let mut c = Client::new();
+        c.receive(ready(false));
+        c.set_probes(vec![], vec![]);
+        let f = |epoch| WireFrame {
+            seq: u64::from(epoch),
+            revision: 1,
+            tick: 7,
+            epoch,
+            values: vec![u64::from(epoch)],
+            present: vec![true],
+            mems: vec![],
+        };
+        c.receive(FromWorker::Frame(f(1)));
+        assert_eq!(c.frame().values, vec![1]);
+        let before = (c.frame().revision, c.frame().tick, c.frame().epoch);
+
+        // Switching views while paused: nothing of the old view remains.
+        c.set_probes(vec![], vec![]);
+        assert!(c.frame().values.is_empty(), "the old frame is gone");
+        assert_eq!(c.frame().epoch, 0);
+
+        // The frame for the new list has the same revision and tick, and
+        // is told apart from the old one by its epoch (a reader's cache
+        // key includes it).
+        c.receive(FromWorker::Frame(f(2)));
+        let after = (c.frame().revision, c.frame().tick, c.frame().epoch);
+        assert_eq!(c.frame().values, vec![2]);
+        assert_eq!((before.0, before.1), (after.0, after.1));
+        assert_ne!(before, after);
+    }
+
+    #[test]
+    fn inputs_set_before_a_load_are_settled_by_it() {
+        // `en` set to 1 before the load, nothing running (paused): the
+        // first frame is what a local engine shows in the same order.
+        let d = fixtures::counter(8);
+        let (ps, inputs) = probes(&d);
+        let en = inputs[0];
+
+        let mut local = LocalEngine::new(Options::debug());
+        local.core.set_input(en, 1);
+        local.load(&d, 1);
+        local.core.set_probes(ps.clone());
+        local.run_frame(Duration::from_millis(1), &clock());
+
+        let run = |inputs_first: bool| {
+            let mut c = Client::new();
+            let mut h = host();
+            c.receive(ready(false));
+            if inputs_first {
+                c.set_input(en, 1);
+                c.load(&d, 1);
+            } else {
+                c.load(&d, 1);
+                c.set_input(en, 1);
+            }
+            c.set_probes(ps.clone(), vec![]);
+            let clk = clock();
+            for _ in 0..3 {
+                for m in c.take_outgoing() {
+                    h.push(decode(&encode(&m)).unwrap());
+                }
+                h.run_batch(Duration::from_millis(1), &clk);
+                for m in h.drain() {
+                    c.receive(decode(&encode(&m)).unwrap());
+                }
+            }
+            c.frame().clone()
+        };
+        let first = run(true);
+        assert_eq!(first.tick, 0, "paused");
+        assert_eq!(first.values, local.frame().values);
+        // Sensitive to the order: an input set after the load only takes
+        // effect at the next tick.
+        assert_ne!(run(false).values, first.values);
     }
 }

@@ -70,6 +70,11 @@ pub struct ProbeFrame {
     /// Design revision of the running program (0 before any load).
     pub revision: u64,
     pub tick: u64,
+    /// The probe list the frame was built for, when the frame crossed a
+    /// message boundary (`wire`; 0 otherwise, and for no frame yet). A
+    /// reader that caches what it projected from a frame keys the cache on
+    /// it too: the same revision and tick can come with other probes.
+    pub epoch: u32,
     /// One value per registered probe, in registration order. 0 where the
     /// probe does not resolve (see `present`).
     pub values: Vec<u64>,

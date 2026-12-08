@@ -1751,14 +1751,16 @@ pub fn drive_local_engine_system(bridge: Res<SimBridge>) {
 /// Copy the latest probe frame into [`GateValues`] and [`WireState`].
 pub fn project_probes_system(
     bridge: Res<SimBridge>,
-    mut last: Local<Option<(u64, u64, u64)>>,
+    mut last: Local<Option<(u64, u64, u64, u32)>>,
     mut gates: Query<(&GateProbes, &mut GateValues)>,
     mut wires: Query<&mut WireState>,
     work: Option<Res<EntityWorkCounter>>,
 ) {
     let generation = bridge.binding_generation();
     bridge.with_frame(|frame| {
-        let key = (frame.revision, frame.tick, generation);
+        // The epoch too: a view switch while paused brings a frame with
+        // the same revision and tick for other probes.
+        let key = (frame.revision, frame.tick, generation, frame.epoch);
         if *last == Some(key) {
             return;
         }
