@@ -937,9 +937,15 @@ mod tests {
                 },
                 Lane {
                     x0: 40.0,
+                    x1: 42.0,
+                    value: 7,
+                    dense: true
+                },
+                Lane {
+                    x0: 42.0,
                     x1: 90.0,
                     value: 8,
-                    dense: true
+                    dense: false
                 },
                 Lane {
                     x0: 90.0,
