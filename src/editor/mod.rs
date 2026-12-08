@@ -24,9 +24,10 @@
 //! - `undo`: the undo shortcuts and the file card's Undo and Redo buttons.
 //! - `workspace`: the workspace store (the player's data folder, or
 //!   browser storage in the web build), safe names, Save As, atomic writes.
-//! - `romload`: memory contents and NES cartridges from files (the
-//!   inspector's "Load from file…", the drawer's "Insert cartridge…",
-//!   files dropped on the window); `cartridge`: the iNES side of it.
+//! - `romload`: memory contents and NES and Game Boy cartridges from
+//!   files (the inspector's "Load from file…", the drawer's "Insert
+//!   cartridge…", files dropped on the window); `cartridge`: the iNES
+//!   side of it, `gb_cartridge`: the `.gb` side.
 //! - `files`: replacing the open circuit, behind the unsaved-changes
 //!   guard, and messages about browser storage.
 //! - `transfer`: export the open workspace to a file and import one.
@@ -42,6 +43,7 @@ pub mod challenge;
 pub mod chips;
 pub mod demo_map;
 pub mod files;
+pub mod gb_cartridge;
 pub mod hide_save;
 pub mod hud;
 pub mod parts;

@@ -23,7 +23,9 @@ image goes into its `rom` (and `rom_hi` past 1 MiB; 2 MiB at most), and
 the one-word ROMs `rom_mask` and `ram_mask` get the bank counts - 1 that
 the sizes at $0148/$0149 give. The chip is plugged into the root's `cart`
 slot and the other cartridges are emptied, so a workspace holds one ROM.
-A loader for `.gb` files inside the game needs exactly these steps.
+The game's own loader (`src/editor/gb_cartridge.rs`, "Insert cartridge…"
+in the Library drawer) takes exactly these steps and refuses the same
+types; keep the two in step.
 """
 
 import argparse
