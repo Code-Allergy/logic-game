@@ -727,3 +727,106 @@ fn the_ambience_follows_the_screen() {
     assert_eq!(playing(&app), Some(SoundId::EditorRoomTone));
     assert_eq!(voices(&mut app), 1);
 }
+
+// ─────────────────────────────────────────────────────────────────────────
+// The clock: ticks of the running circuit.
+// ─────────────────────────────────────────────────────────────────────────
+
+/// The clock's voice follows the simulation: silent until it runs at a
+/// low rate, silent again when paused, with the toggle off or under
+/// "Reduce sound", and above the range.
+#[test]
+fn the_clock_follows_the_running_simulation_and_the_settings() {
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        SimulationRuntimePlugin {
+            runtime: SimRuntime::Threadless,
+        },
+        AssetPlugin::default(),
+        bevy_audio(),
+        GameAudioPlugin,
+    ));
+    app.update();
+    fn bridge(app: &mut App) -> Mut<'_, crate::sim::SimBridge> {
+        app.world_mut().resource_mut::<crate::sim::SimBridge>()
+    }
+    let rate = |app: &App| app.world().resource::<clock::Clock>().rate();
+    let voices = |app: &mut App| {
+        let handles: Vec<_> = app
+            .world_mut()
+            .query::<&AudioPlayer<Voice>>()
+            .iter(app.world())
+            .map(|player| player.0.clone())
+            .collect();
+        let assets = app.world().resource::<Assets<Voice>>();
+        handles
+            .iter()
+            .filter(|h| assets.get(*h).is_some_and(Voice::is_clock))
+            .count()
+    };
+    // Paused: silent, and no voice yet.
+    bridge(&mut app).pause();
+    bridge(&mut app).set_tick_rate(Some(10.0));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(rate(&app), 0.0);
+    assert_eq!(voices(&mut app), 0);
+    // Running at 10 Hz: the rate is published, one voice (on the Circuit bus).
+    bridge(&mut app).resume();
+    app.update();
+    app.update();
+    assert_eq!(rate(&app), 10.0);
+    assert_eq!(voices(&mut app), 1);
+    {
+        let assets = app.world().resource::<Assets<Voice>>();
+        let (_, voice) = assets.iter().find(|(_, v)| v.is_clock()).unwrap();
+        assert_eq!(voice.bus, Bus::Circuit);
+    }
+    // A change of rate follows; the voice is the same one.
+    bridge(&mut app).set_tick_rate(Some(40.0));
+    app.update();
+    assert_eq!(rate(&app), 40.0);
+    // Above the range, and unlimited: silent.
+    bridge(&mut app).set_tick_rate(Some(5_000.0));
+    app.update();
+    assert_eq!(rate(&app), 0.0);
+    bridge(&mut app).set_tick_rate(None);
+    app.update();
+    assert_eq!(rate(&app), 0.0);
+    bridge(&mut app).set_tick_rate(Some(8.0));
+    app.update();
+    assert_eq!(rate(&app), 8.0);
+    // Paused again (a step has its own sound).
+    bridge(&mut app).pause();
+    app.update();
+    assert_eq!(rate(&app), 0.0);
+    bridge(&mut app).resume();
+    app.update();
+    assert_eq!(rate(&app), 8.0);
+    // The toggle.
+    app.world_mut()
+        .resource_mut::<AudioMixer>()
+        .settings
+        .clock_ticks = false;
+    app.update();
+    assert_eq!(rate(&app), 0.0);
+    app.world_mut()
+        .resource_mut::<AudioMixer>()
+        .settings
+        .clock_ticks = true;
+    app.update();
+    assert_eq!(rate(&app), 8.0);
+    // "Reduce sound".
+    app.world_mut().resource_mut::<AudioMixer>().settings.reduce = true;
+    app.update();
+    assert_eq!(rate(&app), 0.0);
+    app.world_mut().resource_mut::<AudioMixer>().settings.reduce = false;
+    app.update();
+    assert_eq!(rate(&app), 8.0);
+    // Never a request, never more than one voice, started once.
+    assert_eq!(voices(&mut app), 1);
+    assert_eq!(app.world().resource::<clock::Clock>().started, 1);
+    assert_eq!(stats(&app).played + stats(&app).skipped(), 0);
+}

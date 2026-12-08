@@ -11,6 +11,7 @@
 //! that name and a bake. See `docs/audio.md`.
 
 mod beds;
+mod circuit;
 mod interface;
 mod parts;
 mod wiring;
@@ -108,6 +109,7 @@ pub fn candidates() -> Vec<Candidate> {
     all.extend(wiring::candidates());
     all.extend(parts::candidates());
     all.extend(interface::candidates());
+    all.extend(circuit::candidates());
     all.extend(beds::candidates());
     all
 }
