@@ -186,7 +186,8 @@ pub fn texture_size(kind: &GateKind) -> Option<(u32, u32)> {
 }
 
 /// Write the RGBA8 texels of `kind` showing memory `mem` into `out`
-/// (resized to fit), row 0 at the top. Words past the end of `mem` read 0.
+/// (resized to fit), row 0 at the top: the whole memory, or its
+/// top-left `visible` part. Words past the end of `mem` read 0.
 pub fn rasterize(kind: &GateKind, mem: &[u64], out: &mut Vec<u8>) {
     let GateKind::Screen {
         mode,
@@ -221,8 +222,12 @@ pub fn rasterize(kind: &GateKind, mem: &[u64], out: &mut Vec<u8>) {
             .map(|v| colour(*palette, v))
             .collect();
         let mask = (1u64 << palette.bits()) - 1;
-        for i in 0..(pw * ph) as usize {
-            out.extend(lut[(word(i) & mask) as usize]);
+        // Row by row: a `visible` part shows the first `pw` words of
+        // each of the first `ph` rows of `cols`.
+        for y in 0..ph as usize {
+            for x in 0..pw as usize {
+                out.extend(lut[(word(y * cols + x) & mask) as usize]);
+            }
         }
     }
 }
@@ -238,6 +243,7 @@ mod tests {
             height,
             palette,
             scale: 2,
+            visible: None,
         }
     }
 
@@ -330,5 +336,64 @@ mod tests {
         assert!(lit(9, 8) && lit(9, 14));
         assert!(!lit(10, 8), "the H is open at the top");
         assert!(!lit(1, 1), "cell (0, 0) is blank");
+    }
+
+    /// A `visible` part (the Game Boy's 160 x 144 of a 256 x 256 memory)
+    /// is the texture: its rows are the memory's first 160 words of each
+    /// of the first 144 rows.
+    #[test]
+    fn a_visible_part_is_the_top_left_of_the_memory() {
+        let kind = GateKind::Screen {
+            mode: ScreenMode::Scanline,
+            width: 256,
+            height: 256,
+            palette: ScreenPalette::Gray,
+            scale: 4,
+            visible: Some([160, 144]),
+        };
+        assert_eq!(kind.check(), Ok(()));
+        assert_eq!(texture_size(&kind), Some((160, 144)));
+        assert_eq!(kind.screen_shown(), Some((160, 144)));
+        let mut mem = vec![0u64; 256 * 256];
+        mem[0] = 3; // (0, 0)
+        mem[159] = 2; // (159, 0), the last column shown
+        mem[160] = 1; // (160, 0), not shown
+        mem[143 * 256 + 159] = 3; // (159, 143), the last pixel shown
+        mem[144 * 256] = 1; // (0, 144), not shown
+        let mut out = Vec::new();
+        rasterize(&kind, &mem, &mut out);
+        assert_eq!(out.len(), 160 * 144 * 4);
+        let at = |x: usize, y: usize| &out[(y * 160 + x) * 4..][..4];
+        assert_eq!(at(0, 0), colour(ScreenPalette::Gray, 3));
+        assert_eq!(at(159, 0), colour(ScreenPalette::Gray, 2));
+        assert_eq!(at(0, 1), CLEAR, "row 1 starts at word 256, not 160");
+        assert_eq!(at(159, 143), colour(ScreenPalette::Gray, 3));
+        let lit = out.chunks(4).filter(|p| p[3] != 0).count();
+        assert_eq!(lit, 3, "the words outside the part are not drawn");
+        // The whole memory without it, as before.
+        let whole = screen(ScreenMode::Scanline, 256, 256, ScreenPalette::Gray);
+        assert_eq!(texture_size(&whole), Some((256, 256)));
+        // Text: a part in characters.
+        let text = GateKind::Screen {
+            mode: ScreenMode::Text,
+            width: 32,
+            height: 32,
+            palette: ScreenPalette::Mono,
+            scale: 1,
+            visible: Some([20, 18]),
+        };
+        assert_eq!(texture_size(&text), Some((160, 144)));
+        // A part larger than the memory, or empty, is refused.
+        for bad in [[257, 144], [160, 0], [0, 1]] {
+            let k = GateKind::Screen {
+                mode: ScreenMode::Scanline,
+                width: 256,
+                height: 256,
+                palette: ScreenPalette::Gray,
+                scale: 4,
+                visible: Some(bad),
+            };
+            assert!(k.check().unwrap_err().contains("visible part"), "{bad:?}");
+        }
     }
 }

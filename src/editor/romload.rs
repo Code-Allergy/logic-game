@@ -1,4 +1,5 @@
-//! Loading memory contents and NES cartridges from files, in the game.
+//! Loading memory contents and NES and Game Boy cartridges from files,
+//! in the game.
 //!
 //! - **A memory's contents:** the inspector of a selected `Rom` (or a
 //!   `Ram2`, whose `init` holds its initial contents) has "Load from
@@ -14,11 +15,15 @@
 //!   running simulation picks a ROM's new contents up at once (a RAM's
 //!   `init` at the next reset).
 //! - **A cartridge:** when the open workspace is the NES console (see
-//!   [`super::cartridge`]), the Library drawer offers "Insert
-//!   cartridge…", which does what `nes/gen/cartridge.py insert` does,
-//!   sets the `vertical` input for NROM, and resets the console once the
-//!   simulation runs the new cartridge (a cartridge swap is a power
-//!   cycle; it also loads the CHR memory's new `init`).
+//!   [`super::cartridge`]) or the Game Boy (see [`super::gb_cartridge`]),
+//!   the Library drawer offers "Insert cartridge…", which does what
+//!   `nes/gen/cartridge.py insert` or `gb/gen/cartridge.py insert` does
+//!   (and sets the `vertical` input for NROM), and resets the console
+//!   once the simulation runs the new cartridge (a cartridge swap is a
+//!   power cycle; it also loads the NES CHR memory's new `init`). The
+//!   file is recognised by its contents (an iNES header, or a Game Boy
+//!   cartridge header): one for the other console is refused, saying
+//!   which workspace takes it ([`Slot::plan`]).
 //!
 //! Where files come from: natively, a path typed into the inspector or
 //! the drawer, or a file dropped on the window (Bevy's
@@ -26,8 +31,8 @@
 //! (read with a `FileReader`, off the frame) or a file dropped on the
 //! page. Every file arrives in one inbox ([`deliver`]) and is applied by
 //! [`apply_picked_files_system`]. A dropped file goes into the cartridge
-//! slot when it is an iNES file and the NES console is open, else into
-//! the selected memory.
+//! slot when it is a cartridge (iNES or Game Boy) and a console is open,
+//! else into the selected memory.
 
 use std::sync::Mutex;
 
@@ -35,7 +40,8 @@ use bevy::prelude::*;
 use bevy::window::FileDragAndDrop;
 use uuid::Uuid;
 
-use super::cartridge::{self, Console};
+use super::cartridge::{self, Console, Insertion};
+use super::gb_cartridge::{self, GbConsole};
 use crate::mcp::memfile;
 use crate::sim::bridge::sync_design_system;
 use crate::sim::{
@@ -50,10 +56,10 @@ pub enum FileTarget {
     /// The contents of the memory part `gate` (in the open view), after
     /// skipping `skip` bytes.
     Memory { gate: Uuid, skip: usize },
-    /// The NES console's cartridge slot.
+    /// The open console's cartridge slot (NES or Game Boy).
     Cartridge,
-    /// Dropped on the window: the cartridge slot for an iNES file in the
-    /// NES console, else the selected memory.
+    /// Dropped on the window: the cartridge slot for a cartridge file in
+    /// a console, else the selected memory.
     Dropped,
 }
 
@@ -316,18 +322,100 @@ type ContextParams<'w> = (
     Option<Res<'w, super::EditorState>>,
 );
 
-/// The NES console in the open workspace (root view only: the root's
-/// gates are parked behind a subcircuit view).
+/// A console with a cartridge slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Slot {
+    Nes(Console),
+    Gb(GbConsole),
+}
+
+/// Whether `bytes` are a cartridge file of either console.
+pub fn is_cartridge(bytes: &[u8]) -> bool {
+    cartridge::is_ines(bytes) || gb_cartridge::is_gb(bytes)
+}
+
+impl Slot {
+    /// The root gate that is the slot.
+    pub fn slot(&self) -> Uuid {
+        match self {
+            Slot::Nes(c) => c.slot,
+            Slot::Gb(c) => c.slot,
+        }
+    }
+
+    /// The NES console's `vertical` input.
+    pub fn vertical(&self) -> Option<Uuid> {
+        match self {
+            Slot::Nes(c) => c.vertical,
+            Slot::Gb(_) => None,
+        }
+    }
+
+    /// The drawer's caption.
+    pub fn caption(&self) -> &'static str {
+        match self {
+            Slot::Nes(_) => "NES cartridge",
+            Slot::Gb(_) => "Game Boy cartridge",
+        }
+    }
+
+    /// Which cartridge is in.
+    pub fn describe(&self, library: &CircuitLibrary) -> String {
+        match self {
+            Slot::Nes(c) => c.describe(library),
+            Slot::Gb(c) => c.describe(library),
+        }
+    }
+
+    /// Plan inserting the file `name` (its `bytes`). A file for the other
+    /// console is refused, saying which workspace takes it, and so is
+    /// anything that is not a cartridge of this one.
+    pub fn plan(
+        &self,
+        library: &CircuitLibrary,
+        bytes: &[u8],
+        name: &str,
+    ) -> Result<Insertion, String> {
+        match self {
+            Slot::Nes(console) => {
+                if gb_cartridge::is_gb(bytes) && !cartridge::is_ines(bytes) {
+                    return Err(format!(
+                        "{name} is a Game Boy ROM, and the open workspace is the NES console: \
+                         open the Game Boy workspace (gb) to play it"
+                    ));
+                }
+                cartridge::parse(bytes)
+                    .and_then(|rom| cartridge::insert(console, library, &rom, name))
+            }
+            Slot::Gb(console) => {
+                if cartridge::is_ines(bytes) {
+                    return Err(format!(
+                        "{name} is an NES cartridge (iNES), and the open workspace is the Game \
+                         Boy: open the NES console (nes) to play it"
+                    ));
+                }
+                gb_cartridge::parse(bytes)
+                    .and_then(|rom| gb_cartridge::insert(console, library, &rom, name))
+            }
+        }
+    }
+}
+
+/// The console in the open workspace, NES or Game Boy (root view only:
+/// the root's gates are parked behind a subcircuit view).
 pub fn console_of<'a>(
     root: impl IntoIterator<Item = (Uuid, &'a GateKind, &'a str)>,
     library: &CircuitLibrary,
-) -> Option<Console> {
-    cartridge::find_console(root, library)
+) -> Option<Slot> {
+    let root: Vec<_> = root.into_iter().collect();
+    cartridge::find_console(root.iter().copied(), library)
+        .map(Slot::Nes)
+        .or_else(|| gb_cartridge::find_console(root, library).map(Slot::Gb))
 }
 
 /// Apply the files that arrived: a memory's new contents (through
 /// [`SetGateKind`]), or a cartridge (the chips in the library, the slot,
-/// the `vertical` input, then a reset).
+/// the NES `vertical` input, then a reset).
 #[allow(clippy::too_many_arguments)]
 pub fn apply_picked_files_system(
     mut gates: Query<GateRow>,
@@ -364,7 +452,7 @@ pub fn apply_picked_files_system(
                     .and_then(|e| gates.get(e).ok())
                     .filter(|g| memory_geometry(&g.2.kind).is_some())
                     .map(|g| g.1.uuid);
-                if cartridge::is_ines(&bytes) && view.is_root() && console().is_some() {
+                if is_cartridge(&bytes) && view.is_root() && console().is_some() {
                     FileTarget::Cartridge
                 } else if let Some(gate) = selected {
                     let skip = editor.as_ref().map_or(0, |e| e.rom_skip);
@@ -375,6 +463,8 @@ pub fn apply_picked_files_system(
                         file.name,
                         if cartridge::is_ines(&bytes) {
                             " (or open the NES console to insert it as a cartridge)"
+                        } else if gb_cartridge::is_gb(&bytes) {
+                            " (or open the Game Boy workspace to insert it as a cartridge)"
                         } else {
                             ""
                         }
@@ -418,14 +508,14 @@ pub fn apply_picked_files_system(
                     continue;
                 }
                 let Some(console) = console() else {
-                    feedback.refuse(
-                        "This workspace has no cartridge slot (open the NES console).".into(),
-                    );
+                    feedback.refuse(format!(
+                        "Cannot insert {}: this workspace has no cartridge slot (open the NES \
+                         console or the Game Boy).",
+                        file.name
+                    ));
                     continue;
                 };
-                let plan = cartridge::parse(&bytes)
-                    .and_then(|rom| cartridge::insert(&console, &library, &rom, &file.name));
-                let plan = match plan {
+                let plan = match console.plan(&library, &bytes, &file.name) {
                     Ok(plan) => plan,
                     Err(e) => {
                         feedback.refuse(format!("Cannot insert {}: {e}", file.name));
@@ -439,14 +529,14 @@ pub fn apply_picked_files_system(
                     if in_view {
                         continue;
                     }
-                    if id.uuid == console.slot {
+                    if id.uuid == console.slot() {
                         ty.set_if_neq(GateType {
                             kind: GateKind::SubCircuit {
                                 definition: plan.plug,
                             },
                         });
                     }
-                    if Some(id.uuid) == console.vertical
+                    if Some(id.uuid) == console.vertical()
                         && let (Some(v), Some(mut drive)) = (plan.vertical, drive)
                     {
                         drive.set_if_neq(InputDrive {
