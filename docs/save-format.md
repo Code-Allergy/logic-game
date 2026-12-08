@@ -79,6 +79,33 @@ written, so a saved wire always names the port it was connected to
 (ports are followed by node id, else by label and width; wires to a port
 that is gone are removed, and the editor says so).
 
+### Watched signals
+
+The waveform viewer's signals are saved with the workspace: a top-level
+`watches` array in a version 5 file (a version 6 file does not carry them;
+a loaded one starts with none). The field is left out when there are none,
+and files from before it load with none. The editor keeps the list while a
+workspace is open and writes it back; it holds at most 16.
+
+```json
+"watches": [
+  {"gate": "6c1b…", "pin": 0, "label": "Clock", "width": 1},
+  {"path": ["a41f…"], "gate": "9d02…", "pin": 1, "input": true, "label": "Sum.out", "width": 8}
+]
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `gate` | UUID | The gate whose pin is traced. |
+| `pin` | integer | Output pin `pin`, or input pin `pin` when `input` is true (the net feeding it: the way to trace a sink such as an output port). |
+| `input` | boolean, optional | See `pin`; false when left out. |
+| `path` | array of UUIDs, optional | The subcircuit instances from the root to the circuit holding `gate` (as an open instance view has them); empty or left out for the root circuit. |
+| `label` | string | Name shown in the viewer. |
+| `width` | integer | Bits of the net: 1 draws a square trace, more a value lane. |
+
+A watch whose gate is gone shows no data and can be removed in the viewer.
+Only the list is saved, not the recorded history.
+
 ### Stored tests
 
 A workspace may keep tests with its circuits, so that a chip's tests run

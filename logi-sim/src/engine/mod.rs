@@ -329,6 +329,14 @@ impl EngineCore {
         self.dirty = true;
     }
 
+    /// Forget the recorded history (keep watching, from the present
+    /// values on).
+    pub fn clear_waves(&mut self) {
+        self.waves.clear();
+        self.sample_waves();
+        self.dirty = true;
+    }
+
     /// Record the watched nets' present values (no tick has run).
     fn sample_waves(&mut self) {
         if let Some(sim) = &self.sim {
@@ -909,6 +917,7 @@ mod threaded {
         SetProbes(Vec<Probe>),
         SetMemProbes(Vec<MemProbe>),
         SetWatches(Vec<Watch>),
+        ClearWaves,
         RequestMems,
         Load(Arc<Design>, u64),
         Compiled(u64, Result<Arc<Program>, Vec<CompileError>>),
@@ -1149,6 +1158,10 @@ mod threaded {
         pub fn set_watches(&self, watches: Vec<Watch>) {
             let _ = self.tx.send(Msg::SetWatches(watches));
         }
+        /// See [`EngineCore::clear_waves`].
+        pub fn clear_waves(&self) {
+            let _ = self.tx.send(Msg::ClearWaves);
+        }
         pub fn set_mem_probes(&self, probes: Vec<MemProbe>) {
             let _ = self.tx.send(Msg::SetMemProbes(probes));
         }
@@ -1246,6 +1259,7 @@ mod threaded {
                 Msg::SetProbes(p) => core.set_probes(p),
                 Msg::SetMemProbes(p) => core.set_mem_probes(p),
                 Msg::SetWatches(w) => core.set_watches(w),
+                Msg::ClearWaves => core.clear_waves(),
                 Msg::RequestMems => core.request_mems(),
                 Msg::Load(d, rev) => {
                     let _ = compile_tx.send(Job::Compile(d, rev));

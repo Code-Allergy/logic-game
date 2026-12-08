@@ -103,6 +103,24 @@ definition at the instance path. When a new probe frame arrives
 `GateValues` and `WireState::value` where they changed; otherwise it does
 nothing.
 
+## Waveform recording
+
+The waveform viewer (`src/editor/waveform.rs`) shows the signals in
+`WorkspaceWatches` (`src/sim/waves.rs`, saved with the workspace). The
+bridge turns each into a `logi_sim::engine::Watch` (a net at an instance
+path, resolved at every probe rebuild, so it follows edits and views) and
+sends the list to the engine. While the list is not empty the engine core
+runs its ticks one at a time and reads the watched slots after each,
+noting the tick of every change in a bounded ring per net
+(`WAVE_CAPACITY` changes); with nothing watched it runs as before and
+records nothing. A watch keeps its history across edits (the program swap
+re-resolves slots), a reset clears it, and `SimBridge::clear_waves` drops
+it on request. The history reaches the main thread as an
+`Arc<WaveSnapshot>` in the probe frame, rebuilt on the worker only when
+something was recorded, so the card does no per-tick work and a paused
+circuit keeps its trace. The cost with watches is one `Sim::run(1)` and
+one slot read per watched net per tick, instead of fused batches.
+
 ## Visuals
 
 `SimulationVisualsPlugin` (`src/sim/visuals.rs`) draws gates and wires

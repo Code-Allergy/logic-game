@@ -502,6 +502,7 @@ pub struct CircuitReader<'w, 's> {
     pub active: Res<'w, ActiveCircuit>,
     loaded: Option<Res<'w, LoadedRoot>>,
     tests: Option<Res<'w, WorkspaceTests>>,
+    watches: Option<Res<'w, super::WorkspaceWatches>>,
     pub library: Res<'w, CircuitLibrary>,
     pub view: Res<'w, CircuitView>,
     open: DocumentQueries<'w, 's>,
@@ -551,6 +552,11 @@ impl CircuitReader<'_, '_> {
                 .tests
                 .as_deref()
                 .map(|t| t.0.clone())
+                .unwrap_or_default(),
+            watches: self
+                .watches
+                .as_deref()
+                .map(|w| w.to_saved())
                 .unwrap_or_default(),
         };
         workspace.tests = workspace.kept_tests();
@@ -1298,6 +1304,7 @@ pub fn load_workspace_system(
     mut loaded: ResMut<LoadedRoot>,
     mut pending: ResMut<PendingChipUpdates>,
     mut tests: ResMut<WorkspaceTests>,
+    mut watches: Option<ResMut<super::WorkspaceWatches>>,
     gates: Query<Entity, (With<GateIdentity>, Allow<Disabled>)>,
     wires: Query<Entity, (With<WireIdentity>, Allow<Disabled>)>,
 ) {
@@ -1305,6 +1312,9 @@ pub fn load_workspace_system(
         return;
     };
     tests.0 = event.workspace.tests.clone();
+    if let Some(watches) = watches.as_mut() {
+        **watches = super::WorkspaceWatches::from_saved(&event.workspace.watches);
+    }
     // Close any subcircuit view; parked root entities go too.
     if !view.is_root() {
         view.reset();

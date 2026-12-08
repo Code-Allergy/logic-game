@@ -305,6 +305,8 @@ pub struct WorkspaceDocument {
     /// Tests of the root and of definitions. An entry whose circuit is
     /// not in the workspace is dropped when it is saved.
     pub tests: CircuitTests,
+    /// Signals the waveform viewer watches (`sim::waves`).
+    pub watches: Vec<super::waves::WatchedSignal>,
 }
 
 impl WorkspaceDocument {
@@ -313,6 +315,7 @@ impl WorkspaceDocument {
             root,
             definitions: HashMap::new(),
             tests: CircuitTests::new(),
+            watches: Vec::new(),
         }
     }
 

@@ -796,6 +796,7 @@ pub fn expand(
             root,
             definitions,
             tests,
+            watches: Vec::new(),
         },
         circuits: file
             .circuits

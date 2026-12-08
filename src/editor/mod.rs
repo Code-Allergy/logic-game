@@ -50,6 +50,7 @@ mod systems;
 pub mod transfer;
 mod ui;
 pub mod undo;
+pub mod waveform;
 
 pub mod workspace;
 
@@ -109,6 +110,8 @@ pub struct EditorState {
     pub dragging_part: Option<(GateKind, Option<String>)>,
     /// Gates (by id) pinned to the top of the Signals card.
     pub watched: Vec<Uuid>,
+    /// The waveform viewer is open (`waveform`).
+    pub waves_open: bool,
     /// A workspace, demo or copy waiting to replace the open circuit until
     /// the player answers the unsaved-changes question.
     pub pending_open: Option<files::PendingOpen>,
@@ -148,6 +151,7 @@ impl Default for EditorState {
             part_tab: PartTab::default(),
             dragging_part: None,
             watched: Vec::new(),
+            waves_open: false,
             pending_open: None,
             last_save: None,
             confirm_delete: None,
@@ -205,6 +209,7 @@ pub struct EditorPlugin;
 impl Plugin for EditorPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<EditorState>()
+            .init_resource::<waveform::WaveUi>()
             .init_resource::<chips::MakeChipDialog>()
             .init_resource::<challenge::ActiveChallenge>()
             .add_plugins(demo_map::DemoMapPlugin)
@@ -231,6 +236,7 @@ impl Plugin for EditorPlugin {
                     hud::minimap_system,
                     hud::build_pill_system,
                     hud::signals_card_system,
+                    waveform::waveform_card_system,
                     hud::toast_system,
                     hud::drawer_sound_system.after(editor_ui_system),
                     hud::editor_keys_system,

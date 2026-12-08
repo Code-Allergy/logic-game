@@ -61,6 +61,7 @@ pub mod spatial_grid;
 pub mod systems;
 pub mod view;
 pub mod visuals;
+pub mod waves;
 pub mod wiring;
 
 pub use authoring::*;
@@ -78,6 +79,7 @@ pub use view::{
     CircuitView, CloseView, InstanceViewItem, OpenDefinitionView, OpenInstanceView, ViewFrame,
 };
 pub use visuals::{EntityWorkCounter, LoopHighlight, ON_TOP_Z, OnTop, SimulationVisualsPlugin};
+pub use waves::{MAX_WATCHES, WatchRequest, WatchedSignal, WorkspaceWatches};
 
 use bevy::prelude::*;
 use bevy::reflect::Reflect;
