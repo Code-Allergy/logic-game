@@ -9,13 +9,14 @@ use bevy::{prelude::*, window::PrimaryWindow};
 use bevy_egui::{EguiContexts, egui};
 use uuid::Uuid;
 
+use crate::audio::SoundId;
 use crate::camera::{FIT_PADDING, FitView, fit_view_around, scale_for_wpp};
 use crate::editor::parts::{kind_blurb, kind_title};
 use crate::editor::workspace::{OnConflict, WorkspaceStore, exit_save_plan};
 use crate::theme::{Family, Theme};
 use crate::ui_style::{
     HudIcon, HudLayout, caption, card, chip, chip_sized, chunky_button, chunky_icon_button,
-    egui_color, format_live_value, heavy, rule, stroke,
+    egui_color, format_live_value, heavy, rule, stroke, toggle_chip,
 };
 use crate::{MainCamera, UiPointerState, temp::GateComponentSelectionEvent};
 
@@ -292,6 +293,7 @@ pub struct CanvasPointerWriters<'w> {
     inputs: MessageWriter<'w, SetInputValue>,
     create_wire: MessageWriter<'w, CreateWire>,
     feedback: ResMut<'w, AuthoringFeedback>,
+    sfx: crate::audio::Sfx<'w>,
 }
 
 /// What dragging a wire out of a pin reads besides the parts.
@@ -419,6 +421,11 @@ pub fn canvas_pointer_system(
             let mut next = *selected;
             if let Some(entity) = canvas_click(press.gate, &mut next) {
                 writers.select.write(GateComponentSelectionEvent { entity });
+                // Another part than the selected one (a press on the
+                // selected part, to move it or to toggle it, is silent).
+                if selected.0 != Some(entity) {
+                    writers.sfx.play(SoundId::Select);
+                }
             }
             selected.set_if_neq(next);
         } else if let Some(gate) = press.gate
@@ -448,11 +455,17 @@ pub fn canvas_pointer_system(
     if let Some(screen) = cursor.screen
         && screen.distance(press.start) > DRAG_THRESHOLD
     {
+        // A part held by a right press starts to travel (one held by a
+        // left press is picked up below, at this same moment).
+        if !press.moved && press.dragging {
+            writers.sfx.play(SoundId::PartPickup);
+        }
         press.moved = true;
     }
     let held = buttons.pressed(press.button);
     if held && press.moved && !press.wire && !press.cancelled && press.pin.is_some() {
         press.wire = true;
+        writers.sfx.play(SoundId::WireStart);
     }
     if press.wire
         && !press.cancelled
@@ -463,6 +476,7 @@ pub fn canvas_pointer_system(
         && !ui_pointer.wants_keyboard
     {
         press.cancelled = true;
+        writers.sfx.play(SoundId::WireCancel);
     }
     let drag = match (press.pin, cursor.world) {
         (Some(from), Some(world)) if press.wire && !press.cancelled && held => {
@@ -486,6 +500,7 @@ pub fn canvas_pointer_system(
     {
         start_drag(&mut commands, gate, press.offset);
         press.dragging = true;
+        writers.sfx.play(SoundId::PartPickup);
     }
     if press.dragging
         && let Some(gate) = press.gate
@@ -508,7 +523,11 @@ pub fn canvas_pointer_system(
         return;
     }
     pointer.press = None;
-    // Released: a wire dropped on a pin, or ...
+    // Released: a part that travelled is put down, ...
+    if press.dragging && press.moved {
+        writers.sfx.play(SoundId::PartDrop);
+    }
+    // ... a wire dropped on a pin, or ...
     if press.wire {
         if !press.cancelled
             && let Some(from) = press.pin
@@ -535,8 +554,8 @@ pub fn canvas_pointer_system(
                         writers.create_wire.write(wire);
                     }
                 }
-                wiring::DropOutcome::Refuse(message) => writers.feedback.refuse(message),
-                wiring::DropOutcome::Cancel => {}
+                wiring::DropOutcome::Refuse(message) => writers.feedback.refuse_wire(message),
+                wiring::DropOutcome::Cancel => writers.sfx.play(SoundId::WireCancel),
             }
         }
         return;
@@ -550,6 +569,7 @@ pub fn canvas_pointer_system(
         && let Some(value) = input_click_value(&ty.kind, drive.value)
     {
         writers.inputs.write(SetInputValue { entity, value });
+        writers.sfx.input_set(value);
     }
 }
 
@@ -702,7 +722,7 @@ pub fn transport_card(
                 && !SPEED_CHIPS
                     .iter()
                     .any(|(_, hz)| (state.tick_rate - hz).abs() < 1e-9);
-            clicked.more = chip(ui, palette, "…", custom || state.more_open)
+            clicked.more = toggle_chip(ui, palette, "…", custom || state.more_open)
                 .on_hover_text("Exact rate")
                 .clicked();
             ui.spacing_mut().item_spacing.x = gap;
@@ -776,6 +796,7 @@ pub fn simulation_config_ui_system(
     theme: Res<Theme>,
     keys: Res<ButtonInput<KeyCode>>,
     mut more_open: Local<bool>,
+    mut sfx: crate::audio::Sfx,
 ) -> Result<(), BevyError> {
     if game_state.get() != &crate::GameState::Simulating {
         return Ok(());
@@ -802,6 +823,11 @@ pub fn simulation_config_ui_system(
     if keys.just_pressed(KeyCode::Space) && !typing && !focused {
         let running = bridge.is_running();
         bridge.set_running(!running);
+        sfx.play(if running {
+            SoundId::SimPause
+        } else {
+            SoundId::SimRun
+        });
     }
     let state = TransportState {
         running: bridge.is_running(),
@@ -820,12 +846,15 @@ pub fn simulation_config_ui_system(
         });
     if clicked.run && !state.running {
         bridge.set_running(true);
+        sfx.play(SoundId::SimRun);
     }
     if clicked.pause && state.running {
         bridge.set_running(false);
+        sfx.play(SoundId::SimPause);
     }
     if clicked.step {
         bridge.step(1);
+        sfx.play(SoundId::SimStep);
     }
     let reset = clicked.reset || (keys.just_pressed(KeyCode::KeyR) && !typing);
     if clicked.more {
@@ -835,6 +864,7 @@ pub fn simulation_config_ui_system(
     if reset {
         bridge.reset();
         tick_rate_meter.reset(0);
+        sfx.play(SoundId::SimReset);
     }
     if let Some(choice) = speed {
         match choice {
@@ -886,6 +916,7 @@ pub struct GateEditWriters<'w> {
     delete_gate: MessageWriter<'w, DeleteGate>,
     delete_wire: MessageWriter<'w, DeleteWire>,
     open: MessageWriter<'w, OpenInstanceView>,
+    sfx: crate::audio::Sfx<'w>,
 }
 
 type SelectedGateQuery = (
@@ -1533,7 +1564,7 @@ pub fn ui_for_selected_gate(
                                             ui.spacing_mut().item_spacing.x = 4.0;
                                             for bit in (0..*w).rev() {
                                                 let on = (value >> bit) & 1 != 0;
-                                                if chip(ui, &palette, format!("{bit}"), on).clicked() {
+                                                if toggle_chip(ui, &palette, format!("{bit}"), on).clicked() {
                                                     value ^= 1 << bit;
                                                 }
                                             }
@@ -1542,6 +1573,11 @@ pub fn ui_for_selected_gate(
                                 }
                                 if value != drive.value {
                                     writers.inputs.write(SetInputValue { entity, value });
+                                    // A bit of a bus sounds by the bit
+                                    // that changed, a 1-bit input by its
+                                    // value.
+                                    let rose = value & !drive.value != 0;
+                                    writers.sfx.input_set(u64::from(rose));
                                 }
                             });
                         }
@@ -1816,7 +1852,7 @@ pub fn workspace_io_system(
                 }
             }
             let message = saved.message(&previous);
-            feedback.message = Some(message.clone());
+            feedback.saved(message.clone());
             Ok(message)
         }
         Err(err) => {

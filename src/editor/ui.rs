@@ -16,7 +16,7 @@ use crate::theme::{Theme, ThemeMode};
 use crate::ui_style::{
     HudIcon, HudLayout, ICON_BUTTON_WIDTH, TOP_CARD_HEIGHT, UNDO_BUTTONS_WIDTH, caption, card,
     chip, chunky_button, chunky_button_width, chunky_icon_button, day_night_button, egui_color,
-    heavy, stroke,
+    heavy, stroke, toggle_chip,
 };
 use crate::{
     GameState,
@@ -1091,14 +1091,13 @@ pub fn editor_ui_system(
                         {
                             settings.audio = audio;
                         }
-                        if let Some(play) = sound.play.as_deref_mut() {
+                        // The mute and "Reduce sound" chips knock on and
+                        // off like any toggle chip (`ui_style`).
+                        if let Some(play) = sound.play.as_deref_mut()
+                            && let Some(bus) = response.preview
+                        {
                             use crate::audio::{PlaySound, SoundId};
-                            if let Some(bus) = response.preview {
-                                play.write(PlaySound::new(SoundId::Preview).on(bus));
-                            }
-                            if response.clicked {
-                                play.write(PlaySound::new(SoundId::UiClick));
-                            }
+                            play.write(PlaySound::new(SoundId::Preview).on(bus));
                         }
                     });
             }
@@ -1142,7 +1141,7 @@ pub fn editor_ui_system(
         editor_state.confirm_delete = None;
         editor_state.saved_workspaces = None;
         let open = !active.read_only && name_key(&name) == name_key(&active.name);
-        editor_state.status = Some(match store.delete(&name) {
+        match store.delete(&name) {
             Ok(deleted) => {
                 // Its work is open and now saved nowhere (the revision is
                 // marked by `files::storage_feedback_system`).
@@ -1152,15 +1151,15 @@ pub fn editor_ui_system(
                 } else {
                     ""
                 };
-                match deleted {
+                editor_state.status = Some(match deleted {
                     Deleted::BuiltinBack => {
                         format!("Deleted your saved \"{name}\": the built-in one is back.{keep}")
                     }
                     Deleted::Gone => format!("Deleted \"{name}\" from this browser.{keep}"),
-                }
+                });
             }
-            Err(err) => err,
-        });
+            Err(err) => editor_state.fail(err),
+        }
     }
 
     if open_map {
@@ -1210,7 +1209,7 @@ pub fn editor_ui_system(
             }
             Err(err) => {
                 warn!("Cannot place workspace {name}: {err}");
-                editor_state.status = Some(err.to_string());
+                editor_state.fail(err.to_string());
             }
         }
     }
@@ -1252,7 +1251,7 @@ pub fn editor_ui_system(
             }
             Err(err) => {
                 warn!("Cannot import {path}: {err}");
-                editor_state.status = Some(format!("Cannot import {path}: {err}"));
+                editor_state.fail(format!("Cannot import {path}: {err}"));
             }
         }
     }
@@ -1286,7 +1285,7 @@ pub fn editor_ui_system(
             }
             Err(err) => {
                 warn!("Cannot load workspace {name}: {err}");
-                editor_state.status = Some(err.to_string());
+                editor_state.fail(err.to_string());
             }
         }
     }
@@ -1503,7 +1502,7 @@ pub fn sound_settings(
                     ui.label(caption(palette, bus.label()));
                 },
             );
-            if chip(ui, palette, "Mute", audio.muted[i])
+            if toggle_chip(ui, palette, "Mute", audio.muted[i])
                 .on_hover_text(format!("Silence the {} bus", bus.label()))
                 .clicked()
             {
@@ -1524,7 +1523,7 @@ pub fn sound_settings(
             }
         });
     }
-    if chip(ui, palette, "Reduce sound", audio.reduce)
+    if toggle_chip(ui, palette, "Reduce sound", audio.reduce)
         .on_hover_text("Only confirmations and errors make a sound")
         .clicked()
     {

@@ -133,10 +133,18 @@ fn main_menu_activate(
     mut next_state: ResMut<NextState<GameState>>,
     mut exit: MessageWriter<AppExit>,
     mut theme: ResMut<Theme>,
+    mut sfx: crate::audio::Sfx,
 ) {
     let Ok(action) = actions.get(activate.entity) else {
         return;
     };
+    // Into the game: the start transition plays as the title goes
+    // (`audio::cues::TitleCues`), so the button itself is silent.
+    match action {
+        MainMenuButtonAction::Start | MainMenuButtonAction::DemoMap => {}
+        MainMenuButtonAction::Theme => sfx.play(crate::audio::SoundId::MenuClick),
+        MainMenuButtonAction::Exit => sfx.play(crate::audio::SoundId::MenuBack),
+    }
     match action {
         MainMenuButtonAction::Start => next_state.set(GameState::Simulating),
         MainMenuButtonAction::DemoMap => next_state.set(GameState::DemoMap),
@@ -144,6 +152,20 @@ fn main_menu_activate(
         MainMenuButtonAction::Exit => {
             exit.write(AppExit::Success);
         }
+    }
+}
+
+/// The pointer came onto a menu button: its hover sound, once (not while
+/// it stays, nor when the menu is rebuilt under it).
+fn main_menu_hover_sound(
+    buttons: Query<(Ref<Hovered>, &MainMenuButtonAction), Changed<Hovered>>,
+    mut sfx: crate::audio::Sfx,
+) {
+    if buttons
+        .iter()
+        .any(|(hovered, _)| hovered.get() && !hovered.is_added())
+    {
+        sfx.play(crate::audio::SoundId::MenuHover);
     }
 }
 
@@ -187,7 +209,11 @@ impl Plugin for MainMenuPlugin {
             .add_systems(OnEnter(self.state.clone()), setup_main_menu)
             .add_systems(
                 Update,
-                (main_menu_button_system, restyle_main_menu)
+                (
+                    main_menu_hover_sound,
+                    main_menu_button_system,
+                    restyle_main_menu,
+                )
                     .chain()
                     .run_if(in_state(self.state.clone())),
             )

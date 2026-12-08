@@ -336,7 +336,9 @@ pub fn paint_icon(
 }
 
 /// A chunky button `width` wide whose face content `paint` draws (given
-/// the face rectangle and the text colour).
+/// the face rectangle and the text colour). Every chunky button is made
+/// here, so this is where they get their sounds (a click, and a hover as
+/// the pointer comes on: `audio::ui_sounds`).
 pub fn chunky_button_with(
     ui: &mut Ui,
     palette: &Palette,
@@ -347,6 +349,7 @@ pub fn chunky_button_with(
     let body = EVec2::new(width, 34.0);
     let (rect, response) =
         ui.allocate_exact_size(body + EVec2::new(0.0, BUTTON_EDGE), Sense::click());
+    crate::audio::ui_sounds::button(&response);
     if ui.is_rect_visible(rect) {
         let ink = egui_color(palette.ink);
         let pressed = response.is_pointer_button_down_on();
@@ -450,13 +453,36 @@ pub fn day_night_button(ui: &mut Ui, theme: &Theme) -> Option<ThemeMode> {
         .then_some(other)
 }
 
-/// A small toggle chip (speed, width, tabs): ink-filled when `on`.
+/// A small chip that is one of a choice (speed, width, tabs): ink-filled
+/// when `on`, the chosen one. Choosing it makes the toggle sound;
+/// clicking the chosen one again is silent. For a chip that switches
+/// something on and off, see [`toggle_chip`].
 pub fn chip(ui: &mut Ui, palette: &Palette, text: impl Into<String>, on: bool) -> Response {
     chip_sized(ui, palette, text, on, None)
 }
 
 /// A chip at least `min_width` wide (equal-width chip rows).
 pub fn chip_sized(
+    ui: &mut Ui,
+    palette: &Palette,
+    text: impl Into<String>,
+    on: bool,
+    min_width: Option<f32>,
+) -> Response {
+    let response = paint_chip(ui, palette, text, on, min_width);
+    crate::audio::ui_sounds::choice(&response, on);
+    response
+}
+
+/// A chip that switches something on (`on`, ink-filled) and off: a mute,
+/// a bit. It looks like [`chip`] and sounds on and off.
+pub fn toggle_chip(ui: &mut Ui, palette: &Palette, text: impl Into<String>, on: bool) -> Response {
+    let response = paint_chip(ui, palette, text, on, None);
+    crate::audio::ui_sounds::toggle(&response, on);
+    response
+}
+
+fn paint_chip(
     ui: &mut Ui,
     palette: &Palette,
     text: impl Into<String>,

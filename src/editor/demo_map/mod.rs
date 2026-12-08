@@ -242,6 +242,7 @@ impl Kit<'_> {
         let response = ui
             .interact(rect, ui.id().with(id), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        crate::audio::ui_sounds::button(&response);
         let edge = 3.0 * self.s;
         let pressed = response.is_pointer_button_down_on();
         let face = egui::Rect::from_min_size(
@@ -309,6 +310,7 @@ impl Kit<'_> {
         let response = ui
             .interact(rect, ui.id().with(id), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        crate::audio::ui_sounds::choice(&response, on);
         let fill = if on {
             self.p.text
         } else if response.hovered() {
@@ -382,6 +384,7 @@ pub fn demo_map_system(
     mut load: MessageWriter<LoadWorkspaceEvent>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     open: (Option<Res<ActiveCircuit>>, Option<Res<WorkspaceRevision>>),
+    mut sfx: crate::audio::Sfx,
 ) -> Result {
     if game_state.get() != &GameState::DemoMap {
         return Ok(());
@@ -500,7 +503,10 @@ pub fn demo_map_system(
                 );
                 next_state.set(GameState::Simulating);
             }
-            Action::Back => next_state.set(GameState::Simulating),
+            Action::Back => {
+                next_state.set(GameState::Simulating);
+                sfx.play(crate::audio::SoundId::MenuBack);
+            }
         }
     }
     Ok(())
@@ -719,6 +725,7 @@ fn road_map(
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(format!("Stop {}: {}", level.level, level.title));
+        crate::audio::ui_sounds::button(&response);
         if response.clicked() {
             actions.push(Action::SelectLevel(level.level));
         }
@@ -894,6 +901,7 @@ fn progress_card(
         } else {
             "Every stop visited"
         });
+    crate::audio::ui_sounds::button(&response);
     if response.clicked()
         && let Some(level) = next
     {
@@ -1191,6 +1199,7 @@ fn demo_card(
         .interact(rect, ui.id().with(("demo", &demo.id)), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(&demo.description);
+    crate::audio::ui_sounds::button(&response);
     if response.clicked() {
         actions.push(Action::SelectDemo(demo.id.clone()));
     }
@@ -1243,6 +1252,7 @@ fn demo_card(
         } else {
             "Not opened yet. Click to mark it opened."
         });
+    crate::audio::ui_sounds::toggle(&tick_response, opened);
     kit.tick_box(&painter, tick_rect, opened, tick_response.hovered());
     if tick_response.clicked() {
         actions.push(Action::Tick(demo.id.clone(), !opened));
@@ -1375,6 +1385,7 @@ fn gallery_card(
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(format!("{}\n\n{}", item.title, item.description));
+    crate::audio::ui_sounds::button(&response);
     if response.clicked() {
         actions.push(Action::Open(item));
     }
