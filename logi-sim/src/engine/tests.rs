@@ -1298,3 +1298,115 @@ mod threaded {
         assert!(ratio > 0.95, "engine overhead too high: {ratio:.3}");
     }
 }
+
+// ── Waveform recording ───────────────────────────────────────────────────
+
+fn watch(id: u64, net: NetId) -> Watch {
+    Watch {
+        id,
+        probe: Some(Probe { path: vec![], net }),
+    }
+}
+
+fn counting_engine() -> (LocalEngine, NetId, NetId) {
+    let (d, en, q, mem) = counter_design(false);
+    let mut e = LocalEngine::new(Options::debug());
+    e.load(&d, 1);
+    e.core.set_input(en, 1);
+    (e, q, mem)
+}
+
+fn step_frame(e: &mut LocalEngine, n: u64) {
+    let clock = FakeClock::new();
+    let c = || clock.read();
+    e.core.step(n);
+    e.run_frame(Duration::from_secs(10), &c);
+}
+
+#[test]
+fn only_watched_nets_record_their_changes() {
+    let (mut e, q, _mem) = counting_engine();
+    e.core.set_watches(vec![watch(7, q)]);
+    step_frame(&mut e, 6);
+    let waves = Arc::clone(&e.frame().waves);
+    assert_eq!(waves.tick, 6);
+    assert_eq!(
+        waves.signals.len(),
+        1,
+        "the unwatched RAM net is not traced"
+    );
+    assert!(waves.signal(999).is_none());
+    let s = waves.signal(7).expect("watched");
+    // The count changes at every tick from tick 2 on (en lands at tick 1).
+    let ticks: Vec<u64> = s.changes.iter().map(|c| c.tick).collect();
+    assert_eq!(ticks, vec![0, 2, 3, 4, 5, 6]);
+    let values: Vec<u64> = s.changes.iter().map(|c| c.value).collect();
+    assert_eq!(values, vec![0, 1, 2, 3, 4, 5]);
+    assert_eq!(s.value_at(3), Some(2));
+    assert_eq!(s.value_at(1), Some(0));
+}
+
+#[test]
+fn nothing_is_recorded_when_nothing_is_watched() {
+    let (mut e, q, mem) = counting_engine();
+    e.core.set_probes(probes(q, mem));
+    step_frame(&mut e, 50);
+    assert!(e.frame().waves.signals.is_empty());
+    assert_eq!(e.frame().waves.tick, 0);
+    assert!(!e.core.waves.active());
+    // Watching later records from that tick on, not the past.
+    e.core.set_watches(vec![watch(1, q)]);
+    step_frame(&mut e, 2);
+    let s = Arc::clone(&e.frame().waves);
+    let ticks: Vec<u64> = s.signals[0].changes.iter().map(|c| c.tick).collect();
+    assert_eq!(ticks, vec![50, 51, 52]);
+    // Removing the watches empties the trace and stops recording.
+    e.core.set_watches(vec![]);
+    step_frame(&mut e, 2);
+    assert!(e.frame().waves.signals.is_empty());
+}
+
+#[test]
+fn the_ring_keeps_the_newest_changes() {
+    let mut r = WaveRecorder::with_capacity(4);
+    r.set_watches(vec![Watch {
+        id: 3,
+        probe: Some(Probe {
+            path: vec![],
+            net: NetId::default(),
+        }),
+    }]);
+    r.resolve(|_| Some(0));
+    for t in 0..100u64 {
+        r.sample(t, |_| t);
+    }
+    let snap = r.snapshot();
+    let c = &snap.signals[0].changes;
+    assert_eq!(c.len(), 4, "bounded");
+    assert_eq!(c.first().map(|c| c.tick), Some(96));
+    assert_eq!(c.last().map(|c| c.tick), Some(99));
+    assert_eq!(snap.signals[0].value_at(95), None, "older than the ring");
+    // An unchanged value records nothing and a clean snapshot is not stale.
+    r.sample(100, |_| 99);
+    assert_eq!(r.snapshot().signals[0].changes.len(), 4);
+    assert!(!r.stale());
+}
+
+#[test]
+fn a_reset_clears_the_trace_and_an_edit_keeps_it() {
+    let (mut e, q, _) = counting_engine();
+    e.core.set_watches(vec![watch(1, q)]);
+    step_frame(&mut e, 5);
+    let before = e.frame().waves.signals[0].changes.len();
+    // An edit swaps the program but keeps the history.
+    let (d2, _, _, _) = counter_design(true);
+    e.load(&d2, 2);
+    step_frame(&mut e, 1);
+    assert!(e.frame().waves.signals[0].changes.len() > before);
+    e.core.reset();
+    let clock = FakeClock::new();
+    e.run_frame(Duration::from_secs(1), &|| clock.read());
+    let s = &e.frame().waves.signals[0];
+    assert_eq!(s.changes.len(), 1);
+    assert_eq!((s.changes[0].tick, s.changes[0].value), (0, 0));
+}
