@@ -932,6 +932,7 @@ pub fn build_pill_system(
     game_state: Res<State<GameState>>,
     mut details_open: Local<bool>,
     mut seen_error: Local<Option<u64>>,
+    mut stats: ResMut<super::stats::StatsPanel>,
 ) -> Result {
     if game_state.get() != &GameState::Simulating {
         return Ok(());
@@ -962,7 +963,7 @@ pub fn build_pill_system(
     };
     let mut toggle = false;
     let hover = match diagnostics.running_revision {
-        Some(rev) => format!("Running revision {rev}"),
+        Some(rev) => format!("Running revision {rev}. Click for stats"),
         None => "Compiling…".to_string(),
     };
     let note = error.map(|_| if *details_open { "hide" } else { "details" });
@@ -979,6 +980,9 @@ pub fn build_pill_system(
         });
     if toggle && error.is_some() {
         *details_open = !*details_open;
+    } else if toggle {
+        // No error to show: the pill opens the stats panel.
+        stats.toggle();
     }
     if let (Some(error), true) = (error, *details_open) {
         let fault = egui_color(palette.fault_text);
