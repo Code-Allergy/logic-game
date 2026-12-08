@@ -163,7 +163,8 @@ target). `ui_confirm` and `error` sounds are kept by "Reduce sound".
 | `title_ambience` | Bed of the title screen and the demo map | `ambience` | Ambient | ambient |
 | `editor_room_tone` | Bed of the editor | `ambience` | Ambient | ambient |
 | `preview` | A volume slider is let go (on that slider's bus) | the Sound section | Interface | ui_confirm |
-| `copy`, `paste` | **Not triggered**: the game has no clipboard | | Circuit | ui_confirm |
+| `copy` | Parts copied, cut or duplicated (`Ctrl+C`, `Ctrl+X`, `Ctrl+D`); one sound, however many parts. A cut's parts make no delete sound | `apply_clipboard_system` | Circuit | ui_confirm |
+| `paste` | Parts pasted (`Ctrl+V`); a refused paste is silent (its toast sounds) | same | Circuit | ui_confirm |
 | `ui_click`, `confirm`, `error` | **Not triggered**: placeholders, kept for the tests and the report's examples | | Interface | |
 
 The title's Start and Demo map buttons make no click: the start
@@ -685,8 +686,7 @@ test are in `src/settings.rs`; the panel's layout test is in
 * Stock egui widgets have no hover sound. Keyboard actions with no
   button (number keys arming a part, `W`, `Esc`) are silent, as is
   leaving the wire tool with a source picked.
-* `copy` and `paste` are baked and not triggered (no clipboard), and the
-  three placeholders are still loaded at start-up.
+* The three placeholders are still loaded at start-up.
 * The demo map shares the title's bed; that choice is `ambience::bed_of`.
 * Pitch is playback speed (a higher pitch is a shorter sound).
 * A request at the moment of the unlocking click plays; one made a frame

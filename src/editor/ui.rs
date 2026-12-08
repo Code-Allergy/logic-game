@@ -1115,6 +1115,8 @@ pub fn editor_ui_system(
                 "Space: run or pause",
                 "Delete: delete the selected part(s)",
                 "Ctrl+G: make a chip of the selected parts",
+                "Ctrl+C / Ctrl+X: copy / cut the selected parts · Ctrl+V: paste · \
+                 Ctrl+D: duplicate",
                 "W: wire tool (click source, then sink, choose pins)",
                 "F: fit the circuit · R: reset to tick 0",
                 "Esc: drop the armed part or wire tool, else deselect",
