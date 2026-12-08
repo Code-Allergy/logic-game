@@ -755,11 +755,25 @@ measurements.
   `wasm-opt` over `dist/`. It now uses `-O3` for the worker and `-Os` for
   the game. Without this change the main link's own trunk `wasm-opt` step
   fails in a local release build.
-* **Trunk gives the worker unhashed names** (`sim-worker_loader.js`,
-  `sim-worker.js`, `sim-worker_bg.wasm`), the game hashed ones. A browser
-  or the Pages CDN may therefore serve a stale worker after a deploy; if
-  that shows up, add a version to the worker URL (the page knows its own
-  hash).
+* **A stale worker cannot be used silently.** Trunk gives the worker
+  unhashed names (`sim-worker.js`, `sim-worker_bg.wasm`), so a cache can
+  serve the page of one deploy and the worker of another. Two guards:
+  the page starts the worker from a module script it makes on the spot
+  (a `Blob`) that imports `sim-worker.js?v=<build id>` and instantiates
+  `sim-worker_bg.wasm?v=<build id>` (a loader file would pass no query on
+  to what it imports, so the `data-loader-shim` is not used); and the
+  worker's `Ready` message carries `wire::PROTOCOL_VERSION` (bumped with
+  the wire format) and `wire::BUILD_ID` (a hash of `logi-sim/src`, taken
+  by its build script, so the page and the worker built from the same tree
+  agree). A worker of another version or build, or whose messages do not
+  decode (an older format), is never sent anything: the bridge logs a
+  warning and runs the simulation in the page. Tested natively
+  (`a_worker_of_another_version_or_build_is_refused`) and in the browser
+  by patching the id inside a built worker.
+* **`sim-worker/spike` (the `sim-worker-probe` page) is not part of the
+  shipped build.** The game's `index.html` builds only the `sim-worker`
+  binary; the probe has its own `Trunk.toml` and `dist/` (ignored) and is
+  built by hand (`cd sim-worker/spike && trunk build`).
 * **A `?bench=<workspace>` hook and `window.__gq`** (`src/sim/webbench.rs`,
   wasm only) open a built-in workspace running unlimited and publish the
   tick counter, for `scripts/web-throughput.js`. They do nothing without

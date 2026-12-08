@@ -15,7 +15,7 @@ use std::time::Duration;
 use js_sys::{Array, Uint8Array};
 use logi_sim::compile::Options;
 use logi_sim::sim::SimOptions;
-use logi_sim::wire::{FromWorker, SimHost, ToWorker, decode, encode};
+use logi_sim::wire::{BUILD_ID, FromWorker, PROTOCOL_VERSION, SimHost, ToWorker, decode, encode};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use web_sys::{DedicatedWorkerGlobalScope, MessageChannel, MessageEvent, MessagePort};
@@ -23,6 +23,9 @@ use web_sys::{DedicatedWorkerGlobalScope, MessageChannel, MessageEvent, MessageP
 /// One batch of ticks: long enough to amortise the yield, short enough
 /// for a message to wait only a few milliseconds.
 const BATCH: Duration = Duration::from_millis(4);
+
+/// A callback made after the objects that call it.
+type Callback = Rc<RefCell<Option<Closure<dyn FnMut()>>>>;
 
 struct Shell {
     host: SimHost,
@@ -75,7 +78,7 @@ pub fn start() {
 
     // The loop: one batch per message on the channel.
     let s = Rc::clone(&shell);
-    let timer_cb: Rc<RefCell<Option<Closure<dyn FnMut()>>>> = Rc::new(RefCell::new(None));
+    let timer_cb: Callback = Rc::new(RefCell::new(None));
     let tick = {
         let timer_cb = Rc::clone(&timer_cb);
         Closure::<dyn FnMut()>::new(move || {
@@ -146,5 +149,9 @@ pub fn start() {
     scope.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
     on_message.forget();
 
-    shell.borrow().post(&FromWorker::Ready { jit });
+    shell.borrow().post(&FromWorker::Ready {
+        jit,
+        version: PROTOCOL_VERSION,
+        build: BUILD_ID.to_string(),
+    });
 }

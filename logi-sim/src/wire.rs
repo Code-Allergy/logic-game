@@ -23,6 +23,31 @@ use crate::engine::{Clock, EngineEvent, LocalEngine, MemProbe, Probe, ProbeFrame
 use crate::netlist::{Design, NodeId};
 use crate::sim::SimOptions;
 
+/// The wire format's version: bump it when a message changes.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Identifies the simulator sources this build was made from (a hash of
+/// `logi-sim/src`, taken by its build script). The page and the worker are
+/// separate files, so a page can meet a worker of another deploy (a cached
+/// one): they must agree on this as well as on [`PROTOCOL_VERSION`].
+pub const BUILD_ID: &str = env!("LOGI_SIM_SRC_HASH");
+
+/// Whether a worker that reports `version` and `build` can be used by this
+/// build. `Err` says why not.
+pub fn check_compatible(version: u32, build: &str) -> Result<(), String> {
+    if version != PROTOCOL_VERSION {
+        Err(format!(
+            "the worker speaks protocol {version}, this page {PROTOCOL_VERSION}"
+        ))
+    } else if build != BUILD_ID {
+        Err(format!(
+            "the worker is build {build}, this page is build {BUILD_ID}"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// Page to worker.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ToWorker {
@@ -75,9 +100,12 @@ pub struct WireFrame {
 /// Worker to page.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum FromWorker {
-    /// The worker runs; `jit` is whether it can run generated code.
+    /// The worker runs; `jit` is whether it can run generated code. Its
+    /// `version` and `build` are checked with [`check_compatible`].
     Ready {
         jit: bool,
+        version: u32,
+        build: String,
     },
     Event(WireEvent),
     Frame(WireFrame),
@@ -210,6 +238,9 @@ pub struct Client {
     revision: u64,
     /// The worker said it runs (and whether it can run generated code).
     ready: Option<bool>,
+    /// Why the worker cannot be used (another build, or messages that do
+    /// not decode), if so.
+    incompatible: Option<String>,
 }
 
 impl Default for Client {
@@ -229,6 +260,7 @@ impl Client {
             tick: 0,
             revision: 0,
             ready: None,
+            incompatible: None,
         }
     }
 
@@ -285,7 +317,7 @@ impl Client {
     /// instantiated has no message handler yet, and a message that
     /// arrives then is lost.
     pub fn take_outgoing(&mut self) -> Vec<ToWorker> {
-        if self.ready.is_none() {
+        if self.ready.is_none() || self.incompatible.is_some() {
             return Vec::new();
         }
         let mut out = std::mem::take(&mut self.out);
@@ -309,7 +341,14 @@ impl Client {
     /// Take a message from the worker.
     pub fn receive(&mut self, msg: FromWorker) {
         match msg {
-            FromWorker::Ready { jit } => self.ready = Some(jit),
+            FromWorker::Ready {
+                jit,
+                version,
+                build,
+            } => match check_compatible(version, &build) {
+                Ok(()) => self.ready = Some(jit),
+                Err(why) => self.incompatible = Some(why),
+            },
             FromWorker::Event(e) => self.events.push_back(e.into()),
             FromWorker::Frame(f) => {
                 self.tick = f.tick;
@@ -336,6 +375,17 @@ impl Client {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// The worker is of another build, or its messages do not decode (an
+    /// older worker has another format): never use it.
+    pub fn mark_incompatible(&mut self, why: String) {
+        self.incompatible.get_or_insert(why);
+    }
+
+    /// Why the worker must not be used, if it must not.
+    pub fn incompatible(&self) -> Option<&str> {
+        self.incompatible.as_deref()
     }
 
     /// `None` until the worker has said it runs.
@@ -531,6 +581,46 @@ mod tests {
             }
         }
         (ps, root.inputs.clone())
+    }
+
+    fn ready(jit: bool) -> FromWorker {
+        FromWorker::Ready {
+            jit,
+            version: PROTOCOL_VERSION,
+            build: BUILD_ID.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_worker_of_another_version_or_build_is_refused() {
+        assert!(check_compatible(PROTOCOL_VERSION, BUILD_ID).is_ok());
+        assert!(check_compatible(PROTOCOL_VERSION + 1, BUILD_ID).is_err());
+        assert!(check_compatible(PROTOCOL_VERSION, "0123456789abcdef").is_err());
+
+        // A client given such a worker never sends it anything.
+        let mut c = Client::new();
+        c.set_rate(Rate::Unlimited);
+        c.receive(FromWorker::Ready {
+            jit: true,
+            version: PROTOCOL_VERSION,
+            build: "stale".to_string(),
+        });
+        assert!(c.incompatible().is_some());
+        assert_eq!(c.ready(), None);
+        assert!(c.take_outgoing().is_empty());
+
+        // A worker whose messages do not decode is refused as well.
+        let mut c = Client::new();
+        c.mark_incompatible("undecodable".into());
+        c.receive(ready(true));
+        assert!(c.take_outgoing().is_empty());
+        assert_eq!(c.incompatible(), Some("undecodable"));
+    }
+
+    #[test]
+    fn the_worker_reports_the_builds_identity_it_would_be_checked_against() {
+        // The id is a hash of the sources: never empty.
+        assert!(BUILD_ID.len() >= 8);
     }
 
     fn host() -> SimHost {
@@ -753,7 +843,7 @@ mod tests {
         c.set_rate(Rate::Unlimited);
         let clk = clock();
         assert!(c.take_outgoing().is_empty(), "nothing before Ready");
-        c.receive(FromWorker::Ready { jit: false });
+        c.receive(ready(false));
         let mut frames_seen = 0;
         for _ in 0..40 {
             for m in c.take_outgoing() {

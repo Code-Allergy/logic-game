@@ -115,8 +115,6 @@ mod web {
 
     use sim_worker::client::WorkerClient;
 
-    /// Where the worker's loader script is, relative to the page.
-    const WORKER_URL: &str = "./sim-worker_loader.js";
     /// A worker that has not said it runs after this long is given up on.
     pub const READY_TIMEOUT_SECS: u64 = 15;
 
@@ -131,7 +129,7 @@ mod web {
     }
 
     pub fn spawn() -> Result<(), String> {
-        let w = WorkerClient::spawn(WORKER_URL)?;
+        let w = WorkerClient::spawn()?;
         WORKER.with_borrow_mut(|slot| *slot = Some(w));
         Ok(())
     }
@@ -1310,6 +1308,8 @@ impl SimBridge {
             web::with(|w| {
                 if let Some(f) = w.failure() {
                     Some(f)
+                } else if let Some(why) = w.client().incompatible() {
+                    Some(format!("it is not this page's build: {why}"))
                 } else if w.client().ready().is_none()
                     && since.elapsed().as_secs() >= web::READY_TIMEOUT_SECS
                 {
