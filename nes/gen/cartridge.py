@@ -53,6 +53,21 @@ def save(folder, doc):
     os.replace(tmp, path)
 
 
+# The rate the committed workspace opens with: one PPU dot a tick, the console's real time.
+TICK_RATE = 5369318.0
+
+def with_tick_rate(doc, hz):
+    """`doc` with its `tick_rate` (docs/save-format.md, "Tick rate") set to
+    `hz`, placed after `root` as the editor writes it."""
+    out = {}
+    for k, v in doc.items():
+        if k != "tick_rate":
+            out[k] = v
+        if k == "root":
+            out["tick_rate"] = hz
+    return out
+
+
 def circuit(doc, name):
     for c in doc["circuits"]:
         if c["name"] == name:
@@ -83,6 +98,7 @@ def strip(args):
     empty_carts(doc)
     doc["name"] = "nes"
     root(doc)["name"] = "nes"
+    doc = with_tick_rate(doc, TICK_RATE)
     save(COMMITTED, doc)
     print(f"wrote {COMMITTED}/manifest.json (cartridges empty)")
     if args.rom:

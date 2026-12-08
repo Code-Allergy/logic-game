@@ -52,8 +52,29 @@ previous file is kept as `manifest.json.bak`.
 | `version` | integer | `5` for this form (version 6 is described below). |
 | `name` | string | Workspace name (informational). |
 | `root` | UUID | Id of the circuit that is opened. |
+| `tick_rate` | number or `"max"`, optional | The simulation rate the workspace opens with, see [Tick rate](#tick-rate). |
 | `circuits` | array | The root circuit first, then every subcircuit definition it uses (transitively), each stored once; in the NES console also the cartridge chip that is not plugged in, see [Cartridges](#cartridges). |
 | `tests` | object, optional | Stored tests, see [Stored tests](#stored-tests). |
+
+### Tick rate
+
+`tick_rate` is the transport's rate for the workspace: ticks per second
+(0.1 to 10^9, a number, not necessarily whole), or `"max"` to run as fast
+as the machine goes. Opening the workspace sets the transport to it; when
+the field is left out (every file written before it existed, and the
+version 6 demos), opening it leaves the transport as it was. The editor
+writes the rate the workspace was opened with, or the one the player set
+on the transport since; a workspace whose file has none and whose rate
+the player never changed is saved without it. Changing the rate alone is
+not an unsaved change: it is written with the next save. Older builds
+ignore the field (version 5 files allow unknown top-level fields), so
+the version stays 5.
+
+The built-in showcase workspaces set theirs: `riscv` runs at 1 MHz (one
+instruction a tick; its games time themselves for that), `nes` at the
+console's real time (5,369,318 ticks a second, one PPU dot a tick) and
+`gb` at 4,194,304 (one dot a tick). A machine that cannot keep up runs
+as fast as it can.
 
 ### Cartridges
 

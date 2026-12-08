@@ -545,7 +545,8 @@ fn read(world: &mut World, chips: &HashSet<Uuid>) -> Result<AppWorkspace, String
             move |reader: CircuitReader,
                   library: Res<CircuitLibrary>,
                   revision: Res<WorkspaceRevision>,
-                  tests: Option<Res<WorkspaceTests>>| {
+                  tests: Option<Res<WorkspaceTests>>,
+                  tick_rate: Option<Res<crate::sim::WorkspaceTickRate>>| {
                 // The root, the chips it reaches, and the session's chips
                 // that are not placed yet.
                 let root = reader.root_document();
@@ -562,6 +563,7 @@ fn read(world: &mut World, chips: &HashSet<Uuid>) -> Result<AppWorkspace, String
                     root,
                     definitions,
                     tests: tests.map(|t| t.0.clone()).unwrap_or_default(),
+                    tick_rate: tick_rate.and_then(|r| r.0),
                 };
                 workspace.tests = workspace.kept_tests();
                 AppWorkspace {

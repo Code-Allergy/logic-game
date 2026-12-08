@@ -3,6 +3,7 @@
   "version": 5,
   "name": "riscv",
   "root": "1dec7983-be2d-49a6-b226-75e3f603be06",
+  "tick_rate": 1000000.0,
   "circuits": [
     {
       "id": "1dec7983-be2d-49a6-b226-75e3f603be06",

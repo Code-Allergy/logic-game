@@ -21,8 +21,9 @@ python3 riscv/gen/rom.py install       # copies riscv/workspace to .gatequest/wo
 GATEQUEST_DATA_DIR=.gatequest cargo run --release
 ```
 
-Open the workspace `riscv`, set the tick rate (the "…" chip of the
-transport) to **1000000**, and press Run. Snake is in the ROM:
+Open the workspace `riscv` and press Run: it opens at 1 MHz, the rate
+it is saved with (the "…" chip of the transport shows it). Snake is in
+the ROM:
 
 | Key | Button |
 |---|---|
