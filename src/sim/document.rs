@@ -311,12 +311,14 @@ impl TickRate {
     pub const MIN_HZ: f64 = 0.1;
     pub const MAX_HZ: f64 = 1e9;
 
-    /// The rate the transport is set to.
+    /// The rate the transport is set to, brought within the range a file
+    /// may hold ([`Self::MIN_HZ`] to [`Self::MAX_HZ`]), so that whatever
+    /// the transport accepted is saved as something that opens again.
     pub fn of(config: &super::SimulationConfig) -> Self {
-        if config.unlimited_tick_rate {
+        if config.unlimited_tick_rate || !config.tick_rate.is_finite() {
             TickRate::Max
         } else {
-            TickRate::Hz(config.tick_rate)
+            TickRate::Hz(config.tick_rate.clamp(Self::MIN_HZ, Self::MAX_HZ))
         }
     }
 

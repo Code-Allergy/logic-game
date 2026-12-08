@@ -2029,6 +2029,32 @@ mod tests {
         fs::remove_dir_all(dir).ok();
     }
 
+    /// Any rate the transport accepts is recorded as one a file can hold:
+    /// a workspace saved after the transport was set to it opens again.
+    #[test]
+    fn a_transport_rate_outside_the_file_range_saves_as_one_that_opens() {
+        use crate::sim::SimulationConfig;
+        use crate::sim::document::TickRate;
+        for (hz, want) in [
+            (0.01, TickRate::Hz(TickRate::MIN_HZ)),
+            (5e12, TickRate::Hz(TickRate::MAX_HZ)),
+            (f64::NAN, TickRate::Max),
+            (f64::INFINITY, TickRate::Max),
+            (60.0, TickRate::Hz(60.0)),
+        ] {
+            let config = SimulationConfig {
+                tick_rate: hz,
+                unlimited_tick_rate: false,
+            };
+            let rate = TickRate::of(&config);
+            assert_eq!(rate, want, "{hz}");
+            let mut ws = workspace("Rate");
+            ws.tick_rate = Some(rate);
+            let text = workspace_to_json("Rate", &ws).unwrap();
+            assert_eq!(parse_workspace_text("Rate", &text).unwrap(), ws, "{hz}");
+        }
+    }
+
     /// `tick_rate` is optional (older files have none), a number of ticks a
     /// second or `"max"`, round-trips, and a bad one is refused.
     #[test]
