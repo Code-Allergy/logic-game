@@ -1208,6 +1208,28 @@ fn preflight(
         read.push(reader.step(step).map_err(|e| format!("steps[{i}]: {e}"))?);
     }
     let watched = std::mem::take(&mut reader.watched);
+    // A `restore` names a snapshot the session has or an earlier step
+    // takes: a misspelt one is refused here, not after the steps before
+    // it have run.
+    let mut taken: Vec<&str> = state.snapshots.keys().map(String::as_str).collect();
+    for (i, step) in read.iter().enumerate() {
+        match step {
+            Step::Snapshot(name) => taken.push(name),
+            Step::Restore(name) if !taken.contains(&name.as_str()) => {
+                taken.sort_unstable();
+                taken.dedup();
+                return Err(format!(
+                    "steps[{i}]: no snapshot \"{name}\" (snapshots: {})",
+                    if taken.is_empty() {
+                        "none".into()
+                    } else {
+                        taken.join(", ")
+                    }
+                ));
+            }
+            _ => {}
+        }
+    }
     state.rig.watch(&watched)?;
     Ok((read, trace_path, budget))
 }

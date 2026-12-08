@@ -159,6 +159,43 @@ fn a_refused_script_keeps_the_names_of_the_session() {
     assert!(out.failed, "`n` is Data now: {}", out.text);
 }
 
+/// A `restore` of a snapshot that is not there is refused before any
+/// step runs: the steps before it used to run and stay run.
+#[test]
+fn a_restore_of_no_snapshot_runs_nothing() {
+    let ws = machine();
+    let mut state = RunState::new(Rig::build(&ws, Place::Root).unwrap());
+    let run = |state: &mut RunState, script: Value| run::run(state, &object(script));
+    let e = run(
+        &mut state,
+        json!({"steps": [{"set": {"Go": 1}}, {"ticks": 5}, {"restore": "missing"}]}),
+    )
+    .unwrap_err();
+    assert!(e.contains("steps[2]: no snapshot \"missing\""), "{e}");
+    assert_eq!(state.rig.tick_count(), 0, "nothing ran");
+    // One an earlier step takes is there, and so is one of the session.
+    let out = run(
+        &mut state,
+        json!({"steps": [{"snapshot": "start"}, {"ticks": 5}, {"restore": "start"}]}),
+    )
+    .unwrap();
+    assert!(!out.failed, "{}", out.text);
+    run(
+        &mut state,
+        json!({"steps": [{"ticks": 2}, {"restore": "start"}]}),
+    )
+    .unwrap();
+    assert_eq!(state.rig.tick_count(), 0);
+    // One taken only after the restore is not.
+    let e = run(
+        &mut state,
+        json!({"steps": [{"ticks": 2}, {"restore": "later"}, {"snapshot": "later"}]}),
+    )
+    .unwrap_err();
+    assert!(e.contains("(snapshots: start)"), "{e}");
+    assert_eq!(state.rig.tick_count(), 0, "nothing ran");
+}
+
 #[test]
 fn a_misspelt_script_runs_nothing_and_says_where() {
     let ws = machine();
