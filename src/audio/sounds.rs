@@ -7,7 +7,8 @@
 //! ([`SoundSource::Spec`]) has its file baked from the spec by
 //! `cargo run --example sound_report -- --bake`, and a test keeps the two
 //! the same; a [`SoundSource::File`] sound is a recorded or hand-made
-//! file with no spec.
+//! file with no spec. A bed ([`SoundSource::Bed`]) is played live from
+//! its recipe (`bed`); its file is a preview, baked the same way.
 //!
 //! Most sounds are a candidate that was picked ([`SoundId::pick`]): the
 //! candidates (`candidates`) hold every variant, and swapping one is a
@@ -17,7 +18,9 @@
 //! limits ([`SoundId::pick`], `SoundId::mix`) or an arm of
 //! [`SoundId::def`], and its file (see `docs/audio.md`).
 
+use super::bed::{BedRecipe, PREVIEW_SECONDS, render_preview};
 use super::synth::{Envelope, Filter, Layer, SAMPLE_RATE, SoundSpec, Sweep, Wave, render};
+use super::wav::Pcm;
 
 /// A volume bus. Every sound plays on one; [`Bus::Master`] scales them
 /// all.
@@ -105,7 +108,8 @@ pub struct ClassTarget {
     pub loudness_db: f32,
     /// How far from `loudness_db` a sound may be before the report warns.
     pub tolerance_db: f32,
-    /// The longest a sound of the class should be, in seconds.
+    /// The longest a sound of the class should be, in seconds (for a
+    /// bed, the longest its preview file should be).
     pub max_seconds: f32,
     /// Kept when "Reduce sound" is on.
     pub essential: bool,
@@ -145,7 +149,8 @@ impl SoundClass {
             SoundClass::Error => (-22.0, 0.45, true),
             SoundClass::Reward => (-20.0, 1.5, false),
             SoundClass::Circuit => (-32.0, 0.25, false),
-            SoundClass::Ambient => (-38.0, 10.0, false),
+            // A bed has no end: its file is a preview (`bed::PREVIEW_SECONDS`).
+            SoundClass::Ambient => (-38.0, 30.0, false),
         };
         ClassTarget {
             loudness_db,
@@ -205,8 +210,29 @@ pub enum SoundSource {
     /// Baked from this spec (`sound_report --bake`); the committed file
     /// must equal a fresh render.
     Spec(SoundSpec),
+    /// A bed, played live by `bed::BedGen` (it never repeats). Its file
+    /// is a preview of the generator (`bed::render_preview`), baked like
+    /// a spec's, for the report and the audition page; the game does not
+    /// load it.
+    Bed(BedRecipe),
     /// A recorded or hand-made file: there is nothing to bake.
     File,
+}
+
+impl SoundSource {
+    /// What its file is baked from: a spec's render (mono) or a bed's
+    /// preview (stereo), at [`SAMPLE_RATE`]; `None` for a file-only sound.
+    pub fn render(&self) -> Option<Pcm> {
+        match self {
+            SoundSource::Spec(spec) => Some(Pcm::mono(render(spec, SAMPLE_RATE), SAMPLE_RATE)),
+            SoundSource::Bed(recipe) => Some(Pcm {
+                channels: 2,
+                sample_rate: SAMPLE_RATE,
+                samples: render_preview(recipe, PREVIEW_SECONDS),
+            }),
+            SoundSource::File => None,
+        }
+    }
 }
 
 /// Everything about one sound.
@@ -325,7 +351,7 @@ sound_ids! {
     ToggleOn => "toggle_on",
     ToggleOff => "toggle_off",
 
-    // Beds: looped, played by `ambience` (not by `PlaySound`).
+    // Beds: generated live, played by `ambience` (not by `PlaySound`).
     TitleAmbience => "title_ambience",
     EditorRoomTone => "editor_room_tone",
 }
@@ -387,8 +413,8 @@ impl SoundId {
             SoundId::SliderTick => "slider_tick.tick",
             SoundId::ToggleOn => "toggle_on.knock",
             SoundId::ToggleOff => "toggle_off.knock",
-            SoundId::TitleAmbience => "title_ambience.hum",
-            SoundId::EditorRoomTone => "editor_room_tone.fan",
+            SoundId::TitleAmbience => "title_ambience.drone",
+            SoundId::EditorRoomTone => "editor_room_tone.hvac",
         })
     }
 
@@ -460,8 +486,8 @@ impl SoundId {
         }
     }
 
-    /// Whether the sound is a bed: a loop the ambience plays, not a
-    /// one-shot.
+    /// Whether the sound is a bed: played live by the ambience
+    /// (`bed::BedGen`), not a one-shot.
     pub fn is_bed(self) -> bool {
         matches!(self, SoundId::TitleAmbience | SoundId::EditorRoomTone)
     }
@@ -475,7 +501,7 @@ impl SoundId {
                 .unwrap_or_else(|| panic!("{self:?} picks {name}, which is not a candidate"));
             let (bus, fatigue) = self.mix();
             return SoundDef {
-                source: SoundSource::Spec(candidate.spec.clone()),
+                source: candidate.source.clone(),
                 class: candidate.class,
                 bus,
                 fatigue,
@@ -619,14 +645,22 @@ impl SoundDef {
     pub fn spec(&self) -> Option<&SoundSpec> {
         match &self.source {
             SoundSource::Spec(spec) => Some(spec),
-            SoundSource::File => None,
+            SoundSource::Bed(_) | SoundSource::File => None,
         }
     }
 
-    /// A fresh render of the spec (mono, [`SAMPLE_RATE`]); `None` for a
-    /// file-only sound.
-    pub fn render(&self) -> Option<Vec<f32>> {
-        self.spec().map(|spec| render(spec, SAMPLE_RATE))
+    /// The recipe of a bed.
+    pub fn bed(&self) -> Option<&BedRecipe> {
+        match &self.source {
+            SoundSource::Bed(recipe) => Some(recipe),
+            SoundSource::Spec(_) | SoundSource::File => None,
+        }
+    }
+
+    /// What the file is baked from, rendered now ([`SoundSource::render`]);
+    /// `None` for a file-only sound.
+    pub fn render(&self) -> Option<Pcm> {
+        self.source.render()
     }
 }
 
@@ -672,24 +706,31 @@ mod tests {
     fn every_spec_renders_cleanly() {
         for id in SoundId::ALL {
             let def = id.def();
-            let Some(s) = def.render() else { continue };
-            assert_eq!(def.render().as_ref(), Some(&s), "{id:?} is deterministic");
+            let Some(pcm) = def.render() else { continue };
+            assert_eq!(def.render().as_ref(), Some(&pcm), "{id:?} is deterministic");
+            let s = &pcm.samples;
             assert!(!s.is_empty(), "{id:?}");
             assert!(s.iter().all(|v| v.is_finite()), "{id:?}");
-            let peak = peak(&s);
+            let peak = peak(s);
             assert!(peak <= 1.0 && peak > 0.02, "{id:?}: peak {peak}");
-            if def.spec().is_some_and(|spec| spec.loop_overlap > 0.0) {
-                // A loop: its last sample is followed by its first.
-                assert!(id.is_bed(), "{id:?} loops, so it is a bed");
-                let step = (s[0] - s[s.len() - 1]).abs();
-                assert!(step < 0.02, "{id:?} wraps with a step of {step}");
-            } else {
-                assert!(!id.is_bed(), "{id:?} is a bed, so it loops");
-                assert_eq!(*s.last().unwrap(), 0.0, "{id:?} ends at zero");
-                assert!(s[0].abs() < 0.02, "{id:?} starts near zero");
+            // A bed is generated live; its file is a stereo preview. Every
+            // other sound is a mono one-shot. Either way it starts near
+            // zero and ends at zero (a bed's preview is faded).
+            assert_eq!(id.is_bed(), def.bed().is_some(), "{id:?}");
+            assert_eq!(pcm.channels, if id.is_bed() { 2 } else { 1 }, "{id:?}");
+            assert_eq!(pcm.sample_rate, SAMPLE_RATE);
+            assert!(
+                def.spec().is_none_or(|spec| spec.loop_overlap == 0.0),
+                "{id:?}: no sound of the game is a looped clip"
+            );
+            for side in s.iter().take(usize::from(pcm.channels)) {
+                assert!(side.abs() < 0.02, "{id:?} starts near zero");
+            }
+            for side in s.iter().rev().take(usize::from(pcm.channels)) {
+                assert_eq!(*side, 0.0, "{id:?} ends at zero");
             }
             let target = def.class.target();
-            let seconds = s.len() as f32 / SAMPLE_RATE as f32;
+            let seconds = pcm.seconds();
             assert!(
                 seconds <= target.max_seconds,
                 "{id:?} is {seconds} s, its class allows {}",
@@ -751,7 +792,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{id:?} picks {name}, which is not a candidate"));
             assert_eq!(candidate.group(), id.name(), "{id:?} picks {name}");
             let def = id.def();
-            assert_eq!(def.spec(), Some(&candidate.spec));
+            assert_eq!(def.source, candidate.source);
             assert_eq!(def.class, candidate.class);
             assert_eq!(
                 def.bus == Bus::Ambient,
