@@ -13,7 +13,9 @@
 //!   the capped cascade of a delete of many parts, the title's cues.
 //! * [`ui_sounds`]: the clicks, hovers and ticks of the egui interface,
 //!   from the shared widgets and egui's output events.
-//! * [`ambience`]: the looping bed of the screen, crossfaded.
+//! * [`ambience`]: the bed of the screen, crossfaded.
+//! * [`bed`]: the beds' generator: a [`bed::BedRecipe`] played live,
+//!   never repeating.
 //! * [`activity`]: [`SimActivity`], the per-frame summary circuit sounds
 //!   will be driven from.
 //! * [`analysis`]: the sound report (metrics, images, the audition page),
@@ -31,6 +33,7 @@ use bevy::prelude::*;
 pub mod activity;
 pub mod ambience;
 pub mod analysis;
+pub mod bed;
 pub mod candidates;
 pub mod cues;
 pub mod mix;
