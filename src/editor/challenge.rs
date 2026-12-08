@@ -177,6 +177,7 @@ pub fn challenge_card_system(
     revision: Res<WorkspaceRevision>,
     reader: CircuitReader,
     mut load: MessageWriter<LoadWorkspaceEvent>,
+    mut sfx: crate::audio::Sfx,
 ) -> Result {
     if game_state.get() != &GameState::Simulating || editor.library_open {
         return Ok(());
@@ -281,15 +282,34 @@ pub fn challenge_card_system(
     } else if check {
         challenge.confirm_restart = false;
         let report = current.check(&reader.workspace());
-        if report.passed()
-            && progress.mark_completed(&current.id)
-            && let Err(e) = progress.save()
-        {
-            warn!("Cannot save the demo map progress: {e}");
-        }
-        challenge.report = Some((report, revision.current));
+        record_check(&mut challenge, current, report, revision.current, &mut progress, &mut sfx);
     }
     Ok(())
+}
+
+/// The player pressed **Check**: keep the report for the card, record a
+/// pass in the road's progress, and say how it went. The only place a
+/// result sounds: a load, an undo or a tool never reaches it.
+fn record_check(
+    challenge: &mut ActiveChallenge,
+    current: &Challenge,
+    report: CheckReport,
+    revision: u64,
+    progress: &mut DemoProgress,
+    sfx: &mut crate::audio::Sfx,
+) {
+    sfx.play(if report.passed() {
+        crate::audio::SoundId::CheckPass
+    } else {
+        crate::audio::SoundId::CheckFail
+    });
+    if report.passed()
+        && progress.mark_completed(&current.id)
+        && let Err(e) = progress.save()
+    {
+        warn!("Cannot save the demo map progress: {e}");
+    }
+    challenge.report = Some((report, revision));
 }
 
 /// "Done": a marigold tick chip.
@@ -548,5 +568,68 @@ mod tests {
         assert_eq!(ws.root.name, c.workspace_name());
         assert_eq!(ws.root.nodes.len(), c.starter.root.nodes.len());
         assert!(!c.check(&ws).passed());
+    }
+
+    /// A check says how it went, and only the player's check does: the
+    /// recording of the result is the one place that asks for the sound.
+    #[test]
+    fn a_check_sounds_its_result_and_nothing_else_does() {
+        use crate::audio::{PlaySound, Sfx, SoundId};
+        use bevy::ecs::system::RunSystemOnce;
+
+        #[derive(Resource, Default)]
+        struct Heard(Vec<SoundId>);
+        fn listen(mut requests: MessageReader<PlaySound>, mut heard: ResMut<Heard>) {
+            heard.0.extend(requests.read().map(|r| r.id));
+        }
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<PlaySound>()
+            .init_resource::<Heard>()
+            .add_systems(Update, listen);
+        let catalog = demos::catalog().unwrap();
+        let c = catalog.challenge("half_adder").unwrap();
+        let mut heard = |app: &mut App| std::mem::take(&mut app.world_mut().resource_mut::<Heard>().0);
+
+        // Opening the challenge and tracking the workspace: no sound.
+        app.update();
+        assert!(heard(&mut app).is_empty());
+
+        let pass = CheckReport {
+            cases: 4,
+            failure: None,
+        };
+        let fail = CheckReport {
+            cases: 1,
+            failure: Some(Failure::Build("a loop".into())),
+        };
+        let mut check = |app: &mut App, report: CheckReport| {
+            app.world_mut()
+                .run_system_once(move |mut sfx: Sfx| {
+                    let mut challenge = ActiveChallenge::default();
+                    let mut progress = DemoProgress::in_memory();
+                    record_check(&mut challenge, c, report.clone(), 7, &mut progress, &mut sfx);
+                    (challenge.report.is_some(), progress.is_completed(&c.id))
+                })
+                .unwrap()
+        };
+        // A pass: the reward, and the road remembers.
+        assert_eq!(check(&mut app, pass.clone()), (true, true));
+        app.update();
+        assert_eq!(heard(&mut app), vec![SoundId::CheckPass]);
+        // A failed check: the gentle one, and nothing is recorded.
+        assert_eq!(check(&mut app, fail), (true, false));
+        app.update();
+        assert_eq!(heard(&mut app), vec![SoundId::CheckFail]);
+        // Not touching the button asks for nothing, frame after frame.
+        for _ in 0..5 {
+            app.update();
+        }
+        assert!(heard(&mut app).is_empty());
+        // Both are of the reward class and on the interface bus.
+        for id in [SoundId::CheckPass, SoundId::CheckFail] {
+            assert_eq!(id.def().class, crate::audio::SoundClass::Reward);
+            assert_eq!(id.def().bus, crate::audio::Bus::Interface);
+        }
     }
 }

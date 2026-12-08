@@ -351,6 +351,18 @@ sound_ids! {
     ToggleOn => "toggle_on",
     ToggleOff => "toggle_off",
 
+    // The circuit at work and a check's result.
+    /// A tick of the running simulation at a low rate (`clock`).
+    ClockTick => "clock_tick",
+    /// The tick after a tick: the same click, duller.
+    ClockTock => "clock_tock",
+    /// One grain of the relay chatter heard above about 15 ticks a second.
+    RelayChatter => "relay_chatter",
+    /// The player's check of a challenge passed.
+    CheckPass => "check_pass",
+    /// The player's check of a challenge did not pass.
+    CheckFail => "check_fail",
+
     // Beds: generated live, played by `ambience` (not by `PlaySound`).
     TitleAmbience => "title_ambience",
     EditorRoomTone => "editor_room_tone",
@@ -413,6 +425,11 @@ impl SoundId {
             SoundId::SliderTick => "slider_tick.tick",
             SoundId::ToggleOn => "toggle_on.knock",
             SoundId::ToggleOff => "toggle_off.knock",
+            SoundId::ClockTick => "clock_tick.relay",
+            SoundId::ClockTock => "clock_tock.relay",
+            SoundId::RelayChatter => "relay_chatter.relay",
+            SoundId::CheckPass => "check_pass.chime",
+            SoundId::CheckFail => "check_fail.settle",
             SoundId::TitleAmbience => "title_ambience.drone",
             SoundId::EditorRoomTone => "editor_room_tone.hvac",
         })
@@ -472,6 +489,15 @@ impl SoundId {
             // 50 ms.
             SoundId::SliderTick => (Bus::Interface, limits(0.8, 2.5, 2, 0.05)),
             SoundId::ToggleOn | SoundId::ToggleOff => (Bus::Interface, limits(0.4, 1.5, 2, 0.04)),
+            // The clock's sounds are played by `clock::ClockGen`, which
+            // varies them itself; the limits are for a request by hand.
+            SoundId::ClockTick | SoundId::ClockTock => {
+                (Bus::Circuit, limits(0.4, 1.5, 4, 0.0))
+            }
+            SoundId::RelayChatter => (Bus::Circuit, limits(1.0, 3.0, 8, 0.0)),
+            // A check is clicked a few times a minute at most.
+            SoundId::CheckPass => (Bus::Interface, limits(0.0, 0.0, 1, 0.5)),
+            SoundId::CheckFail => (Bus::Interface, limits(0.0, 0.0, 1, 0.5)),
             // Beds are played by `ambience`, one at a time, unvaried.
             SoundId::TitleAmbience | SoundId::EditorRoomTone => (
                 Bus::Ambient,

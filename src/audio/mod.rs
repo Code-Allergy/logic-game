@@ -16,6 +16,8 @@
 //! * [`ambience`]: the bed of the screen, crossfaded.
 //! * [`bed`]: the beds' generator: a [`bed::BedRecipe`] played live,
 //!   never repeating.
+//! * [`clock`]: the clicks and chatter of a simulation running at a low
+//!   rate, one live voice made from [`SimActivity`].
 //! * [`activity`]: [`SimActivity`], the per-frame summary circuit sounds
 //!   will be driven from.
 //! * [`analysis`]: the sound report (metrics, images, the audition page),
@@ -34,6 +36,7 @@ pub mod activity;
 pub mod ambience;
 pub mod analysis;
 pub mod bed;
+pub mod clock;
 pub mod candidates;
 pub mod cues;
 pub mod mix;
@@ -79,6 +82,7 @@ impl Plugin for GameAudioPlugin {
             .init_resource::<AudioGate>()
             .init_resource::<SimActivity>()
             .init_resource::<Ambience>()
+            .init_resource::<clock::Clock>()
             .init_resource::<cues::Cascades>()
             .add_message::<PlaySound>()
             .add_systems(
@@ -102,6 +106,7 @@ impl Plugin for GameAudioPlugin {
                     (cues::cascade_system, cues::title_cues_system),
                     player::play_sounds_system,
                     ambience::ambience_system,
+                    clock::clock_system,
                 )
                     .chain()
                     .before(TransformSystems::Propagate),
