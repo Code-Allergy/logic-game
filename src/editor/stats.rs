@@ -122,10 +122,8 @@ pub fn stats_compute_system(
         && let Some(want) = panel.cache.wanted()
     {
         let workspace = reader.workspace();
-        let task =
-            AsyncComputeTaskPool::get_or_init(Default::default).spawn(async move {
-                crate::sim::stats::analyze(&workspace)
-            });
+        let task = AsyncComputeTaskPool::get_or_init(Default::default)
+            .spawn(async move { crate::sim::stats::analyze(&workspace) });
         panel.task = Some((want, task));
     }
 }
@@ -188,7 +186,11 @@ fn contents(
                     row(ui, "Slots", number(u64::from(p.slots)));
                     row(ui, "State words", number(p.state_words as u64));
                     row(ui, "Memories", number(p.memories as u64));
-                    row(ui, "Compile time", format!("{:.1} ms", p.compile_us as f64 / 1e3));
+                    row(
+                        ui,
+                        "Compile time",
+                        format!("{:.1} ms", p.compile_us as f64 / 1e3),
+                    );
                 }
                 Err(e) => {
                     section(ui, palette, "Compiled program");
@@ -215,7 +217,11 @@ fn contents(
                     row(
                         ui,
                         &chip.name,
-                        format!("×{} · {} gates", number(chip.instances), number(chip.primitives)),
+                        format!(
+                            "×{} · {} gates",
+                            number(chip.instances),
+                            number(chip.primitives)
+                        ),
                     );
                 }
             }
@@ -279,7 +285,7 @@ impl Speed {
 #[allow(clippy::too_many_arguments)]
 pub fn stats_panel_system(
     mut contexts: EguiContexts,
-    mut panel: ResMut<StatsPanel>,
+    panel: Res<StatsPanel>,
     theme: Res<Theme>,
     game_state: Res<State<GameState>>,
     bridge: Res<SimBridge>,

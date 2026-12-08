@@ -924,6 +924,7 @@ pub fn status_card(
 /// Top right: whether the circuit built, its part count, and loop or
 /// build errors (click for the details, which also open by themselves
 /// when a new error appears).
+#[allow(clippy::too_many_arguments)]
 pub fn build_pill_system(
     mut contexts: EguiContexts,
     theme: Res<Theme>,
