@@ -65,8 +65,14 @@ entities to `NodeId`s, and in `PostUpdate` applies the frame's ECS changes
 through the `Design` mutation API (removed wires, removed gates, added or
 re-kinded gates, added or changed wires). If anything changed it sends the
 new revision to the engine: `engine::Engine` on a worker thread
-natively, `engine::LocalEngine` in-frame on wasm. The engine compiles
-off the tick loop and carries register/RAM state across the swap. A
+natively; on the web, `SimRuntime::Worker`: the same engine in a Web Worker
+(`sim-worker/`, `logi_sim::wire`, `docs/web-worker-plan.md`), reached by
+messages (a whole design snapshot per edit; frames of probe values and
+screen memories come back, one in flight at a time, each tagged with the
+epoch of the probe list it was built for). If the worker cannot start or
+stays silent the bridge falls back to `engine::LocalEngine` in-frame, as
+`?sim=main` asks for. The engine compiles
+off the tick loop (natively) and carries register/RAM state across the swap. A
 compile error (e.g. a combinational loop) keeps the old program running
 and is published in `SimDiagnostics`.
 

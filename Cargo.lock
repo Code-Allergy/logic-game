@@ -3524,6 +3524,7 @@ dependencies = [
  "rmcp",
  "serde",
  "serde_json",
+ "sim-worker",
  "smallvec",
  "tokio",
  "uuid",

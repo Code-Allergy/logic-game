@@ -250,7 +250,7 @@ on native targets.
   the tick loop, then swaps `Program`s and carries state across with
   `export_state`/`import_state`. On a compile error the old program keeps
   running and the errors are sent back as an event.
-- The wasm path calls the same `Sim` in-frame with a time budget.
+- The wasm path runs the same `EngineCore` in a Web Worker behind a message protocol (`logi_sim::wire`, `docs/web-worker-plan.md`); `LocalEngine` runs it in-frame with a time budget when the worker is unavailable (`?sim=main`).
 
 ## 8. Reference interpreter and tests (`logi_sim::reference`)
 

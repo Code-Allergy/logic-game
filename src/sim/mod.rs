@@ -61,6 +61,8 @@ pub mod spatial_grid;
 pub mod systems;
 pub mod view;
 pub mod visuals;
+#[cfg(target_arch = "wasm32")]
+pub mod webbench;
 pub mod wiring;
 
 pub use authoring::*;

@@ -104,7 +104,9 @@ embed-resource = "3"
 # logi-sim/src/sim/jit/wasm/). Natively the JIT stays behind the `jit`
 # feature above.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-logi-sim = { path = "logi-sim", features = ["jit"] }
+logi-sim = { path = "logi-sim", features = ["jit", "wire"] }
+# The simulator in a Web Worker (docs/web-worker-plan.md): the page side.
+sim-worker = { path = "sim-worker" }
 # Already in the tree through Bevy and winit; listed for their features:
 # browser storage (IndexedDB for workspaces, localStorage for settings and
 # progress), workspace export and import, and the page lifecycle events
@@ -142,6 +144,7 @@ web-sys = { version = "0.3", features = [
     "IdbRequest",
     "IdbTransaction",
     "IdbTransactionMode",
+    "Location",
     "Navigator",
     "Node",
     "Storage",
