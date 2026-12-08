@@ -993,6 +993,7 @@ fn edit_screen_params(ui: &mut egui::Ui, palette: &crate::theme::Palette, kind: 
         height,
         palette: colours,
         scale,
+        visible,
     } = kind
     else {
         return;
@@ -1045,6 +1046,31 @@ fn edit_screen_params(ui: &mut egui::Ui, palette: &crate::theme::Palette, kind: 
                 }
             }
         });
+    }
+    // The part shown: all of the memory, or its top-left corner (a
+    // picture whose sides are not powers of two, such as 160 × 144).
+    let mut part = visible.is_some();
+    if ui
+        .checkbox(&mut part, "Show only the top-left part")
+        .on_hover_text(
+            "The memory keeps its size and addresses; the screen shows only this many \
+             columns and rows of it.",
+        )
+        .changed()
+    {
+        *visible = part.then_some([*width, *height]);
+    }
+    if let Some([vw, vh]) = visible {
+        ui.horizontal(|ui| {
+            ui.label(if text { "Columns" } else { "Width" });
+            ui.add(egui::DragValue::new(vw).range(1..=*width));
+            ui.label(if text { "Rows" } else { "Height" });
+            ui.add(egui::DragValue::new(vh).range(1..=*height));
+        });
+    }
+    if let Some([vw, vh]) = visible {
+        *vw = (*vw).clamp(1, *width);
+        *vh = (*vh).clamp(1, *height);
     }
     ui.horizontal(|ui| {
         ui.label("Pixel size");

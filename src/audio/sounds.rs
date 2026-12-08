@@ -325,9 +325,9 @@ sound_ids! {
     Select => "select",
     /// A selection box took parts.
     BoxSelect => "box_select",
-    /// Not triggered: the game has no clipboard yet.
+    /// Parts copied, cut or duplicated (`Ctrl+C`, `Ctrl+X`, `Ctrl+D`).
     Copy => "copy",
-    /// Not triggered: the game has no clipboard yet.
+    /// Parts pasted (`Ctrl+V`).
     Paste => "paste",
     Undo => "undo",
     Redo => "redo",

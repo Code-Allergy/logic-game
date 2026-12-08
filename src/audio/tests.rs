@@ -646,6 +646,70 @@ fn the_players_edits_ask_for_their_sounds() {
     assert_eq!(heard(&mut app), []);
 }
 
+/// Copy, cut and duplicate ask for the copy sound, a paste for the paste
+/// sound; one for the action, however many parts it takes. A refused or
+/// empty action is silent (a refusal sounds through its toast), and the
+/// parts a cut removes make no delete sound of their own.
+#[test]
+fn the_clipboard_asks_for_its_sounds() {
+    use crate::sim::{ClipboardCommand, FeedbackTone, GateKind};
+    let mut app = editing_app();
+    let send = |app: &mut App, command: ClipboardCommand| {
+        app.world_mut().write_message(command);
+        app.update();
+        heard(app)
+    };
+    assert_eq!(
+        send(&mut app, ClipboardCommand::Paste { system_text: None }),
+        [],
+        "nothing to paste"
+    );
+    place(&mut app, GateKind::Not { w: 1 }, 0.0);
+    place(&mut app, GateKind::Not { w: 1 }, 200.0);
+    app.update();
+    assert_eq!(heard(&mut app), [SoundId::PartPlace]);
+    let parts: Vec<Entity> = gate_entities(&mut app).iter().map(|g| g.0).collect();
+    assert_eq!(
+        send(&mut app, ClipboardCommand::Copy(parts.clone())),
+        [SoundId::Copy]
+    );
+    assert_eq!(
+        send(&mut app, ClipboardCommand::Paste { system_text: None }),
+        [SoundId::Paste]
+    );
+    assert_eq!(
+        send(&mut app, ClipboardCommand::Duplicate(parts.clone())),
+        [SoundId::Copy]
+    );
+    assert_eq!(gate_entities(&mut app).len(), 6);
+    assert_eq!(
+        send(&mut app, ClipboardCommand::Cut(parts.clone())),
+        [SoundId::Copy]
+    );
+    assert_eq!(gate_entities(&mut app).len(), 4);
+    assert_eq!(
+        send(&mut app, ClipboardCommand::Copy(parts)),
+        [],
+        "the parts are gone: nothing to copy"
+    );
+
+    // Refused (a read-only demo): no paste sound; the refusal's toast
+    // sounds.
+    app.world_mut()
+        .resource_mut::<crate::sim::ActiveCircuit>()
+        .read_only = true;
+    assert_eq!(
+        send(&mut app, ClipboardCommand::Paste { system_text: None }),
+        []
+    );
+    assert_eq!(
+        app.world_mut()
+            .resource_mut::<crate::sim::AuthoringFeedback>()
+            .take_tone(),
+        FeedbackTone::Refused
+    );
+}
+
 /// Deleting many parts at once is a handful of hits, never one a part,
 /// and not the single delete's sound either.
 #[test]
