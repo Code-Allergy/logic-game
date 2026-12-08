@@ -596,8 +596,7 @@ mod tests {
             .add_systems(Update, listen);
         let catalog = demos::catalog().unwrap();
         let c = catalog.challenge("half_adder").unwrap();
-        let mut heard =
-            |app: &mut App| std::mem::take(&mut app.world_mut().resource_mut::<Heard>().0);
+        let heard = |app: &mut App| std::mem::take(&mut app.world_mut().resource_mut::<Heard>().0);
 
         // Opening the challenge and tracking the workspace: no sound.
         app.update();
@@ -611,7 +610,7 @@ mod tests {
             cases: 1,
             failure: Some(Failure::Build("a loop".into())),
         };
-        let mut check = |app: &mut App, report: CheckReport| {
+        let check = |app: &mut App, report: CheckReport| {
             app.world_mut()
                 .run_system_once(move |mut sfx: Sfx| {
                     let mut challenge = ActiveChallenge::default();

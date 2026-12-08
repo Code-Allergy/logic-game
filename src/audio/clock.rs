@@ -178,7 +178,7 @@ impl Metronome {
     /// Whether a beat starts at this frame, with `rate` beats a second.
     /// At 0 (or less) it is idle and the next run starts with a beat.
     pub fn step(&mut self, rate: f32, sample_rate: u32) -> bool {
-        if !(rate > 0.0) {
+        if rate.is_nan() || rate <= 0.0 {
             self.owed = 1.0;
             return false;
         }
