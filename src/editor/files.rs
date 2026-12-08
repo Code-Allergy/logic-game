@@ -230,7 +230,7 @@ pub fn storage_feedback_system(
         if !failure.delete && failure.key == name_key(&active.name) && !active.read_only {
             revision.mark_never_saved();
         }
-        editor.status = Some(failure.describe());
+        editor.fail(failure.describe());
     }
 }
 

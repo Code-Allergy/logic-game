@@ -9,9 +9,13 @@
 //! the same; a [`SoundSource::File`] sound is a recorded or hand-made
 //! file with no spec.
 //!
-//! To add a sound: a variant of [`SoundId`] (and its entry in
-//! [`SoundId::ALL`] and [`SoundId::name`]), an arm of [`SoundId::def`],
-//! and its file (see `docs/audio.md`).
+//! Most sounds are a candidate that was picked ([`SoundId::pick`]): the
+//! candidates (`candidates`) hold every variant, and swapping one is a
+//! one-line change there and a bake.
+//!
+//! To add a sound: its line in `sound_ids!`, its pick and its bus and
+//! limits ([`SoundId::pick`], `SoundId::mix`) or an arm of
+//! [`SoundId::def`], and its file (see `docs/audio.md`).
 
 use super::synth::{Envelope, Filter, Layer, SAMPLE_RATE, SoundSpec, Sweep, Wave, render};
 
@@ -215,48 +219,268 @@ pub struct SoundDef {
     pub fatigue: Fatigue,
 }
 
-/// The sounds the game can play.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SoundId {
-    /// A button or toggle.
-    UiClick,
-    /// An action took effect.
-    Confirm,
-    /// An action was refused.
-    Error,
+/// Declares [`SoundId`]: each sound and its name (the name of its file
+/// and of its group of candidates).
+macro_rules! sound_ids {
+    ($($(#[$doc:meta])* $id:ident => $name:literal,)*) => {
+        /// The sounds the game can play. `docs/audio.md` has the table of
+        /// what triggers each.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum SoundId {
+            $($(#[$doc])* $id,)*
+        }
+
+        impl SoundId {
+            /// How many sounds there are.
+            pub const COUNT: usize = [$(SoundId::$id),*].len();
+
+            pub const ALL: [SoundId; SoundId::COUNT] = [$(SoundId::$id),*];
+
+            /// The name in the sound report and its files.
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(SoundId::$id => $name,)*
+                }
+            }
+        }
+    };
+}
+
+sound_ids! {
+    /// A placeholder tick: nothing in the game plays it (the tests and
+    /// the report's examples do).
+    UiClick => "ui_click",
+    /// A placeholder confirmation, as `UiClick`.
+    Confirm => "confirm",
+    /// A placeholder refusal, as `UiClick`.
+    Error => "error",
     /// The tone a volume slider plays when it is let go.
-    Preview,
+    Preview => "preview",
+
+    // Wiring.
+    /// A wire is dragged out of a pin, or the wire tool takes its source.
+    WireStart => "wire_start",
+    /// A wire was made.
+    WireSnap => "wire_snap",
+    /// A wire in hand was dropped on nothing, or cancelled.
+    WireCancel => "wire_cancel",
+    /// A wire was refused (the pins do not fit).
+    WireRefused => "wire_refused",
+    /// A wire was deleted.
+    WireDelete => "wire_delete",
+
+    // The simulation's transport.
+    SimRun => "sim_run",
+    SimPause => "sim_pause",
+    SimStep => "sim_step",
+    SimReset => "sim_reset",
+    /// The player switched an input on (or set a bus to a non-zero value).
+    InputOn => "input_on",
+    /// The player switched an input off.
+    InputOff => "input_off",
+
+    // Parts and the selection.
+    PartPlace => "part_place",
+    /// A part starts to move under the pointer.
+    PartPickup => "part_pickup",
+    /// A moved part is let go.
+    PartDrop => "part_drop",
+    PartDelete => "part_delete",
+    /// One hit of the short cascade several parts deleted at once make
+    /// (`cues::Sfx::parts_deleted`).
+    PartDeleteMany => "part_delete_many",
+    Select => "select",
+    /// A selection box took parts.
+    BoxSelect => "box_select",
+    /// Not triggered: the game has no clipboard yet.
+    Copy => "copy",
+    /// Not triggered: the game has no clipboard yet.
+    Paste => "paste",
+    Undo => "undo",
+    Redo => "redo",
+    /// Undo or redo with nothing left to undo or redo.
+    UndoEmpty => "undo_empty",
+
+    // The interface.
+    /// A button that makes no sound of its own.
+    ButtonClick => "button_click",
+    ButtonHover => "button_hover",
+    /// The Library drawer opens.
+    PanelOpen => "panel_open",
+    PanelClose => "panel_close",
+    SaveOk => "save_ok",
+    /// A toast that says something was refused or failed.
+    ToastError => "toast_error",
+    /// A toast that is a notice.
+    ToastWarning => "toast_warning",
+    /// The title screen appears.
+    TitleAppear => "title_appear",
+    MenuHover => "menu_hover",
+    MenuClick => "menu_click",
+    MenuBack => "menu_back",
+    /// From the title into the game.
+    StartTransition => "start_transition",
+    /// A slider or a number box changed.
+    SliderTick => "slider_tick",
+    ToggleOn => "toggle_on",
+    ToggleOff => "toggle_off",
+
+    // Beds: looped, played by `ambience` (not by `PlaySound`).
+    TitleAmbience => "title_ambience",
+    EditorRoomTone => "editor_room_tone",
 }
 
 impl SoundId {
-    pub const ALL: [SoundId; 4] = [
-        SoundId::UiClick,
-        SoundId::Confirm,
-        SoundId::Error,
-        SoundId::Preview,
-    ];
-
     pub const fn index(self) -> usize {
         self as usize
-    }
-
-    /// The name in the sound report and its files.
-    pub const fn name(self) -> &'static str {
-        match self {
-            SoundId::UiClick => "ui_click",
-            SoundId::Confirm => "confirm",
-            SoundId::Error => "error",
-            SoundId::Preview => "preview",
-        }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|id| id.name() == name)
     }
 
-    /// The definition of the sound. These four are placeholders: they
-    /// exist to exercise the plumbing and will be tuned by ear.
+    /// The candidate the sound is baked from (`<sound>.<label>`, in
+    /// `candidates`); `None` for a sound whose spec is written out in
+    /// [`SoundId::def`].
+    ///
+    /// **To try another variant, change its label here and bake**
+    /// (`cargo run --example sound_report -- --bake`): the file is
+    /// rewritten in place, nothing else changes.
+    pub const fn pick(self) -> Option<&'static str> {
+        Some(match self {
+            SoundId::UiClick | SoundId::Confirm | SoundId::Error | SoundId::Preview => return None,
+            SoundId::WireStart => "wire_start.chirp",
+            SoundId::WireSnap => "wire_snap.pair",
+            SoundId::WireCancel => "wire_cancel.fall",
+            SoundId::WireRefused => "wire_refused.dull",
+            SoundId::WireDelete => "wire_delete.swish",
+            SoundId::SimRun => "sim_run.rise",
+            SoundId::SimPause => "sim_pause.settle",
+            SoundId::SimStep => "sim_step.tock",
+            SoundId::SimReset => "sim_reset.drop",
+            SoundId::InputOn => "input_on.click",
+            SoundId::InputOff => "input_off.click",
+            SoundId::PartPlace => "part_place.tock",
+            SoundId::PartPickup => "part_pickup.pluck",
+            SoundId::PartDrop => "part_drop.pluck",
+            SoundId::PartDelete => "part_delete.crumple",
+            SoundId::PartDeleteMany => "part_delete_many.hit",
+            SoundId::Select => "select.tick",
+            SoundId::BoxSelect => "box_select.sweep",
+            SoundId::Copy => "copy.blips",
+            SoundId::Paste => "paste.blips",
+            SoundId::Undo => "undo.sweep",
+            SoundId::Redo => "redo.sweep",
+            SoundId::UndoEmpty => "undo_empty.dull",
+            SoundId::ButtonClick => "button_click.knock",
+            SoundId::ButtonHover => "button_hover.sine",
+            SoundId::PanelOpen => "panel_open.whoosh",
+            SoundId::PanelClose => "panel_close.whoosh",
+            SoundId::SaveOk => "save_ok.warm",
+            SoundId::ToastError => "toast_error.minor",
+            SoundId::ToastWarning => "toast_warning.tap",
+            SoundId::TitleAppear => "title_appear.bloom",
+            SoundId::MenuHover => "menu_hover.sine",
+            SoundId::MenuClick => "menu_click.wood",
+            SoundId::MenuBack => "menu_back.wood",
+            SoundId::StartTransition => "start_transition.sweep",
+            SoundId::SliderTick => "slider_tick.tick",
+            SoundId::ToggleOn => "toggle_on.knock",
+            SoundId::ToggleOff => "toggle_off.knock",
+            SoundId::TitleAmbience => "title_ambience.hum",
+            SoundId::EditorRoomTone => "editor_room_tone.fan",
+        })
+    }
+
+    /// The bus and the anti-fatigue limits of a picked sound: how much
+    /// each play varies, how many play at once and how soon it may play
+    /// again, by how often the thing it marks happens.
+    fn mix(self) -> (Bus, Fatigue) {
+        // (pitch in semitones, gain in dB, voices, seconds between plays)
+        let limits = |pitch_semitones, gain_db, max_voices, min_interval| Fatigue {
+            pitch_semitones,
+            gain_db,
+            max_voices,
+            min_interval,
+            steal: Steal::Oldest,
+        };
+        match self {
+            // Wiring: often, a few in a row.
+            SoundId::WireStart => (Bus::Circuit, limits(0.5, 1.5, 2, 0.05)),
+            SoundId::WireSnap => (Bus::Circuit, limits(0.4, 1.0, 3, 0.04)),
+            SoundId::WireCancel => (Bus::Circuit, limits(0.4, 1.5, 2, 0.06)),
+            SoundId::WireRefused => (Bus::Circuit, limits(0.2, 0.5, 1, 0.15)),
+            SoundId::WireDelete => (Bus::Circuit, limits(0.6, 1.5, 2, 0.05)),
+            // The transport: one at a time, the same each time; Step may
+            // be clicked fast.
+            SoundId::SimRun | SoundId::SimPause => (Bus::Circuit, limits(0.0, 0.5, 1, 0.1)),
+            SoundId::SimStep => (Bus::Circuit, limits(0.3, 1.0, 2, 0.03)),
+            SoundId::SimReset => (Bus::Circuit, limits(0.0, 0.5, 1, 0.15)),
+            // Inputs: keys bound to inputs can be played like a keyboard.
+            SoundId::InputOn | SoundId::InputOff => (Bus::Circuit, limits(0.3, 1.0, 3, 0.02)),
+            // Parts.
+            SoundId::PartPlace => (Bus::Circuit, limits(0.5, 1.5, 3, 0.04)),
+            SoundId::PartPickup | SoundId::PartDrop => (Bus::Circuit, limits(0.5, 1.5, 2, 0.05)),
+            SoundId::PartDelete => (Bus::Circuit, limits(0.4, 1.0, 2, 0.05)),
+            // The cascade sets each hit's pitch and gain itself.
+            SoundId::PartDeleteMany => (Bus::Circuit, limits(0.25, 0.5, 5, 0.02)),
+            SoundId::Select => (Bus::Circuit, limits(0.6, 2.0, 2, 0.03)),
+            SoundId::BoxSelect => (Bus::Circuit, limits(0.3, 1.0, 1, 0.1)),
+            SoundId::Copy | SoundId::Paste => (Bus::Circuit, limits(0.2, 1.0, 1, 0.1)),
+            SoundId::Undo | SoundId::Redo => (Bus::Circuit, limits(0.3, 1.0, 2, 0.05)),
+            SoundId::UndoEmpty => (Bus::Circuit, limits(0.2, 0.5, 1, 0.12)),
+            // The interface. Clicks and hovers are the most frequent
+            // sounds of all: the widest variation.
+            SoundId::ButtonClick => (Bus::Interface, limits(0.6, 2.0, 2, 0.04)),
+            SoundId::ButtonHover | SoundId::MenuHover => {
+                (Bus::Interface, limits(0.8, 3.0, 1, 0.07))
+            }
+            SoundId::PanelOpen | SoundId::PanelClose => (Bus::Interface, limits(0.3, 1.0, 1, 0.1)),
+            SoundId::SaveOk => (Bus::Interface, limits(0.15, 0.5, 1, 0.2)),
+            SoundId::ToastError => (Bus::Interface, limits(0.0, 0.0, 1, 0.25)),
+            SoundId::ToastWarning => (Bus::Interface, limits(0.2, 0.5, 1, 0.2)),
+            SoundId::TitleAppear => (Bus::Interface, limits(0.0, 0.0, 1, 1.0)),
+            SoundId::MenuClick | SoundId::MenuBack => (Bus::Interface, limits(0.3, 1.0, 2, 0.05)),
+            SoundId::StartTransition => (Bus::Interface, limits(0.0, 0.0, 1, 0.5)),
+            // A dragged slider changes every frame: a tick about every
+            // 50 ms.
+            SoundId::SliderTick => (Bus::Interface, limits(0.8, 2.5, 2, 0.05)),
+            SoundId::ToggleOn | SoundId::ToggleOff => (Bus::Interface, limits(0.4, 1.5, 2, 0.04)),
+            // Beds are played by `ambience`, one at a time, unvaried.
+            SoundId::TitleAmbience | SoundId::EditorRoomTone => (
+                Bus::Ambient,
+                Fatigue {
+                    max_voices: 1,
+                    ..Fatigue::NONE
+                },
+            ),
+            SoundId::UiClick | SoundId::Confirm | SoundId::Error | SoundId::Preview => {
+                (Bus::Interface, Fatigue::NONE)
+            }
+        }
+    }
+
+    /// Whether the sound is a bed: a loop the ambience plays, not a
+    /// one-shot.
+    pub fn is_bed(self) -> bool {
+        matches!(self, SoundId::TitleAmbience | SoundId::EditorRoomTone)
+    }
+
+    /// The definition of the sound: a picked candidate's spec and class
+    /// with the sound's bus and limits ([`SoundId::pick`]), or, for the
+    /// placeholders and the preview, a spec written out here.
     pub fn def(self) -> SoundDef {
+        if let Some(name) = self.pick() {
+            let candidate = super::candidates::find(name)
+                .unwrap_or_else(|| panic!("{self:?} picks {name}, which is not a candidate"));
+            let (bus, fatigue) = self.mix();
+            return SoundDef {
+                source: SoundSource::Spec(candidate.spec.clone()),
+                class: candidate.class,
+                bus,
+                fatigue,
+            };
+        }
         match self {
             SoundId::UiClick => SoundDef {
                 source: SoundSource::Spec(
@@ -374,6 +598,7 @@ impl SoundId {
                     ..Fatigue::NONE
                 },
             },
+            _ => unreachable!("{self:?} is neither picked nor written out"),
         }
     }
 }
@@ -453,8 +678,16 @@ mod tests {
             assert!(s.iter().all(|v| v.is_finite()), "{id:?}");
             let peak = peak(&s);
             assert!(peak <= 1.0 && peak > 0.02, "{id:?}: peak {peak}");
-            assert_eq!(*s.last().unwrap(), 0.0, "{id:?} ends at zero");
-            assert!(s[0].abs() < 0.02, "{id:?} starts near zero");
+            if def.spec().is_some_and(|spec| spec.loop_overlap > 0.0) {
+                // A loop: its last sample is followed by its first.
+                assert!(id.is_bed(), "{id:?} loops, so it is a bed");
+                let step = (s[0] - s[s.len() - 1]).abs();
+                assert!(step < 0.02, "{id:?} wraps with a step of {step}");
+            } else {
+                assert!(!id.is_bed(), "{id:?} is a bed, so it loops");
+                assert_eq!(*s.last().unwrap(), 0.0, "{id:?} ends at zero");
+                assert!(s[0].abs() < 0.02, "{id:?} starts near zero");
+            }
             let target = def.class.target();
             let seconds = s.len() as f32 / SAMPLE_RATE as f32;
             assert!(
@@ -478,6 +711,63 @@ mod tests {
             .into_iter()
             .filter(|id| id.def().class.essential())
             .collect();
-        assert_eq!(kept, [SoundId::Confirm, SoundId::Error, SoundId::Preview]);
+        for id in [
+            SoundId::Confirm,
+            SoundId::Error,
+            SoundId::Preview,
+            SoundId::SaveOk,
+            SoundId::ToastError,
+            SoundId::WireRefused,
+        ] {
+            assert!(kept.contains(&id), "{id:?} is kept");
+        }
+        // The frequent small sounds and the beds are what it takes away.
+        for id in [
+            SoundId::UiClick,
+            SoundId::ButtonClick,
+            SoundId::ButtonHover,
+            SoundId::MenuHover,
+            SoundId::SliderTick,
+            SoundId::Select,
+            SoundId::TitleAppear,
+            SoundId::TitleAmbience,
+            SoundId::EditorRoomTone,
+        ] {
+            assert!(!kept.contains(&id), "{id:?} is dropped");
+        }
+    }
+
+    /// A picked sound is one of its own candidates, on a bus that suits
+    /// it; the written-out ones are the placeholders and the preview.
+    #[test]
+    fn every_pick_is_a_candidate_of_its_sound() {
+        let mut written_out = Vec::new();
+        for id in SoundId::ALL {
+            let Some(name) = id.pick() else {
+                written_out.push(id);
+                continue;
+            };
+            let candidate = crate::audio::candidates::find(name)
+                .unwrap_or_else(|| panic!("{id:?} picks {name}, which is not a candidate"));
+            assert_eq!(candidate.group(), id.name(), "{id:?} picks {name}");
+            let def = id.def();
+            assert_eq!(def.spec(), Some(&candidate.spec));
+            assert_eq!(def.class, candidate.class);
+            assert_eq!(
+                def.bus == Bus::Ambient,
+                def.class == SoundClass::Ambient,
+                "{id:?}: beds, and only beds, are on the Ambient bus"
+            );
+            assert_eq!(id.is_bed(), def.class == SoundClass::Ambient, "{id:?}");
+        }
+        assert_eq!(
+            written_out,
+            [
+                SoundId::UiClick,
+                SoundId::Confirm,
+                SoundId::Error,
+                SoundId::Preview
+            ]
+        );
     }
 }

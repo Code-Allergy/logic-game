@@ -115,6 +115,7 @@ pub struct HeldKeys(HashSet<KeyCode>);
 /// Drive bound root inputs from the keyboard and take bound keys away from
 /// the editor while the simulation runs. In `PreUpdate`, after Bevy's input
 /// systems.
+#[allow(clippy::too_many_arguments)]
 pub fn key_binding_system(
     mut events: MessageReader<KeyboardInput>,
     mut lost: MessageReader<KeyboardFocusLost>,
@@ -123,12 +124,18 @@ pub fn key_binding_system(
     bridge: Option<Res<SimBridge>>,
     inputs: Query<(Entity, &GateType, &PersistentGateData, &InputDrive), RootItems>,
     mut set: MessageWriter<SetInputValue>,
+    mut sfx: crate::audio::Sfx,
 ) {
+    // Keys that went down or up this frame: what the player did.
+    let mut moved: Vec<KeyCode> = Vec::new();
     for event in events.read() {
-        match event.state {
+        let changed = match event.state {
             ButtonState::Pressed => held.0.insert(event.key_code),
             ButtonState::Released => held.0.remove(&event.key_code),
         };
+        if changed {
+            moved.push(event.key_code);
+        }
     }
     if lost.read().count() > 0 {
         held.0.clear();
@@ -136,6 +143,8 @@ pub fn key_binding_system(
     if !bridge.is_some_and(|b| b.is_running()) {
         return;
     }
+    // One sound a direction a frame, however many inputs a key drives.
+    let (mut on, mut off) = (false, false);
     for (entity, ty, data, drive) in &inputs {
         if !matches!(ty.kind, GateKind::Input { .. }) {
             continue;
@@ -151,7 +160,17 @@ pub fn key_binding_system(
         let value = u64::from(held.0.contains(&key));
         if drive.value != value {
             set.write(SetInputValue { entity, value });
+            if moved.contains(&key) {
+                on |= value != 0;
+                off |= value == 0;
+            }
         }
+    }
+    if on {
+        sfx.play(crate::audio::SoundId::InputOn);
+    }
+    if off {
+        sfx.play(crate::audio::SoundId::InputOff);
     }
 }
 

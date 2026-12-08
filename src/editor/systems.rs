@@ -19,6 +19,7 @@ pub fn handle_connection_creation(
     gates: Query<&GateType>,
     mut selection_events: MessageReader<GateComponentSelectionEvent>,
     game_state: Res<State<crate::GameState>>,
+    mut sfx: crate::audio::Sfx,
 ) {
     if game_state.get() != &crate::GameState::Simulating || !editor_state.connection_mode {
         return;
@@ -30,7 +31,7 @@ pub fn handle_connection_creation(
         match editor_state.connection_source {
             None => {
                 if outs.is_empty() {
-                    feedback.refuse(format!(
+                    feedback.refuse_wire(format!(
                         "{} has no outputs: a wire starts at an output",
                         kind_title(&ty.kind)
                     ));
@@ -38,6 +39,7 @@ pub fn handle_connection_creation(
                 }
                 editor_state.clear_connection();
                 editor_state.connection_source = Some(clicked);
+                sfx.play(crate::audio::SoundId::WireStart);
             }
             Some(source) if source == clicked && editor_state.connection_sink.is_none() => {
                 // A second click on the source picks it as the sink too
@@ -51,7 +53,7 @@ pub fn handle_connection_creation(
             }
             Some(_) => {
                 if ins.is_empty() {
-                    feedback.refuse(format!(
+                    feedback.refuse_wire(format!(
                         "{} has no inputs: a wire ends at an input",
                         kind_title(&ty.kind)
                     ));

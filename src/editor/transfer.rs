@@ -30,7 +30,7 @@ pub struct ExportWorkspace;
 /// of the click.
 pub fn request_import(editor: &mut EditorState) {
     if let Err(err) = file_io::pick_file(IMPORT_PURPOSE, IMPORT_ACCEPT) {
-        editor.status = Some(format!("Cannot open the file chooser: {err}"));
+        editor.fail(format!("Cannot open the file chooser: {err}"));
     }
 }
 
@@ -48,10 +48,10 @@ pub fn export_workspace_system(
     let result = workspace_to_json(&name, &reader.workspace())
         .map_err(|e| e.to_string())
         .and_then(|text| file_io::download(&file, "application/json", text.as_bytes()));
-    editor.status = Some(match result {
-        Ok(()) => format!("Exported \"{name}\" as {file}."),
-        Err(err) => format!("Cannot export \"{name}\": {err}"),
-    });
+    match result {
+        Ok(()) => editor.status = Some(format!("Exported \"{name}\" as {file}.")),
+        Err(err) => editor.fail(format!("Cannot export \"{name}\": {err}")),
+    }
 }
 
 /// Open the workspaces the player picked to import, as unsaved workspaces
@@ -85,7 +85,7 @@ pub fn import_workspace_system(
             ),
             Err(err) => {
                 warn!("{err}");
-                editor.status = Some(err);
+                editor.fail(err);
             }
         }
     }

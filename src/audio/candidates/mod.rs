@@ -4,12 +4,18 @@
 //! The sound report renders them with `--candidates`, puts the variants
 //! of one sound side by side on the audition page (a candidate named
 //! `<sound>.<label>` is a variant of `<sound>`), and compares any of them
-//! with `--compare`. Once one is chosen, copy its spec into
-//! [`SoundId::def`](super::sounds::SoundId::def), bake, and delete the
-//! candidates that lost. See `docs/audio.md`.
+//! with `--compare`. A sound of the game is a candidate that was picked:
+//! [`SoundId::pick`](crate::audio::sounds::SoundId::pick) names it, and the
+//! sound takes its spec and class from here ([`find`]). The other variants
+//! stay, so swapping one is a change of that name and a bake. See
+//! `docs/audio.md`.
 
-use super::sounds::SoundClass;
-use super::synth::{Envelope, Filter, Layer, SoundSpec, Sweep, Wave};
+mod interface;
+mod parts;
+mod wiring;
+
+use crate::audio::sounds::SoundClass;
+use crate::audio::synth::{Envelope, Filter, Layer, SoundSpec, Sweep, Wave};
 
 /// A spec under consideration.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,8 +40,15 @@ impl Candidate {
     }
 }
 
-/// The candidates of the moment. These two show the mechanism: softer
-/// and brighter takes on the placeholder click.
+/// The candidate called `name`, if there is one. The list is built once.
+pub fn find(name: &str) -> Option<&'static Candidate> {
+    static ALL: std::sync::OnceLock<Vec<Candidate>> = std::sync::OnceLock::new();
+    ALL.get_or_init(candidates).iter().find(|c| c.name == name)
+}
+
+/// Every candidate: softer and brighter takes on the placeholder click
+/// (they show the mechanism), then the variants of each sound of the
+/// game by area.
 pub fn candidates() -> Vec<Candidate> {
     let click = |from: f32, to: f32, tau: f32, wave: Wave, cutoff: f32| {
         SoundSpec::new(vec![
@@ -50,7 +63,7 @@ pub fn candidates() -> Vec<Candidate> {
         ])
         .gain(0.3)
     };
-    vec![
+    let mut all = vec![
         Candidate {
             name: "ui_click.soft",
             class: SoundClass::UiTick,
@@ -61,7 +74,11 @@ pub fn candidates() -> Vec<Candidate> {
             class: SoundClass::UiTick,
             spec: click(2400.0, 1700.0, 0.006, Wave::Triangle, 9000.0),
         },
-    ]
+    ];
+    all.extend(wiring::candidates());
+    all.extend(parts::candidates());
+    all.extend(interface::candidates());
+    all
 }
 
 #[cfg(test)]

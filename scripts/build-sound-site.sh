@@ -9,7 +9,7 @@
 # elsewhere), so it can be opened from disk or served from any path; the
 # Pages deploy publishes it as <site>/sounds/. It holds the registered
 # sounds as their specs render now and the candidates
-# (src/audio/candidates.rs). Prints the folder on its last line.
+# (src/audio/candidates/). Prints the folder on its last line.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

@@ -444,6 +444,7 @@ pub fn edit_history_system(
     mut revision: ResMut<WorkspaceRevision>,
     mouse: Option<Res<ButtonInput<MouseButton>>>,
     mut world: HistoryWorld,
+    mut sfx: crate::audio::Sfx,
 ) {
     // Only a load replaces the active circuit: a new history.
     if world.active.is_changed() {
@@ -480,10 +481,22 @@ pub fn edit_history_system(
         return;
     }
     let mut target: Option<Snapshot> = None;
+    // The sound of the last command: the step it took, or that there was
+    // none to take.
+    let mut sound = None;
     for command in requested {
         if let Some(snapshot) = history.step(command) {
             target = Some(snapshot.clone());
+            sound = Some(match command {
+                HistoryCommand::Undo => crate::audio::SoundId::Undo,
+                HistoryCommand::Redo => crate::audio::SoundId::Redo,
+            });
+        } else {
+            sound = Some(crate::audio::SoundId::UndoEmpty);
         }
+    }
+    if let Some(sound) = sound {
+        sfx.play(sound);
     }
     if let Some(target) = target {
         world.restore(&target);

@@ -27,8 +27,8 @@ use uuid::Uuid;
 use crate::camera::{FitView, MAX_WPP, MIN_WPP, scale_for_wpp, visible_world, world_per_pixel};
 use crate::sim::systems::CanvasPointer;
 use crate::sim::{
-    ActiveCircuit, AuthoringFeedback, CircuitLibrary, CreateGate, Demo, GateIdentity, GateKind,
-    GateLabel, GateType, GateValues, RegisterDefinitions, SelectedGate, SimDiagnostics,
+    ActiveCircuit, AuthoringFeedback, CircuitLibrary, CreateGate, Demo, FeedbackTone, GateIdentity,
+    GateKind, GateLabel, GateType, GateValues, RegisterDefinitions, SelectedGate, SimDiagnostics,
     WorkspaceDocument, art, demos,
 };
 use crate::theme::{Family, Palette, Theme};
@@ -419,6 +419,7 @@ fn part_slot(
 ) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(side, side + 3.0), Sense::click_and_drag());
+    crate::audio::ui_sounds::button(&response);
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -626,6 +627,7 @@ pub fn parts_bar_system(
     active: Res<ActiveCircuit>,
     game_state: Res<State<GameState>>,
     challenge: Res<super::challenge::ActiveChallenge>,
+    mut sfx: crate::audio::Sfx,
 ) -> Result {
     if game_state.get() != &GameState::Simulating {
         state.dragging_part = None;
@@ -741,6 +743,7 @@ pub fn parts_bar_system(
             let (rect, response) =
                 ui.allocate_exact_size(egui::vec2(slots, slots + 3.0), Sense::click());
             let on = state.connection_mode;
+            crate::audio::ui_sounds::toggle(&response, on);
             paint_tool_slot(ui, &palette, rect, &response, on);
             if response
                 .on_hover_text("Wire tool (W): click a source part, then a sink")
@@ -789,9 +792,10 @@ pub fn parts_bar_system(
         && let Some(pick) = resolve_slot(&items[i], &mut register, &mut status)
     {
         state.dragging_part = Some(pick);
+        sfx.play(crate::audio::SoundId::PartPickup);
     }
-    if status.is_some() {
-        state.status = status;
+    if let Some(status) = status {
+        state.fail(status);
     }
 
     // Drag and drop onto the canvas.
@@ -1128,6 +1132,7 @@ pub fn signals_card_system(
                         .sense(Sense::click()),
                 )
                 .on_hover_text(if *collapsed { "Show" } else { "Hide" });
+            crate::audio::ui_sounds::button(&title);
             if title.clicked() {
                 toggle_collapsed = true;
             }
@@ -1169,6 +1174,7 @@ pub fn signals_card_system(
                 ui.set_height(row_h - 6.0);
                 let (name_rect, name_resp) =
                     ui.allocate_exact_size(egui::vec2(name_w, row_h - 6.0), Sense::click());
+                crate::audio::ui_sounds::button(&name_resp);
                 let galley = ui.painter().layout(
                     row.name.clone(),
                     FontId::monospace(13.0),
@@ -1281,6 +1287,22 @@ const TOAST_SECS: f32 = 6.0;
 pub struct ToastSlot {
     last: Option<String>,
     age: f32,
+    /// The message came up (new, changed or sent again) in the last
+    /// [`tick`](Self::tick).
+    fresh: bool,
+}
+
+/// The sound of a toast coming up, by what it says: a refusal, a refused
+/// wire, a save, or a notice.
+pub fn toast_sound(tone: FeedbackTone) -> Option<crate::audio::SoundId> {
+    use crate::audio::SoundId;
+    Some(match tone {
+        FeedbackTone::Notice => SoundId::ToastWarning,
+        FeedbackTone::Refused => SoundId::ToastError,
+        FeedbackTone::WireRefused => SoundId::WireRefused,
+        FeedbackTone::Saved => SoundId::SaveOk,
+        FeedbackTone::Silent => return None,
+    })
 }
 
 impl ToastSlot {
@@ -1288,7 +1310,8 @@ impl ToastSlot {
     /// message, `resent` whether it was written again this frame (an
     /// identical message counts as new then), `dt` the frame time.
     pub fn tick(&mut self, message: Option<&String>, resent: bool, dt: f32) -> Option<String> {
-        if resent || message != self.last.as_ref() {
+        self.fresh = resent || message != self.last.as_ref();
+        if self.fresh {
             self.last = message.cloned();
             self.age = 0.0;
         } else {
@@ -1296,10 +1319,19 @@ impl ToastSlot {
         }
         self.last.clone().filter(|_| self.age <= TOAST_SECS)
     }
+
+    /// A message came up in the last [`tick`](Self::tick): the moment of
+    /// its sound.
+    pub fn came_up(&self) -> bool {
+        self.fresh && self.last.is_some()
+    }
 }
 
 /// Above the parts bar: the last authoring message (a refused edit, a
-/// save) and the editor's workspace status, for a few seconds each.
+/// save) and the editor's workspace status, for a few seconds each. A
+/// toast sounds as it comes up, by its kind ([`toast_sound`]): this is
+/// the one place refusals, saves and notices get their sound.
+#[allow(clippy::too_many_arguments)]
 pub fn toast_system(
     mut contexts: EguiContexts,
     theme: Res<Theme>,
@@ -1308,6 +1340,7 @@ pub fn toast_system(
     time: Res<Time>,
     game_state: Res<State<GameState>>,
     mut slots: Local<(ToastSlot, ToastSlot)>,
+    mut sfx: crate::audio::Sfx,
 ) -> Result {
     if game_state.get() != &GameState::Simulating {
         return Ok(());
@@ -1325,6 +1358,22 @@ pub fn toast_system(
     .into_iter()
     .flatten()
     .collect();
+    // The kinds are read (and so reset) whether or not a toast came up:
+    // a kind belongs to the message it was written with.
+    let tone = feedback.bypass_change_detection().take_tone();
+    let failed = state.bypass_change_detection().take_status_failed();
+    if slots.0.came_up()
+        && let Some(sound) = toast_sound(tone)
+    {
+        sfx.play(sound);
+    }
+    if slots.1.came_up() {
+        sfx.play(if failed {
+            crate::audio::SoundId::ToastError
+        } else {
+            crate::audio::SoundId::ToastWarning
+        });
+    }
     if messages.is_empty() {
         return Ok(());
     }
@@ -1361,6 +1410,25 @@ pub fn toast_system(
         state.status = None;
     }
     Ok(())
+}
+
+/// The Library drawer whooshes open and shut, however it was opened or
+/// shut (the file card, its ×, `Esc`, opening a workspace from it).
+pub fn drawer_sound_system(
+    state: Res<EditorState>,
+    game_state: Res<State<GameState>>,
+    mut was_open: Local<bool>,
+    mut sfx: crate::audio::Sfx,
+) {
+    let open = state.library_open;
+    if open != *was_open && game_state.get() == &GameState::Simulating {
+        sfx.play(if open {
+            crate::audio::SoundId::PanelOpen
+        } else {
+            crate::audio::SoundId::PanelClose
+        });
+    }
+    *was_open = open;
 }
 
 /// `Esc`, in order: if a part is armed or being dragged from the parts
@@ -1551,6 +1619,54 @@ mod tests {
             .collect();
         assert_eq!(ids, want);
         assert!(ids.contains(&"cpu_fibonacci"));
+    }
+
+    /// A toast sounds once, as it comes up, by its kind.
+    #[test]
+    fn a_toast_sounds_once_as_it_comes_up_by_its_kind() {
+        use crate::audio::SoundId;
+        let sound = |tone| toast_sound(tone);
+        assert_eq!(sound(FeedbackTone::Refused), Some(SoundId::ToastError));
+        assert_eq!(sound(FeedbackTone::Notice), Some(SoundId::ToastWarning));
+        assert_eq!(sound(FeedbackTone::Saved), Some(SoundId::SaveOk));
+        assert_eq!(sound(FeedbackTone::WireRefused), Some(SoundId::WireRefused));
+        assert_eq!(sound(FeedbackTone::Silent), None);
+        let message = "Cannot load".to_string();
+        let mut slot = ToastSlot::default();
+        slot.tick(None, false, 0.1);
+        assert!(!slot.came_up(), "nothing to say");
+        slot.tick(Some(&message), false, 0.1);
+        assert!(slot.came_up());
+        for _ in 0..1000 {
+            slot.tick(Some(&message), false, 0.1);
+            assert!(!slot.came_up(), "not while it stays, nor when it expires");
+        }
+        // Sent again, or another message: again.
+        slot.tick(Some(&message), true, 0.1);
+        assert!(slot.came_up());
+        let other = "Saved".to_string();
+        slot.tick(Some(&other), false, 0.1);
+        assert!(slot.came_up());
+        // Dismissed: silent.
+        slot.tick(None, false, 0.1);
+        assert!(!slot.came_up());
+        // The kinds: a refusal, a refused wire and a save say so; a
+        // message written without a kind is a notice, and a kind is read
+        // once.
+        let mut feedback = AuthoringFeedback::default();
+        feedback.refuse("no".into());
+        assert_eq!(feedback.take_tone(), FeedbackTone::Refused);
+        feedback.message = Some("Replaced the wire".into());
+        assert_eq!(feedback.take_tone(), FeedbackTone::Notice);
+        feedback.refuse_wire("no".into());
+        assert_eq!(feedback.take_tone(), FeedbackTone::WireRefused);
+        feedback.saved("Saved".into());
+        assert_eq!(feedback.take_tone(), FeedbackTone::Saved);
+        let mut state = EditorState::default();
+        state.fail("Cannot import".into());
+        assert_eq!(state.status.as_deref(), Some("Cannot import"));
+        assert!(state.take_status_failed());
+        assert!(!state.take_status_failed());
     }
 
     #[test]

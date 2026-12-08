@@ -336,7 +336,9 @@ pub fn paint_icon(
 }
 
 /// A chunky button `width` wide whose face content `paint` draws (given
-/// the face rectangle and the text colour).
+/// the face rectangle and the text colour). Every chunky button is made
+/// here, so this is where they get their sounds (a click, and a hover as
+/// the pointer comes on: `audio::ui_sounds`).
 pub fn chunky_button_with(
     ui: &mut Ui,
     palette: &Palette,
@@ -347,6 +349,7 @@ pub fn chunky_button_with(
     let body = EVec2::new(width, 34.0);
     let (rect, response) =
         ui.allocate_exact_size(body + EVec2::new(0.0, BUTTON_EDGE), Sense::click());
+    crate::audio::ui_sounds::button(&response);
     if ui.is_rect_visible(rect) {
         let ink = egui_color(palette.ink);
         let pressed = response.is_pointer_button_down_on();
@@ -450,13 +453,36 @@ pub fn day_night_button(ui: &mut Ui, theme: &Theme) -> Option<ThemeMode> {
         .then_some(other)
 }
 
-/// A small toggle chip (speed, width, tabs): ink-filled when `on`.
+/// A small chip that is one of a choice (speed, width, tabs): ink-filled
+/// when `on`, the chosen one. Choosing it makes the toggle sound;
+/// clicking the chosen one again is silent. For a chip that switches
+/// something on and off, see [`toggle_chip`].
 pub fn chip(ui: &mut Ui, palette: &Palette, text: impl Into<String>, on: bool) -> Response {
     chip_sized(ui, palette, text, on, None)
 }
 
 /// A chip at least `min_width` wide (equal-width chip rows).
 pub fn chip_sized(
+    ui: &mut Ui,
+    palette: &Palette,
+    text: impl Into<String>,
+    on: bool,
+    min_width: Option<f32>,
+) -> Response {
+    let response = paint_chip(ui, palette, text, on, min_width);
+    crate::audio::ui_sounds::choice(&response, on);
+    response
+}
+
+/// A chip that switches something on (`on`, ink-filled) and off: a mute,
+/// a bit. It looks like [`chip`] and sounds on and off.
+pub fn toggle_chip(ui: &mut Ui, palette: &Palette, text: impl Into<String>, on: bool) -> Response {
+    let response = paint_chip(ui, palette, text, on, None);
+    crate::audio::ui_sounds::toggle(&response, on);
+    response
+}
+
+fn paint_chip(
     ui: &mut Ui,
     palette: &Palette,
     text: impl Into<String>,
@@ -904,6 +930,130 @@ pub(crate) mod test_ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One egui frame with the pointer at `at` (if any), pressed or
+    /// released there, drawing `ui`; the interface cues it noted.
+    fn frame(
+        ctx: &egui::Context,
+        at: Option<egui::Pos2>,
+        button: Option<bool>,
+        mut ui: impl FnMut(&mut Ui),
+    ) -> Vec<crate::audio::ui_sounds::UiCue> {
+        let mut events = Vec::new();
+        match at {
+            Some(pos) => {
+                events.push(egui::Event::PointerMoved(pos));
+                if let Some(pressed) = button {
+                    events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+            }
+            None => events.push(egui::Event::PointerGone),
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        test_ui::run(ctx, input, |root| {
+            egui::Area::new(egui::Id::new("sounds"))
+                .fixed_pos(egui::Pos2::ZERO)
+                .show(root.ctx(), |area| ui(area));
+        });
+        crate::audio::ui_sounds::take_noted(ctx)
+    }
+
+    /// The shared widgets note their own sounds: a hover once as the
+    /// pointer comes on (not while it stays, again when it comes back),
+    /// a click when clicked; a choice chip knocks when chosen, a toggle
+    /// chip on and off.
+    #[test]
+    fn the_shared_widgets_note_their_sounds() {
+        use crate::audio::ui_sounds::UiCue;
+        let theme = Theme::default();
+        let palette = theme.palette;
+        let ctx = test_ui::ctx(&theme);
+        let rects = std::cell::Cell::new([egui::Rect::NOTHING; 2]);
+        let clicks = std::cell::Cell::new(0);
+        let mut draw = |ui: &mut Ui| {
+            ui.horizontal(|ui| {
+                let a = chunky_button(ui, &palette, "Step", false);
+                let b = chunky_icon_button(ui, &palette, HudIcon::Pause, false);
+                clicks.set(clicks.get() + usize::from(a.clicked()));
+                rects.set([a.rect, b.rect]);
+            });
+        };
+        assert_eq!(frame(&ctx, None, None, &mut draw), []);
+        let (a, b) = (rects.get()[0].center(), rects.get()[1].center());
+        let away = egui::pos2(700.0, 500.0);
+        // Onto the button: one hover (egui may take a frame to see the
+        // pointer on it), and none while the pointer stays or moves
+        // about on it.
+        let mut cues = frame(&ctx, Some(a), None, &mut draw);
+        cues.extend(frame(&ctx, Some(a), None, &mut draw));
+        assert_eq!(cues, [UiCue::Hover]);
+        for _ in 0..10 {
+            assert_eq!(frame(&ctx, Some(a), None, &mut draw), []);
+        }
+        let nudge = a + egui::vec2(3.0, 2.0);
+        assert_eq!(frame(&ctx, Some(nudge), None, &mut draw), []);
+        assert_eq!(frame(&ctx, Some(nudge), None, &mut draw), []);
+        // Pressed and released on it: one click (and no new hover).
+        assert_eq!(frame(&ctx, Some(a), Some(true), &mut draw), []);
+        assert_eq!(frame(&ctx, Some(a), Some(false), &mut draw), [UiCue::Click]);
+        assert_eq!(clicks.get(), 1);
+        assert_eq!(frame(&ctx, Some(a), None, &mut draw), []);
+        // Onto its neighbour: a hover for that one.
+        let mut cues = frame(&ctx, Some(b), None, &mut draw);
+        cues.extend(frame(&ctx, Some(b), None, &mut draw));
+        cues.extend(frame(&ctx, Some(b), None, &mut draw));
+        assert_eq!(cues, [UiCue::Hover]);
+        // Away and back: a hover again.
+        frame(&ctx, Some(away), None, &mut draw);
+        assert_eq!(frame(&ctx, Some(away), None, &mut draw), []);
+        let mut cues = frame(&ctx, Some(b), None, &mut draw);
+        cues.extend(frame(&ctx, Some(b), None, &mut draw));
+        cues.extend(frame(&ctx, Some(b), None, &mut draw));
+        assert_eq!(cues, [UiCue::Hover]);
+        frame(&ctx, Some(away), None, &mut draw);
+        frame(&ctx, Some(away), None, &mut draw);
+
+        // Chips: a choice knocks when chosen and is silent when it is
+        // the chosen one already; a toggle knocks on and off.
+        for (toggle, on, want) in [
+            (false, false, Some(UiCue::ToggleOn)),
+            (false, true, None),
+            (true, false, Some(UiCue::ToggleOn)),
+            (true, true, Some(UiCue::ToggleOff)),
+        ] {
+            let rect = std::cell::Cell::new(egui::Rect::NOTHING);
+            let mut draw = |ui: &mut Ui| {
+                rect.set(if toggle {
+                    toggle_chip(ui, &palette, "Mute", on).rect
+                } else {
+                    chip(ui, &palette, "60 Hz", on).rect
+                });
+            };
+            frame(&ctx, Some(away), None, &mut draw);
+            let at = rect.get().center();
+            let mut cues = Vec::new();
+            for button in [None, None, Some(true), Some(false), None] {
+                cues.extend(frame(&ctx, Some(at), button, &mut draw));
+            }
+            let mut expected = vec![UiCue::Hover];
+            expected.extend(want);
+            assert_eq!(cues, expected, "toggle {toggle}, on {on}");
+            frame(&ctx, Some(away), None, &mut draw);
+            frame(&ctx, Some(away), None, &mut draw);
+        }
+    }
 
     /// A window position lands on the same physical spot in egui points
     /// at any UI scale: points times the zoom factor give it back.

@@ -119,6 +119,9 @@ pub struct EditorState {
     /// The open workspace's saved copy was deleted: it is saved nowhere
     /// now (applied by [`files::storage_feedback_system`]).
     pub open_unsaved: bool,
+    /// `status` says that something failed ([`EditorState::fail`]): read
+    /// once by the toast, for its sound.
+    pub status_failed: bool,
 }
 
 impl Default for EditorState {
@@ -149,6 +152,7 @@ impl Default for EditorState {
             last_save: None,
             confirm_delete: None,
             open_unsaved: false,
+            status_failed: false,
         }
     }
 }
@@ -167,6 +171,19 @@ impl EditorState {
         self.selected_gate_label = label;
         self.connection_mode = false;
         self.clear_connection();
+    }
+
+    /// Show `message` as the workspace status, as a failure (a status
+    /// written straight to `status` is a notice).
+    pub fn fail(&mut self, message: String) {
+        self.status = Some(message);
+        self.status_failed = true;
+    }
+
+    /// Whether the status is a failure, read once: the next status is a
+    /// notice unless it says otherwise.
+    pub fn take_status_failed(&mut self) -> bool {
+        std::mem::take(&mut self.status_failed)
     }
 
     /// Watch a gate in the Signals card, or stop watching it.
@@ -215,6 +232,7 @@ impl Plugin for EditorPlugin {
                     hud::build_pill_system,
                     hud::signals_card_system,
                     hud::toast_system,
+                    hud::drawer_sound_system.after(editor_ui_system),
                     hud::editor_keys_system,
                     undo::undo_keys_system,
                     chips::selection_card_system,

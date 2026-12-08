@@ -141,16 +141,65 @@ pub struct PendingChipUpdates {
     pub updates: Vec<ChipUpdate>,
 }
 
-/// The last authoring command that was refused, for the editor to show.
+/// What kind of message [`AuthoringFeedback`] holds: the editor shows
+/// them alike and gives each kind its sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FeedbackTone {
+    /// Something to know (a wire was replaced, a chip refreshed).
+    #[default]
+    Notice,
+    /// An edit was refused or failed.
+    Refused,
+    /// A wire was refused (its own sound: it happens while wiring).
+    WireRefused,
+    /// The workspace was saved.
+    Saved,
+    /// Whoever wrote the message made its sound already.
+    Silent,
+}
+
+/// The last authoring message (a refused command, a save, a notice), for
+/// the editor to show.
 #[derive(Resource, Debug, Default)]
 pub struct AuthoringFeedback {
     pub message: Option<String>,
+    /// The kind of `message`, when whoever wrote it said so: set with
+    /// the message by [`refuse`](Self::refuse) and the like, and taken
+    /// by the editor when it shows the message ([`take_tone`]
+    /// (Self::take_tone)), so a message written without one is a
+    /// notice.
+    tone: FeedbackTone,
 }
 
 impl AuthoringFeedback {
     pub(crate) fn refuse(&mut self, message: String) {
         warn!("{message}");
         self.message = Some(message);
+        self.tone = FeedbackTone::Refused;
+    }
+
+    /// Refuse a wire.
+    pub(crate) fn refuse_wire(&mut self, message: String) {
+        self.refuse(message);
+        self.tone = FeedbackTone::WireRefused;
+    }
+
+    /// Refuse something whose sound the caller makes itself.
+    pub(crate) fn refuse_silently(&mut self, message: String) {
+        self.refuse(message);
+        self.tone = FeedbackTone::Silent;
+    }
+
+    /// Say that the workspace was saved.
+    pub(crate) fn saved(&mut self, message: String) {
+        self.message = Some(message);
+        self.tone = FeedbackTone::Saved;
+    }
+
+    /// The kind of the message, read once: the next message is a notice
+    /// unless it says otherwise.
+    pub fn take_tone(&mut self) -> FeedbackTone {
+        std::mem::take(&mut self.tone)
     }
 }
 
@@ -656,10 +705,12 @@ pub fn apply_create_gate_system(
     library: Res<CircuitLibrary>,
     labels: Query<&GateLabel>,
     kinds: Query<&GateType>,
+    mut sfx: crate::audio::Sfx,
 ) {
     let mut taken: Vec<String> = Vec::new();
     // Ports placed by this run of the system: (inputs, outputs).
     let mut placed = (0usize, 0usize);
+    let mut created = false;
     for event in events.read() {
         if active.refuse_edit(&mut feedback) {
             continue;
@@ -741,6 +792,11 @@ pub fn apply_create_gate_system(
         }
         feedback.message = None;
         revision.mark_dirty();
+        created = true;
+    }
+    // One sound, however many parts this frame placed.
+    if created {
+        sfx.play(crate::audio::SoundId::PartPlace);
     }
 }
 
@@ -755,7 +811,9 @@ pub fn apply_create_wire_system(
     mut feedback: ResMut<AuthoringFeedback>,
     gates: Query<(&GateIdentity, &GateType, Option<&GateLabel>)>,
     wires: Query<(Entity, &WireEndpoints)>,
+    mut sfx: crate::audio::Sfx,
 ) {
+    let mut created = false;
     for event in events.read() {
         if active.refuse_edit(&mut feedback) {
             continue;
@@ -767,20 +825,20 @@ pub fn apply_create_wire_system(
                 .map(|(_, t, _)| t)
         };
         let (Some(source), Some(sink)) = (find(event.source_gate), find(event.sink_gate)) else {
-            feedback.refuse("Cannot create wire: gate not found".into());
+            feedback.refuse_wire("Cannot create wire: gate not found".into());
             continue;
         };
         let (Some((_, source_outs)), Some((sink_ins, _))) =
             (library.pins(&source.kind), library.pins(&sink.kind))
         else {
-            feedback.refuse("Cannot create wire: unknown gate pins".into());
+            feedback.refuse_wire("Cannot create wire: unknown gate pins".into());
             continue;
         };
         let (Some(&src_w), Some(&sink_w)) = (
             source_outs.get(usize::from(event.source_pin)),
             sink_ins.get(usize::from(event.sink_pin)),
         ) else {
-            feedback.refuse(format!(
+            feedback.refuse_wire(format!(
                 "Cannot create wire: {} has no output pin {} or {} has no input pin {}",
                 source.kind.display_name(),
                 event.source_pin,
@@ -790,7 +848,7 @@ pub fn apply_create_wire_system(
             continue;
         };
         if src_w != sink_w {
-            feedback.refuse(format!(
+            feedback.refuse_wire(format!(
                 "Cannot create wire: source pin is {src_w} bit(s) wide but sink pin is {sink_w}"
             ));
             continue;
@@ -824,6 +882,10 @@ pub fn apply_create_wire_system(
             replaced_wire_message(&sink.kind, label, event.sink_pin, sink_ins.len())
         });
         revision.mark_dirty();
+        created = true;
+    }
+    if created {
+        sfx.play(crate::audio::SoundId::WireSnap);
     }
 }
 
@@ -864,22 +926,30 @@ pub fn apply_delete_system(
     mut feedback: ResMut<AuthoringFeedback>,
     gates: Query<&GateIdentity>,
     wires: Query<(Entity, &WireEndpoints)>,
+    mut sfx: crate::audio::Sfx,
 ) {
     if (!gate_events.is_empty() || !wire_events.is_empty()) && active.refuse_edit(&mut feedback) {
         gate_events.clear();
         wire_events.clear();
         return;
     }
+    let mut deleted_wires = 0usize;
     for event in wire_events.read() {
         if let Ok((entity, _)) = wires.get(event.entity) {
             commands.entity(entity).despawn();
             revision.mark_dirty();
+            deleted_wires += 1;
         }
     }
+    // The same part named twice (two messages in a frame) is one part.
+    let mut deleted_gates = std::collections::HashSet::new();
     for event in gate_events.read() {
         let Ok(identity) = gates.get(event.entity) else {
             continue;
         };
+        if !deleted_gates.insert(event.entity) {
+            continue;
+        }
         for (wire, ep) in &wires {
             if ep.source_gate == identity.uuid || ep.sink_gate == identity.uuid {
                 commands.entity(wire).despawn();
@@ -887,6 +957,14 @@ pub fn apply_delete_system(
         }
         commands.entity(event.entity).despawn();
         revision.mark_dirty();
+    }
+    // Parts (their wires go with them, silently): one sound for one, a
+    // short capped cascade for several. Else the wires deleted alone:
+    // one sound.
+    if !deleted_gates.is_empty() {
+        sfx.parts_deleted(deleted_gates.len());
+    } else if deleted_wires > 0 {
+        sfx.play(crate::audio::SoundId::WireDelete);
     }
 }
 

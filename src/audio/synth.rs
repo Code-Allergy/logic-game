@@ -320,11 +320,30 @@ pub struct SoundSpec {
     /// Linear level of the whole sound. The rendered peak never exceeds
     /// 1: a mix that would is scaled down to exactly 1 (see [`render`]).
     pub gain: f32,
+    /// For a sound that loops: the seconds at the end of the layers that
+    /// are folded onto the start by a crossfade (see [`render`]). 0 for
+    /// an ordinary sound.
+    pub loop_overlap: f32,
 }
 
 impl SoundSpec {
     pub fn new(layers: Vec<Layer>) -> Self {
-        Self { layers, gain: 1.0 }
+        Self {
+            layers,
+            gain: 1.0,
+            loop_overlap: 0.0,
+        }
+    }
+
+    /// Make the sound loop without a seam: the last `overlap` seconds of
+    /// the layers are crossfaded onto the first `overlap` seconds and cut
+    /// off, so the buffer is `overlap` shorter than the layers and its
+    /// last sample flows into its first. Layers should be steady (no
+    /// attack or release), and tones should hold a whole number of cycles
+    /// over the final length, so the crossfade joins like with like.
+    pub fn looped(mut self, overlap: f32) -> Self {
+        self.loop_overlap = overlap;
+        self
     }
 
     pub fn gain(mut self, gain: f32) -> Self {
@@ -338,6 +357,12 @@ impl SoundSpec {
             .iter()
             .map(|l| l.delay + l.length)
             .fold(0.0, f32::max)
+    }
+
+    /// The length of the rendered buffer in seconds: [`Self::duration`]
+    /// less the loop overlap.
+    pub fn output_duration(&self) -> f32 {
+        (self.duration() - self.loop_overlap.max(0.0)).max(0.0)
     }
 }
 
@@ -365,16 +390,40 @@ pub fn peak(samples: &[f32]) -> f32 {
 /// down, never clipped), and it fades to exactly 0 over its last
 /// [`TAIL_FADE`] seconds.
 pub fn render(spec: &SoundSpec, sample_rate: u32) -> Vec<f32> {
-    let mut out = vec![0.0f32; frames(spec.duration(), sample_rate)];
+    let n = frames(spec.duration(), sample_rate);
+    // Noise and tones are kept apart so a loop can join each the right
+    // way: noise at one place is unlike noise at another (equal power),
+    // a steady tone is the same tone (linear).
+    let mut tones = vec![0.0f32; n];
+    let mut noise = vec![0.0f32; n];
     for layer in &spec.layers {
         let samples = layer.render(sample_rate);
+        let dst = if matches!(layer.wave, Wave::Noise { .. }) {
+            &mut noise
+        } else {
+            &mut tones
+        };
         mix_into(
-            &mut out,
+            dst,
             &samples,
             frames(layer.delay, sample_rate),
             layer.gain * spec.gain,
         );
     }
+    let overlap = frames(spec.loop_overlap, sample_rate).min(n / 2);
+    if overlap > 0 {
+        // Fold the tail onto the head and drop it: the last sample is
+        // followed by what came after it.
+        let keep = n - overlap;
+        for i in 0..overlap {
+            let w = i as f32 / overlap as f32;
+            tones[i] = tones[i] * w + tones[keep + i] * (1.0 - w);
+            noise[i] = noise[i] * w.sqrt() + noise[keep + i] * (1.0 - w).sqrt();
+        }
+        tones.truncate(keep);
+        noise.truncate(keep);
+    }
+    let mut out: Vec<f32> = tones.iter().zip(&noise).map(|(a, b)| a + b).collect();
     for s in &mut out {
         if !s.is_finite() {
             *s = 0.0;
@@ -383,6 +432,9 @@ pub fn render(spec: &SoundSpec, sample_rate: u32) -> Vec<f32> {
     let peak = peak(&out);
     if peak > 1.0 {
         out.iter_mut().for_each(|s| *s /= peak);
+    }
+    if overlap > 0 {
+        return out;
     }
     let fade = frames(TAIL_FADE, sample_rate).min(out.len());
     let n = out.len();

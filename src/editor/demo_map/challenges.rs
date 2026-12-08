@@ -120,6 +120,7 @@ pub(super) fn card(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(format!("{}\n\nDouble-click to open it.", challenge.brief));
+    crate::audio::ui_sounds::button(&response);
     if response.double_clicked() {
         actions.push(Action::OpenChallenge(challenge));
     }

@@ -86,6 +86,7 @@ pub fn multi_select_pointer_system(
     mut multi: ResMut<MultiSelection>,
     mut selected: ResMut<SelectedGate>,
     mut boxed: ResMut<BoxSelect>,
+    mut sfx: crate::audio::Sfx,
 ) {
     let tool_in_hand = editor
         .as_ref()
@@ -105,6 +106,7 @@ pub fn multi_select_pointer_system(
                 Some(entity) => {
                     let primary = multi.toggle(entity, selected.0);
                     selected.set_if_neq(SelectedGate(primary));
+                    sfx.play(crate::audio::SoundId::Select);
                 }
                 None => {
                     *boxed = BoxSelect {
@@ -142,6 +144,8 @@ pub fn multi_select_pointer_system(
             if selected.0.is_none() {
                 selected.0 = inside.first().copied();
             }
+            // One sound for the box, however many parts it took.
+            sfx.play(crate::audio::SoundId::BoxSelect);
         }
     }
     *boxed = BoxSelect::default();
