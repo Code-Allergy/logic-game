@@ -715,3 +715,12 @@ few days but not a redesign.
      net on odd browsers or embeds.
 
    Recommendation: A.
+
+## 12. Decisions (answered 2026-12-08)
+
+1. Message passing only, no `SharedArrayBuffer`; `postcard` and a `serde`
+   feature on `logi-sim` are allowed (`postcard` is the one new dependency).
+2. One worker, compile inline in it.
+3. Whole `Design` snapshot per edit.
+4. Keep simulating when the tab is hidden (existing debt cap).
+5. Keep the in-frame engine as a fallback, with a `?sim=main` switch.
