@@ -169,7 +169,7 @@ pub fn analyze(ws: &WorkspaceDocument) -> Stats {
         }
     };
     flat_counts(&design, &mut stats);
-    stats.depth = Some(depth_of(&design));
+    stats.depth = Some(depth_of(&design, &gate_names(ws, &map)));
     stats.program = program_of(ws, &design, &map);
     stats
 }
@@ -290,9 +290,28 @@ fn add_state(state: &mut StateBits, kind: &NodeKind, n: u64) {
     *field = field.saturating_add(per.saturating_mul(n));
 }
 
+/// The labels of the parts of `ws`, by definition and node.
+fn gate_names(ws: &WorkspaceDocument, map: &DesignMap) -> HashMap<(DefId, NodeId), String> {
+    let mut names = HashMap::new();
+    let docs = std::iter::once(&ws.root).chain(ws.definitions.values().map(|d| &**d));
+    for doc in docs {
+        let (Some(&def), Some(nodes)) = (map.defs.get(&doc.id), map.nodes.get(&doc.id)) else {
+            continue;
+        };
+        for part in &doc.nodes {
+            if let (Some(label), Some(&node)) = (&part.label, nodes.get(&part.id))
+                && !label.is_empty()
+            {
+                names.insert((def, node), label.clone());
+            }
+        }
+    }
+    names
+}
+
 fn program_of(ws: &WorkspaceDocument, design: &Design, map: &DesignMap) -> ProgramResult {
     let start = Instant::now();
-    let program = compiled::compile_design(ws, design, map, &Options::default())
+    let program = compiled::compile_design(ws, design, map, &Options::debug())
         .map_err(|e| e.into_iter().next().unwrap_or_default())?;
     let compile_us = start.elapsed().as_micros() as u64;
     let size = Size::of(&program);
@@ -324,18 +343,20 @@ fn weight(kind: &NodeKind) -> u32 {
         | NodeKind::Extend { .. }
         | NodeKind::Clock { .. }
         | NodeKind::Instance(_) => 0,
+        // A read is one level, though the memory is state.
+        NodeKind::Ram { .. } | NodeKind::Ram2 { .. } => 1,
         k if k.is_state() => 0,
         _ => 1,
     }
 }
 
-/// Whether input `pin` of a node feeds its outputs within a tick.
-fn is_comb_input(kind: &NodeKind, pin: usize) -> bool {
+/// Whether input `pin` of a node feeds its output `out` within a tick.
+fn feeds(kind: &NodeKind, pin: usize, out: usize) -> bool {
     match kind.comb_deps() {
         CombDeps::All => true,
         CombDeps::None | CombDeps::Instance(_) => false,
         CombDeps::Pins(pins) => pins.contains(&(pin as u8)),
-        CombDeps::Diagonal { first } => pin >= first as usize,
+        CombDeps::Diagonal { first } => pin == first as usize + out,
     }
 }
 
@@ -408,16 +429,22 @@ impl<'a> Flat<'a> {
         self.base[ctx as usize] + self.local[&self.ctxs[ctx as usize].def][&node]
     }
 
-    /// The primitive output a net carries, looking through chip ports:
-    /// `None` when nothing drives it.
-    fn source(&self, mut ctx: u32, mut net: NetId) -> Option<(u32, NodeId)> {
-        // Each step moves through one chip boundary.
-        for _ in 0..=self.ctxs.len() {
+    /// The primitive output pin a net carries, looking through chip
+    /// ports: `None` when nothing drives it.
+    fn source(&self, mut ctx: u32, mut net: NetId) -> Option<(u32, NodeId, u8)> {
+        // Each step moves through one chip boundary; a state seen twice is
+        // a loop of pass-throughs.
+        let mut seen: Vec<(u32, NetId)> = Vec::new();
+        loop {
+            if seen.contains(&(ctx, net)) {
+                return None;
+            }
+            seen.push((ctx, net));
             let def = &self.design.defs[self.ctxs[ctx as usize].def];
             let (node, pin) = def.nets.get(net)?.driver;
             match def.nodes[node].kind {
                 NodeKind::Input { .. } => match self.ctxs[ctx as usize].parent {
-                    None => return Some((ctx, node)),
+                    None => return Some((ctx, node, pin)),
                     Some((parent, inst)) => {
                         let index = def.inputs.iter().position(|&n| n == node)?;
                         let pdef = &self.design.defs[self.ctxs[parent as usize].def];
@@ -431,20 +458,31 @@ impl<'a> Flat<'a> {
                     net = (*self.design.defs[child].nodes[out].inputs.first()?)?;
                     ctx = child_ctx;
                 }
-                _ => return Some((ctx, node)),
+                _ => return Some((ctx, node, pin)),
             }
         }
-        None
     }
 }
 
 const NONE: u32 = u32::MAX;
 
 /// The longest combinational path of `design`, by a depth-first search over
-/// the flattened primitives.
-pub fn depth_of(design: &Design) -> Depth {
+/// the output pins of the flattened primitives. `names` are the gates'
+/// labels, by definition and node.
+pub fn depth_of(design: &Design, names: &HashMap<(DefId, NodeId), String>) -> Depth {
     let flat = Flat::new(design);
-    let n = flat.slots.len();
+    // One vertex for each output pin of each node (a node with none, an
+    // output port or a screen, has one for its inputs).
+    let mut out_base: Vec<u32> = Vec::with_capacity(flat.slots.len() + 1);
+    let mut verts: Vec<(u32, u8)> = Vec::new();
+    for (slot, &(ctx, node)) in flat.slots.iter().enumerate() {
+        out_base.push(verts.len() as u32);
+        let def = &design.defs[flat.ctxs[ctx as usize].def];
+        for pin in 0..def.nodes[node].outputs.len().max(1) {
+            verts.push((slot as u32, pin as u8));
+        }
+    }
+    let n = verts.len();
     let mut level = vec![0u32; n];
     let mut pred = vec![NONE; n];
     // 0 unseen, 1 on the stack, 2 done.
@@ -454,66 +492,60 @@ pub fn depth_of(design: &Design) -> Depth {
         let def = &design.defs[flat.ctxs[ctx as usize].def];
         (ctx, node, &def.nodes[node])
     };
+    // The vertices feeding output `pin` of the node in `slot`.
+    let sources = |slot: u32, pin: u8| -> Vec<u32> {
+        let (ctx, _, node) = node_of(slot);
+        (0..node.inputs.len())
+            .filter(|&i| feeds(&node.kind, i, pin as usize))
+            .filter_map(|i| {
+                let (sc, sn, sp) = flat.source(ctx, node.inputs[i]?)?;
+                Some(out_base[flat.slot(sc, sn) as usize] + u32::from(sp))
+            })
+            .collect()
+    };
     let mut best = (0u32, NONE);
     for start in 0..n as u32 {
         if state[start as usize] != 0 {
             continue;
         }
-        // (slot, next input pin to look at)
-        let mut stack: Vec<(u32, usize)> = vec![(start, 0)];
+        // (vertex, its sources, next source to look at)
+        let (slot, pin) = verts[start as usize];
+        let mut stack = vec![(start, sources(slot, pin), 0usize)];
         state[start as usize] = 1;
-        while let Some(&mut (slot, ref mut pin)) = stack.last_mut() {
-            let (ctx, _, node) = node_of(slot);
-            // The next unvisited input a same-tick path runs through.
-            let mut descend = None;
-            while *pin < node.inputs.len() && descend.is_none() {
-                let at = *pin;
-                *pin += 1;
-                if !is_comb_input(&node.kind, at) {
-                    continue;
+        while let Some((v, srcs, next)) = stack.last_mut() {
+            let v = *v;
+            if let Some(&src) = srcs.get(*next) {
+                *next += 1;
+                if state[src as usize] == 0 {
+                    state[src as usize] = 1;
+                    let (slot, pin) = verts[src as usize];
+                    stack.push((src, sources(slot, pin), 0));
                 }
-                let src = node.inputs[at]
-                    .and_then(|net| flat.source(ctx, net))
-                    .map(|(sc, sn)| flat.slot(sc, sn));
-                if src.is_some_and(|s| state[s as usize] == 0) {
-                    descend = src;
-                }
-            }
-            if let Some(src) = descend {
-                state[src as usize] = 1;
-                stack.push((src, 0));
                 continue;
             }
-            // All inputs visited: take the deepest finished source. A
-            // source still on the stack is a loop (the compile reports
-            // it); it is ignored.
-            for at in 0..node.inputs.len() {
-                if !is_comb_input(&node.kind, at) {
-                    continue;
-                }
-                if let Some(net) = node.inputs[at]
-                    && let Some((sc, sn)) = flat.source(ctx, net)
-                {
-                    let src = flat.slot(sc, sn);
-                    if state[src as usize] == 2 {
-                        relax(&mut level, &mut pred, slot, src);
-                    }
+            // All sources visited: take the deepest finished one. One still
+            // on the stack is a loop (the compile reports it); ignored.
+            for &src in srcs.iter() {
+                if state[src as usize] == 2 {
+                    relax(&mut level, &mut pred, v, src);
                 }
             }
-            level[slot as usize] += weight(&node.kind);
-            if level[slot as usize] > best.0 {
-                best = (level[slot as usize], slot);
+            let (slot, _) = verts[v as usize];
+            level[v as usize] += weight(&node_of(slot).2.kind);
+            if level[v as usize] > best.0 {
+                best = (level[v as usize], v);
             }
-            state[slot as usize] = 2;
+            state[v as usize] = 2;
             stack.pop();
         }
     }
     let mut path = Vec::new();
     let mut at = best.1;
     while at != NONE {
-        let (ctx, node_id, node) = node_of(at);
+        let (slot, _) = verts[at as usize];
+        let (ctx, node_id, node) = node_of(slot);
         if weight(&node.kind) > 0 {
-            let def = &design.defs[flat.ctxs[ctx as usize].def];
+            let def_id = flat.ctxs[ctx as usize].def;
             let mut inside = Vec::new();
             let mut c = ctx;
             while let Some((parent, _)) = flat.ctxs[c as usize].parent {
@@ -524,9 +556,10 @@ pub fn depth_of(design: &Design) -> Depth {
             let kind = kind_name(&node.kind);
             path.push(PathStep {
                 inside,
-                name: def
-                    .name_of(node_id)
-                    .map_or_else(|| kind.clone(), str::to_string),
+                name: names
+                    .get(&(def_id, node_id))
+                    .cloned()
+                    .unwrap_or_else(|| kind.clone()),
                 kind,
                 level: level[at as usize],
             });
@@ -540,10 +573,10 @@ pub fn depth_of(design: &Design) -> Depth {
     }
 }
 
-/// Make `slot`'s level at least that of source `src`, remembering the
+/// Make vertex `v`'s level at least that of source `src`, remembering the
 /// source when it is the deepest so far.
-fn relax(level: &mut [u32], pred: &mut [u32], slot: u32, src: u32) {
-    let (s, d) = (src as usize, slot as usize);
+fn relax(level: &mut [u32], pred: &mut [u32], v: u32, src: u32) {
+    let (s, d) = (src as usize, v as usize);
     if pred[d] == NONE || level[s] > level[pred[d] as usize] {
         pred[d] = src;
         level[d] = level[s];
@@ -920,5 +953,133 @@ mod tests {
             assert!(s.program.is_ok(), "{name}: {:?}", s.program);
             assert!(s.state.total() > 0, "{name}");
         }
+    }
+
+    /// A chain of `n` inverters from `from` to a new output called `name`.
+    fn not_chain(d: &mut CircuitDocument, mut from: Uuid, n: usize) -> Uuid {
+        for _ in 0..n {
+            let g = node(d, GateKind::Not { w: 1 }, "inv");
+            d.connect(from, 0, g, 0);
+            from = g;
+        }
+        from
+    }
+
+    #[test]
+    fn each_read_port_of_a_multiport_ram_depends_on_its_own_address() {
+        let mut d = CircuitDocument::new("ram2");
+        let ram = node(
+            &mut d,
+            GateKind::Ram2 {
+                addr_bits: 1,
+                w: 1,
+                reads: 2,
+                mask: false,
+                init: Vec::new(),
+            },
+            "ram",
+        );
+        // Read address 0 comes through three inverters; read address 1 is
+        // a constant, but its data goes through three inverters.
+        let a = node(&mut d, GateKind::Input { w: 1 }, "A");
+        let late = not_chain(&mut d, a, 3);
+        d.connect(late, 0, ram, 3);
+        let k = node(&mut d, GateKind::Const { w: 1, value: 0 }, "k");
+        d.connect(k, 0, ram, 4);
+        let o0 = node(&mut d, GateKind::Output { w: 1 }, "O0");
+        d.connect(ram, 0, o0, 0);
+        let o1 = node(&mut d, GateKind::Output { w: 1 }, "O1");
+        let tail = {
+            let mut from = ram;
+            let mut pin = 1;
+            for _ in 0..3 {
+                let g = node(&mut d, GateKind::Not { w: 1 }, "tail");
+                d.connect(from, pin, g, 0);
+                from = g;
+                pin = 0;
+            }
+            from
+        };
+        d.connect(tail, 0, o1, 0);
+        // Address chain 3 + read 1 = 4; read 1 + tail 3 = 4. Not 7.
+        let s = analyze(&WorkspaceDocument::new(d));
+        assert_eq!(s.depth.unwrap().levels, 4);
+    }
+
+    #[test]
+    fn a_ram_read_is_one_level_like_a_rom_read() {
+        let mut d = CircuitDocument::new("ram");
+        let a = node(&mut d, GateKind::Input { w: 1 }, "A");
+        let ram = node(&mut d, GateKind::Ram { addr_bits: 1, w: 1 }, "ram");
+        let o = node(&mut d, GateKind::Output { w: 1 }, "O");
+        d.connect(a, 0, ram, 0);
+        d.connect(ram, 0, o, 0);
+        let s = analyze(&WorkspaceDocument::new(d));
+        let depth = s.depth.unwrap();
+        assert_eq!(depth.levels, 1);
+        assert_eq!(depth.path[0].kind, "Ram");
+    }
+
+    #[test]
+    fn a_signal_through_many_chips_in_series_is_found() {
+        let mut pass = CircuitDocument::new("pass");
+        let i = node(&mut pass, GateKind::Input { w: 1 }, "I");
+        let o = node(&mut pass, GateKind::Output { w: 1 }, "O");
+        pass.connect(i, 0, o, 0);
+        let mut root = CircuitDocument::new("root");
+        let input = node(&mut root, GateKind::Input { w: 1 }, "In");
+        let mut from = input;
+        for _ in 0..8 {
+            let c = node(
+                &mut root,
+                GateKind::SubCircuit {
+                    definition: pass.id,
+                },
+                "p",
+            );
+            root.connect(from, 0, c, 0);
+            from = c;
+        }
+        let g = node(&mut root, GateKind::Not { w: 1 }, "not");
+        root.connect(from, 0, g, 0);
+        let out = node(&mut root, GateKind::Output { w: 1 }, "Out");
+        root.connect(g, 0, out, 0);
+        let mut ws = WorkspaceDocument::new(root);
+        ws.define(pass);
+        let s = analyze(&ws);
+        assert_eq!(s.depth.unwrap().levels, 1);
+        // The gate is found behind the chips: a depth through them to a
+        // second gate would be 2.
+        let mut again = ws.clone();
+        let last = again
+            .root
+            .nodes
+            .iter()
+            .find(|n| n.label.as_deref() == Some("not"))
+            .unwrap()
+            .id;
+        let second = node(&mut again.root, GateKind::Not { w: 1 }, "second");
+        again.root.connect(last, 0, second, 0);
+        assert_eq!(analyze(&again).depth.unwrap().levels, 2);
+    }
+
+    #[test]
+    fn the_path_names_the_gates_by_their_labels() {
+        let s = analyze_ok(&ripple(1));
+        let path = s.depth.unwrap().path;
+        let names: Vec<&str> = path.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["x1", "a2", "or"]);
+        assert_eq!(path[1].text(), "fa/a2 (And)");
+    }
+
+    #[test]
+    fn the_program_is_compiled_as_the_editor_does() {
+        let ws = ripple(2);
+        let size = Size::of(&compiled::compile(&ws, &Options::debug()).unwrap().program);
+        let s = analyze_ok(&ws);
+        let p = s.program.unwrap();
+        assert_eq!(p.instructions, size.instructions);
+        assert_eq!(p.slots, size.slots);
+        assert_eq!(p.ranks, size.depth);
     }
 }

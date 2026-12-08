@@ -22,7 +22,8 @@ use crate::GameState;
 use crate::sim::stats::{Stats, rate_fraction};
 use crate::sim::systems::format_si_hz;
 use crate::sim::{
-    ActiveCircuit, CircuitReader, SimBridge, SimulationConfig, TickRateMeter, WorkspaceRevision,
+    ActiveCircuit, CircuitReader, LoadedRoot, SimBridge, SimulationConfig, TickRateMeter,
+    WorkspaceRevision,
 };
 use crate::theme::Theme;
 use crate::ui_style::{HudLayout, caption, card, chunky_button, egui_color, heavy};
@@ -71,6 +72,12 @@ impl StatsCache {
         }
     }
 
+    /// Forget everything: another workspace was loaded, so a result and
+    /// a revision number no longer mean what they did.
+    pub fn reset(&mut self) {
+        *self = StatsCache::default();
+    }
+
     /// The state to compute next: the circuit has not changed for
     /// [`SETTLE_SECS`] and no result describes it.
     pub fn wanted(&self) -> Option<StatsKey> {
@@ -99,9 +106,16 @@ pub fn stats_compute_system(
     mut panel: ResMut<StatsPanel>,
     active: Res<ActiveCircuit>,
     revision: Res<WorkspaceRevision>,
+    loaded: Res<LoadedRoot>,
     reader: CircuitReader,
     time: Res<Time>,
 ) {
+    // A workspace was loaded (that resets the revision counter, so the
+    // same key can mean other content): drop the result and any task.
+    if loaded.is_changed() || active.is_changed() {
+        panel.cache.reset();
+        panel.task = None;
+    }
     if !panel.open {
         return;
     }
@@ -386,6 +400,21 @@ mod tests {
         // Undo back to revision 1 is a change too.
         cache.observe(key(1), 0.5);
         assert!(!cache.is_current());
+    }
+
+    #[test]
+    fn a_reload_forgets_the_result_whose_key_comes_back() {
+        let mut cache = StatsCache::default();
+        cache.observe(key(3), 1.0);
+        cache.store(key(3), Arc::new(Stats::default()));
+        assert!(cache.is_current());
+        // Another workspace loads and is edited up to the same revision.
+        cache.reset();
+        assert!(cache.stats().is_none());
+        cache.observe(key(3), 0.0);
+        cache.observe(key(3), 1.0);
+        assert!(!cache.is_current());
+        assert_eq!(cache.wanted(), Some(key(3)));
     }
 
     #[test]
