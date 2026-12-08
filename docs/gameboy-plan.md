@@ -34,8 +34,8 @@ root
 │   └── (in gameboy itself) joypad, serial port, IF/IE, OAM DMA, work RAM,
 │       high RAM, the start-up ROM, the address decode
 ├── cart       cart_rom | cart_mbc1 | cart_mbc3 | cart_mbc5 (same ports)
-├── screen     Screen, Scanline mode, 256 x 256, Gray (the picture is the
-│              160 x 144 corner; the rest stays black)
+├── screen     Screen, Scanline mode, 256 x 256 of memory, Gray, showing
+│              its top-left 160 x 144 (`"visible": [160, 144]`)
 ├── printer    serial_printer: logs the bytes the serial port sends
 └── inputs     reset, and the eight buttons on keyboard keys
 ```
@@ -138,9 +138,11 @@ Dot and line predicates come from two ROMs (`gb_ppu_decode`), the NES's
 Video: `Screen` in Scanline mode with the Gray palette (3 = white, so a
 shade is inverted). The beam gets one sync per visible line at dot 91
 (`vsync` on line 0, `hsync` on the others) and paints black outside the
-picture. The screen component has only power-of-two sizes, so the 160 x
-144 picture is the top-left corner of a 256 x 256 screen (see "Open
-questions").
+picture. The screen component's memory has only power-of-two sides (the
+address of a pixel is y and x side by side), so the PPU writes 256-word
+lines of a 256 x 256 memory; the screen's `visible` part shows only the
+top-left 160 x 144 of it, so the picture fills the display at the LCD's
+aspect ratio.
 
 ### Cartridges
 
@@ -155,10 +157,14 @@ the image. The mapper logic is `gb/rtl/mbc.v`.
 
 `gb/gen/cartridge.py insert <workspace> <file.gb>` reads the header
 (type at $0147, sizes at $0148/$0149), fills the right chip and plugs it
-in. The in-game "load ROM from file" flow being added for the NES
-(`claude/rom-load`) can do the same for `.gb` files: pick the chip by
-header byte $0147, write `rom`, set the two masks, point the root's
-`cart` at it.
+in. The game does the same (`src/editor/gb_cartridge.rs`): with the Game
+Boy workspace open, the Library drawer's "Insert cartridge…" (or a `.gb`
+file dropped on the window) checks the header (the Nintendo logo, the
+header checksum, not a Color-only game, the ROM size against the file,
+the type, the RAM size), refuses the types without a chip by name, fills
+the chip, plugs it in and resets the console. An NES file there, or a
+`.gb` file in the NES console, is refused with the workspace that takes
+it.
 
 The test benches `tb_rom`, `tb_mbc1`, `tb_mbc3`, `tb_mbc5` are the root
 with a known cartridge in the slot: a suite config cannot swap the root's
@@ -218,10 +224,9 @@ cycles in Harte cases, and the `serial` and `image` program kinds.
 
 ## Open questions (product decisions)
 
-- **Screen size.** `Screen` sizes are powers of two, so the picture sits
-  in the corner of a 256 x 256 screen. A `Screen` that shows only a
-  rectangle of its memory (160 x 144) would fix that, here and for the
-  NES (256 x 240); it is an editor change, not a simulator one.
+- **Screen size.** Done: a `Screen` can show only the top-left part of
+  its memory (`visible`), and the Game Boy's shows 160 x 144. The NES
+  (256 x 240) could do the same.
 - **Audio.** Out of scope until the game has an audio output.
 
 ## Where it stands
@@ -283,17 +288,21 @@ guarded regions that run only on a pixel's dot). The first version had
    time) is the Yosys mux trees of `sm83`: a control ROM addressed by
    {opcode, M-cycle}, as the NES CPU's, would shrink them. On the idle
    ticks, the sprite slots could become a line buffer. The two compiler
-   gaps found above (write cones of a `Ram2` whose enable is constant 0;
-   `ReduceAnd` of a concatenation with a constant 0 bit) are worth fixing
-   in `logi-sim` rather than working around in each design.
+   gaps found above are fixed in `logi-sim`: a `ReduceAnd` with a bit
+   known to be 0 (a concatenation with a constant 0 bit, in the base
+   program or in a clock-phase variant) folds to 0, and a RAM write
+   whose enable is constant 0 is dropped with its address and data
+   cones (the phase variants already dropped it). The RTL keeps its
+   forms: a `case` would now fold as well between M-cycles, but the one
+   AND-enable per PPU register is no larger and needs no rebuild of the
+   committed workspace; the zeroed write address and data still pay on
+   the tick with `ce`, where the enable is not a constant but 0 on most
+   M-cycles (a `Mux` arm is what the enable guards skip).
 2. **Mode 3 length and STAT timing**: a real fetcher and FIFO, or at
    least mode 3 lengthened by sprites, window and SCX; then mooneye's
    `ppu` group and mealybug-tearoom.
-3. **In-game ROM loading** for `.gb` files on top of `claude/rom-load`:
-   the steps are `cartridge.py insert`'s (chip by header byte $0147,
-   `rom`/`rom_hi`, the two masks, the root's `cart`).
-4. **Screen**: a `Screen` that shows a rectangle of its memory (160 x
-   144), so the picture is not the corner of a 256 x 256 square.
+3. ~~In-game ROM loading for `.gb` files~~: done (`src/editor/gb_cartridge.rs`).
+4. ~~Screen~~: done, the screen shows 160 x 144 of its 256 x 256 memory.
 5. MBC3's clock, MBC1M, ROMs over 2 MiB (a wider ROM word), battery RAM
    as a saved memory.
 6. The APU, once the game has audio output.

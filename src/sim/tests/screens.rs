@@ -14,6 +14,7 @@ fn screen(mode: ScreenMode, width: u16, height: u16, palette: ScreenPalette) -> 
         height,
         palette,
         scale: 3,
+        visible: None,
     }
 }
 
@@ -94,6 +95,7 @@ fn screens_round_trip_through_both_formats() {
         height: 4,
         palette: ScreenPalette::Mono,
         scale: 4,
+        visible: None,
     }));
     assert!(kinds.contains(&GateKind::Screen {
         mode: ScreenMode::Scanline,
@@ -101,6 +103,7 @@ fn screens_round_trip_through_both_formats() {
         height: 8,
         palette: ScreenPalette::Rgb332,
         scale: 2,
+        visible: None,
     }));
     // Bad sides, scales and parameters are refused.
     let refuse = |params: &str| {
@@ -117,6 +120,137 @@ fn screens_round_trip_through_both_formats() {
     assert!(refuse(r#""mode": "Text", "scale": 0, "width": 16"#).contains("scale"));
     assert!(refuse(r#""mode": "Text", "w": 8, "width": 16"#).contains("no parameter \"w\""));
     assert!(refuse(r#""mode": "Lamp", "width": 16"#).contains("Screen"));
+}
+
+/// A screen that shows part of its memory keeps `visible` through both
+/// formats; a screen without it (every file written before it) saves
+/// exactly as before, with no new key, and the NES console's screen reads
+/// and writes unchanged.
+#[test]
+fn a_visible_part_round_trips_and_older_screens_are_unchanged() {
+    let mut app = app();
+    let part = GateKind::Screen {
+        mode: ScreenMode::Scanline,
+        width: 256,
+        height: 256,
+        palette: ScreenPalette::Gray,
+        scale: 4,
+        visible: Some([160, 144]),
+    };
+    let whole = screen(ScreenMode::Scanline, 256, 256, ScreenPalette::Gray);
+    assert_eq!(part.screen_face(), Some(Vec2::new(640.0, 576.0)));
+    assert_eq!(whole.screen_face(), Some(Vec2::new(768.0, 768.0)));
+    create_gate(&mut app, part.clone(), "lcd");
+    create_gate(&mut app, whole.clone(), "old");
+    let saved = read_back(&mut app);
+    let dir = temp_dir();
+    save_workspace_in(&dir, "parts", &saved).unwrap();
+    let loaded = read_workspace_in(&dir, "parts").unwrap();
+    assert_eq!(loaded, saved);
+    assert!(loaded.root.nodes.iter().any(|n| n.kind == part));
+    assert!(loaded.root.nodes.iter().any(|n| n.kind == whole));
+    std::fs::remove_dir_all(dir).ok();
+    let json = |k: &GateKind| serde_json::to_value(k).unwrap();
+    assert_eq!(json(&part)["visible"], serde_json::json!([160, 144]));
+    assert!(
+        json(&whole).get("visible").is_none(),
+        "not written when unset"
+    );
+    // A screen as older files have it reads with no part.
+    let old: GateKind = serde_json::from_str(
+        r#"{"type": "Screen", "mode": "Scanline", "width": 256, "height": 256,
+            "palette": "Rgb332", "scale": 3}"#,
+    )
+    .unwrap();
+    assert!(matches!(old, GateKind::Screen { visible: None, .. }));
+    assert_eq!(old.screen_pixels(), Some((256, 256)));
+    // The committed NES workspace (a 256 x 256 screen) writes back the
+    // same screen text it was read from.
+    let text = include_str!("../../../nes/workspace/manifest.json");
+    let nes = crate::editor::workspace::parse_workspace_text("nes", text).unwrap();
+    let screen_json = |v: &serde_json::Value| {
+        v["circuits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|c| c["nodes"].as_array().unwrap().iter())
+            .filter(|n| n["kind"]["type"] == "Screen")
+            .map(|n| n["kind"].clone())
+            .collect::<Vec<_>>()
+    };
+    let written = crate::editor::workspace::workspace_to_json("nes", &nes).unwrap();
+    let before = screen_json(&serde_json::from_str(text).unwrap());
+    assert!(!before.is_empty());
+    assert_eq!(
+        screen_json(&serde_json::from_str(&written).unwrap()),
+        before
+    );
+
+    // The Game Boy shows its LCD, 160 x 144, of the 256 x 256 its PPU
+    // writes (lines 256 words apart).
+    let gb = crate::editor::workspace::parse_workspace_text(
+        "gb",
+        include_str!("../../../gb/workspace/manifest.json"),
+    )
+    .unwrap();
+    let lcd = gb
+        .root
+        .nodes
+        .iter()
+        .find(|n| n.label.as_deref() == Some("screen"))
+        .unwrap();
+    assert!(matches!(
+        lcd.kind,
+        GateKind::Screen {
+            mode: ScreenMode::Scanline,
+            width: 256,
+            height: 256,
+            visible: Some([160, 144]),
+            ..
+        }
+    ));
+    assert_eq!(lcd.kind.screen_pixels(), Some((160, 144)));
+
+    // Version 6: `visible` is a parameter like the others.
+    let text = r#"{
+  "format": "gatequest-workspace",
+  "version": 6,
+  "root": "main",
+  "circuits": [
+    {
+      "name": "main",
+      "nodes": [
+        {
+          "name": "lcd",
+          "type": "Screen",
+          "mode": "Scanline",
+          "width": 256,
+          "height": 256,
+          "palette": "Gray",
+          "visible": [160, 144],
+          "at": [0, 0]
+        }
+      ],
+      "wires": []
+    }
+  ]
+}
+"#;
+    let file = source::parse(text).unwrap();
+    let expanded = source::expand(&file, "workspaces/lcd", &Default::default()).unwrap();
+    assert!(expanded.workspace.root.nodes.iter().any(|n| matches!(
+        n.kind,
+        GateKind::Screen {
+            visible: Some([160, 144]),
+            width: 256,
+            ..
+        }
+    )));
+    let bad = text.replace("[160, 144]", "[300, 144]");
+    let err = source::parse(&bad)
+        .and_then(|f| source::expand(&f, "workspaces/bad", &Default::default()).map(|_| ()))
+        .unwrap_err();
+    assert!(err.to_string().contains("visible part"), "{err}");
 }
 
 /// Pins follow the mode; the data width the palette (8 for text).

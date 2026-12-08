@@ -538,6 +538,18 @@ pub fn rebind_instances_except(
     new: &CircuitDocument,
     wired: &HashSet<Uuid>,
 ) -> Vec<String> {
+    rebind_placements(ws, old, new, &|circuit, _| wired.contains(&circuit))
+}
+
+/// [`rebind_instances`], leaving alone the placements `wired` says were
+/// made for the new ports already (given the circuit's id and the
+/// placement's).
+fn rebind_placements(
+    ws: &mut WorkspaceDocument,
+    old: &CircuitDocument,
+    new: &CircuitDocument,
+    wired: &dyn Fn(Uuid, Uuid) -> bool,
+) -> Vec<String> {
     /// Ports as `(label, width)`.
     type Ports = Vec<(String, u8)>;
     let ports = |doc: &CircuitDocument| -> (Ports, Ports) {
@@ -575,11 +587,15 @@ pub fn rebind_instances_except(
     );
     let chip = old.id;
     let mut dropped = Vec::new();
+    let stale = |doc: &CircuitDocument, n: &DocNode| {
+        matches!(n.kind, GateKind::SubCircuit { definition } if definition == chip)
+            && !wired(doc.id, n.id)
+    };
     let mut fix = |doc: &mut CircuitDocument| {
         let instances: HashSet<Uuid> = doc
             .nodes
             .iter()
-            .filter(|n| matches!(n.kind, GateKind::SubCircuit { definition } if definition == chip))
+            .filter(|n| stale(doc, n))
             .map(|n| n.id)
             .collect();
         if instances.is_empty() {
@@ -626,16 +642,9 @@ pub fn rebind_instances_except(
         doc.wires = wires;
         true
     };
-    if !wired.contains(&ws.root.id) {
-        fix(&mut ws.root);
-    }
+    fix(&mut ws.root);
     for def in ws.definitions.values_mut() {
-        if def.id != chip
-            && !wired.contains(&def.id)
-            && def.nodes.iter().any(
-                |n| matches!(n.kind, GateKind::SubCircuit { definition } if definition == chip),
-            )
-        {
+        if def.id != chip && def.nodes.iter().any(|n| stale(def, n)) {
             fix(Arc::make_mut(def));
         }
     }
@@ -957,6 +966,10 @@ struct Expansion {
     copies: HashMap<Uuid, Option<Uuid>>,
     /// Whether each chip has a word-level part at any depth.
     word_parts: HashMap<Uuid, bool>,
+    /// The placements given a copy in this request, as (circuit,
+    /// placement): their wires are on the ports the copy has now, so they
+    /// are not moved when the copy replaces the one the workspace had.
+    placed: HashSet<(Uuid, Uuid)>,
 }
 
 struct Group<'a> {
@@ -1109,6 +1122,7 @@ fn apply_group(
         library,
         mut report,
         new_defs,
+        expansion,
         tests_set,
         tests_removed,
         ..
@@ -1144,7 +1158,9 @@ fn apply_group(
     for (old, new) in replaced {
         report
             .dropped_wires
-            .extend(rebind_instances(ws, &old, &new));
+            .extend(rebind_placements(ws, &old, &new, &|circuit, placement| {
+                expansion.placed.contains(&(circuit, placement))
+            }));
     }
 
     // Stored tests: removals first, then tests set by name, each checked
@@ -1910,6 +1926,7 @@ impl Group<'_> {
                 // A chip with nothing to expand stays as it is.
                 if let Some(copy) = self.gates_copy(definition)? {
                     self.node_mut(id).kind = GateKind::SubCircuit { definition: copy };
+                    self.expansion.placed.insert((self.doc.id, id));
                     self.report.expanded += 1;
                 }
                 continue;

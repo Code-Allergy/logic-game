@@ -1,0 +1,183 @@
+//! The clipboard in the editor: `Ctrl+C` copies the selected parts,
+//! `Ctrl+X` cuts them, `Ctrl+V` pastes, `Ctrl+D` duplicates (`Cmd` on
+//! macOS). The clipboard itself is [`crate::sim::clipboard`].
+//!
+//! The keys act only when the canvas has the keyboard: while a text field
+//! has it they are the field's (egui's own copy and paste, and the
+//! browser's on the web).
+//!
+//! The system clipboard: a copy writes the parts as text (a version 5
+//! workspace) to it through `bevy_egui`'s clipboard, so they can be pasted
+//! into another window of the game, or kept in a file. A paste reads it
+//! back natively, where reading is synchronous; the clipboard checks the
+//! text before anything is pasted. On the web a paste uses the in-game
+//! clipboard only: the canvas keeps the browser from handling its keys,
+//! so there is no paste event, and reading the clipboard from script asks
+//! the player's permission. The write needs a secure page (it is skipped
+//! on others) and the browser may still refuse it; either way the
+//! in-game clipboard has the copy.
+
+use bevy::prelude::*;
+use bevy_egui::EguiContexts;
+
+use crate::GameState;
+use crate::sim::{Clipboard, ClipboardCommand, MultiSelection, SelectedGate};
+
+/// A clipboard key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipboardKey {
+    Copy,
+    Cut,
+    Paste,
+    Duplicate,
+}
+
+/// The clipboard key pressed this frame: `C`, `X`, `V` or `D` with `Ctrl`
+/// or `Cmd`, and neither `Shift` nor `Alt`.
+pub fn shortcut(keys: &ButtonInput<KeyCode>) -> Option<ClipboardKey> {
+    let modifier = keys.any_pressed([
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+        KeyCode::SuperLeft,
+        KeyCode::SuperRight,
+    ]);
+    let other = keys.any_pressed([
+        KeyCode::ShiftLeft,
+        KeyCode::ShiftRight,
+        KeyCode::AltLeft,
+        KeyCode::AltRight,
+    ]);
+    if !modifier || other {
+        return None;
+    }
+    [
+        (KeyCode::KeyC, ClipboardKey::Copy),
+        (KeyCode::KeyX, ClipboardKey::Cut),
+        (KeyCode::KeyV, ClipboardKey::Paste),
+        (KeyCode::KeyD, ClipboardKey::Duplicate),
+    ]
+    .into_iter()
+    .find(|(key, _)| keys.just_pressed(*key))
+    .map(|(_, action)| action)
+}
+
+/// The command for `key` on the selection.
+pub fn command(
+    key: ClipboardKey,
+    selection: Vec<Entity>,
+    system_text: impl FnOnce() -> Option<String>,
+) -> Option<ClipboardCommand> {
+    if key != ClipboardKey::Paste && selection.is_empty() {
+        return None;
+    }
+    Some(match key {
+        ClipboardKey::Copy => ClipboardCommand::Copy(selection),
+        ClipboardKey::Cut => ClipboardCommand::Cut(selection),
+        ClipboardKey::Duplicate => ClipboardCommand::Duplicate(selection),
+        ClipboardKey::Paste => ClipboardCommand::Paste {
+            system_text: system_text(),
+        },
+    })
+}
+
+/// The text on the system clipboard, where it can be read at once.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_system_text(clipboard: Option<&mut bevy_egui::EguiClipboard>) -> Option<String> {
+    clipboard?.get_text()
+}
+
+/// On the web a paste uses the in-game clipboard (see the module docs).
+#[cfg(target_arch = "wasm32")]
+fn read_system_text(_clipboard: Option<&mut bevy_egui::EguiClipboard>) -> Option<String> {
+    None
+}
+
+/// The clipboard keys, ignored while a text field has the keyboard.
+pub fn clipboard_keys_system(
+    mut contexts: EguiContexts,
+    keys: Res<ButtonInput<KeyCode>>,
+    game_state: Res<State<GameState>>,
+    selected: Res<SelectedGate>,
+    multi: Res<MultiSelection>,
+    mut system: Option<ResMut<bevy_egui::EguiClipboard>>,
+    mut commands: MessageWriter<ClipboardCommand>,
+) -> Result {
+    if game_state.get() != &GameState::Simulating {
+        return Ok(());
+    }
+    if contexts.ctx_mut()?.egui_wants_keyboard_input() {
+        return Ok(());
+    }
+    let Some(key) = shortcut(&keys) else {
+        return Ok(());
+    };
+    let selection = multi.all(selected.0);
+    if let Some(command) = command(key, selection, || read_system_text(system.as_deref_mut())) {
+        commands.write(command);
+    }
+    Ok(())
+}
+
+/// Write a copy to the system clipboard.
+pub fn system_clipboard_write_system(
+    mut clipboard: ResMut<Clipboard>,
+    system: Option<ResMut<bevy_egui::EguiClipboard>>,
+) {
+    let Some(text) = clipboard.outgoing.take() else {
+        return;
+    };
+    let Some(mut system) = system else {
+        return;
+    };
+    // On the web the clipboard API is only there on a secure page.
+    #[cfg(target_arch = "wasm32")]
+    if !web_sys::window().is_some_and(|w| w.is_secure_context()) {
+        return;
+    }
+    system.set_text(&text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(held: &[KeyCode], pressed: KeyCode) -> ButtonInput<KeyCode> {
+        let mut keys = ButtonInput::default();
+        for k in held {
+            keys.press(*k);
+        }
+        keys.clear();
+        keys.press(pressed);
+        keys
+    }
+
+    #[test]
+    fn shortcuts() {
+        use ClipboardKey as K;
+        use KeyCode::*;
+        assert_eq!(shortcut(&keys(&[ControlLeft], KeyC)), Some(K::Copy));
+        assert_eq!(shortcut(&keys(&[SuperLeft], KeyX)), Some(K::Cut));
+        assert_eq!(shortcut(&keys(&[ControlRight], KeyV)), Some(K::Paste));
+        assert_eq!(shortcut(&keys(&[SuperRight], KeyD)), Some(K::Duplicate));
+        assert_eq!(shortcut(&keys(&[], KeyC)), None, "a bare C is not copy");
+        assert_eq!(shortcut(&keys(&[ControlLeft, ShiftLeft], KeyC)), None);
+        assert_eq!(shortcut(&keys(&[ControlLeft, AltLeft], KeyV)), None);
+        assert_eq!(shortcut(&keys(&[ControlLeft], KeyZ)), None);
+    }
+
+    #[test]
+    fn copy_needs_a_selection_and_paste_reads_the_system_clipboard() {
+        let e = Entity::from_raw_u32(7).unwrap();
+        assert_eq!(command(ClipboardKey::Copy, vec![], || None), None);
+        assert_eq!(
+            command(ClipboardKey::Copy, vec![e], || panic!("not read")),
+            Some(ClipboardCommand::Copy(vec![e]))
+        );
+        assert_eq!(
+            command(ClipboardKey::Paste, vec![], || Some("text".into())),
+            Some(ClipboardCommand::Paste {
+                system_text: Some("text".into())
+            })
+        );
+    }
+}

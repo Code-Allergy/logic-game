@@ -15,7 +15,9 @@
 //! - a RAM write, masked write or clear whose enable is constant 0 is
 //!   dropped (it would not be taken);
 //! - constant folding (`simplify::fold`) and the usual identities
-//!   (`x & 0`, `x | 0`, `x ^ 0`, a `Mux` with equal arms, ...);
+//!   (`x & 0`, `x | 0`, `x ^ 0`, a `Mux` with equal arms, ...), and a
+//!   reduce-AND of a value with a bit known to be 0 there
+//!   (`simplify::known_zeros`: a concatenation with a clock bit, say);
 //! - dead-code elimination down to what the variant must produce.
 //!
 //! # What a variant must produce
@@ -203,6 +205,14 @@ impl Spec {
         for &(s, v) in &p.consts {
             val[s as usize] = Val::Const(v);
         }
+        // Per instruction result: bits known to be 0 in this variant (an
+        // alias keeps what its own op says: a concatenation with a 0 that
+        // became its low part still has 0 above it).
+        let mut kzero = vec![0u64; n];
+        let kz = |val: &[Val], kzero: &[u64], s: u32| match val[s as usize] {
+            Val::Own | Val::Alias(_) => kzero[s as usize],
+            Val::Const(c) => !c,
+        };
         let opnd = |val: &[Val], s: u32| match val[s as usize] {
             Val::Own => Opnd::Slot(s),
             Val::Alias(t) => Opnd::Slot(t),
@@ -272,12 +282,18 @@ impl Spec {
                         Op::Or | Op::Xor if zero(bb) => of(a, d),
                         Op::Concat if zero(bb) => of(a, d),
                         Op::Shl | Op::ShlV if zero(a) => Val::Const(0),
+                        Op::ReduceAnd if kz(&val, &kzero, i.a) & imm != 0 => Val::Const(0),
                         _ => Val::Own,
                     }
                 };
                 if v == Val::Own {
                     own[idx as usize] = ops;
                 }
+                let by_op = simplify::known_zeros(b.op, &i, imm, &|s| kz(&val, &kzero, s));
+                kzero[d as usize] = match v {
+                    Val::Alias(t) => by_op | kzero[t as usize],
+                    _ => by_op,
+                };
                 val[d as usize] = v;
             }
         }

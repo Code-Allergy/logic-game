@@ -218,6 +218,21 @@ fn a_cartridge_goes_into_the_running_nes_and_resets_it() {
     assert_eq!(app.world().get::<InputDrive>(vertical).unwrap().value, 1);
     assert!(feedback(&app).contains("vertical mirroring"));
 
+    // A Game Boy ROM is not an NES cartridge: nothing changes.
+    hand(
+        &mut app,
+        FileTarget::Cartridge,
+        "tetris.gb",
+        gb_rom(0x00, 2),
+    );
+    settle(&mut app);
+    assert!(
+        feedback(&app).contains("is a Game Boy ROM, and the open workspace is the NES console"),
+        "{}",
+        feedback(&app)
+    );
+    assert_eq!(slot_definition(&mut app), nrom.id);
+
     // Mapper 1 has no cartridge: nothing changes.
     hand(
         &mut app,
@@ -228,4 +243,200 @@ fn a_cartridge_goes_into_the_running_nes_and_resets_it() {
     settle(&mut app);
     assert!(feedback(&app).contains("mapper 1"), "{}", feedback(&app));
     assert_eq!(slot_definition(&mut app), nrom.id);
+}
+
+/// A Game Boy ROM with Libbet's header (taken from the committed
+/// workspace's `cart_rom`), of cartridge type `kind`, `banks` × 16 KiB,
+/// with its size byte and checksum to match.
+fn gb_rom(kind: u8, banks: usize) -> Vec<u8> {
+    use crate::editor::gb_cartridge::{HEADER_END, header_checksum};
+    let ws = crate::editor::workspace::parse_workspace_text(
+        "gb",
+        include_str!("../../../gb/workspace/manifest.json"),
+    )
+    .unwrap();
+    let libbet: Vec<u8> = ws
+        .definitions
+        .values()
+        .find(|d| d.name == "cart_rom")
+        .and_then(|d| {
+            d.nodes.iter().find_map(|n| match &n.kind {
+                GateKind::Rom { contents, .. } if n.label.as_deref() == Some("rom") => {
+                    Some(contents.iter().map(|&w| w as u8).collect())
+                }
+                _ => None,
+            })
+        })
+        .unwrap();
+    let mut rom: Vec<u8> = (0..banks * 16384).map(|i| (i % 253) as u8).collect();
+    rom[..HEADER_END].copy_from_slice(&libbet[..HEADER_END]);
+    rom[0x147] = kind;
+    rom[0x148] = (banks / 2).trailing_zeros() as u8;
+    rom[0x14D] = header_checksum(&rom).unwrap();
+    rom
+}
+
+fn rom_len(doc: &CircuitDocument, label: &str) -> usize {
+    doc.nodes
+        .iter()
+        .find_map(|n| match &n.kind {
+            GateKind::Rom { contents, .. } if n.label.as_deref() == Some(label) => {
+                Some(contents.len())
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_game_boy_rom_goes_into_the_running_game_boy_and_resets_it() {
+    let mut app = app();
+    app.add_plugins(RomLoadPlugin);
+    let ws = crate::editor::workspace::parse_workspace_text(
+        "gb",
+        include_str!("../../../gb/workspace/manifest.json"),
+    )
+    .unwrap();
+    load(&mut app, ws);
+    let cart_rom = def_named(&app, "cart_rom");
+    let mbc1 = def_named(&app, "cart_mbc1");
+    assert_eq!(slot_definition(&mut app), cart_rom.id);
+    run(&mut app, 20);
+    assert!(app.world().resource::<SimBridge>().tick_count() >= 20);
+
+    // MBC1, 128 KiB.
+    let file = gb_rom(0x01, 8);
+    hand(&mut app, FileTarget::Cartridge, "game.gb", file.clone());
+    settle(&mut app);
+    assert!(
+        feedback(&app).starts_with(
+            "Inserted game.gb: \"LIBBET\", type $01, 128 KiB ROM (8 banks), 0 KiB RAM, in \
+             cart_mbc1."
+        ),
+        "{}",
+        feedback(&app)
+    );
+    assert_eq!(slot_definition(&mut app), mbc1.id);
+    let new = def_named(&app, "cart_mbc1");
+    assert_eq!(new.revision, mbc1.revision + 1);
+    assert_eq!(rom_len(&new, "rom"), file.len());
+    assert_eq!(rom_len(&def_named(&app, "cart_rom"), "rom"), 0, "emptied");
+    assert!(app.world().resource::<WorkspaceRevision>().is_dirty());
+    until(&mut app, "the reset", |app| {
+        *app.world().resource::<CartridgeReset>() == CartridgeReset::Idle
+    });
+    let bridge = app.world().resource::<SimBridge>();
+    let running = app.world().resource::<SimDiagnostics>().running_revision;
+    assert_eq!(running, Some(bridge.revision()), "runs the new cartridge");
+    assert_eq!(bridge.tick_count(), 0, "and was reset");
+
+    // A dropped .gb goes into the slot too: back to ROM only.
+    hand(&mut app, FileTarget::Dropped, "small.gb", gb_rom(0x00, 2));
+    settle(&mut app);
+    assert_eq!(slot_definition(&mut app), cart_rom.id);
+    assert_eq!(rom_len(&def_named(&app, "cart_mbc1"), "rom"), 0);
+
+    // An NES cartridge in the Game Boy, an MBC2 game, a file that is no
+    // ROM at all: refused, and the slot keeps its cartridge.
+    for (name, bytes, says) in [
+        (
+            "smb.nes",
+            ines(0, 2, 1, false),
+            "is an NES cartridge (iNES)",
+        ),
+        ("mbc2.gb", gb_rom(0x05, 2), "$05 (MBC2) is not supported"),
+        ("notes.txt", b"hello".to_vec(), "not a Game Boy ROM"),
+    ] {
+        hand(&mut app, FileTarget::Cartridge, name, bytes);
+        settle(&mut app);
+        assert!(feedback(&app).contains(says), "{name}: {}", feedback(&app));
+        assert!(feedback(&app).starts_with(&format!("Cannot insert {name}")));
+        assert_eq!(slot_definition(&mut app), cart_rom.id);
+    }
+}
+
+/// A saved copy of the NES console keeps the cartridge that is not
+/// plugged in. A save writes the definitions the root reaches, and only
+/// the plugged-in cartridge is reached: the other one (the empty MMC3
+/// board of the committed console, or NROM once an MMC3 game is in) was
+/// dropped, and the copy could no longer take a game of that mapper.
+#[test]
+fn a_saved_copy_of_the_nes_keeps_the_cartridge_that_is_not_plugged_in() {
+    use crate::editor::workspace::{read_workspace_in, save_workspace_in};
+    let dir = temp_dir();
+    let mut app = app();
+    app.add_plugins(RomLoadPlugin);
+    let ws = crate::editor::workspace::parse_workspace_text(
+        "nes",
+        include_str!("../../../nes/workspace/manifest.json"),
+    )
+    .unwrap();
+    load(&mut app, ws.clone());
+    let nrom = def_named(&app, "cart_nrom");
+    let mmc3 = def_named(&app, "cart_mmc3");
+    assert_eq!(slot_definition(&mut app), nrom.id);
+
+    // NROM is plugged in: the copy has the empty MMC3 board too, as the
+    // committed file does. (Of the other chips the root does not use, the
+    // test benches and reference models, a save keeps none, as of any
+    // workspace.)
+    let saved = read_back(&mut app);
+    assert_eq!(saved.definitions.get(&mmc3.id), Some(&mmc3));
+    let library = CircuitLibrary {
+        definitions: ws.definitions.clone(),
+    };
+    let mut want = library.reachable_from(&ws.root);
+    assert!(!want.contains_key(&mmc3.id), "MMC3 is not plugged in");
+    want.extend(library.reachable_from(&mmc3));
+    want.insert(mmc3.id, Arc::clone(&mmc3));
+    assert!(want.len() < ws.definitions.len());
+    assert_eq!(
+        saved.definitions, want,
+        "what the root uses, and MMC3 with what it uses"
+    );
+    save_workspace_in(&dir, "nes copy", &saved).unwrap();
+    let copy = read_workspace_in(&dir, "nes copy").unwrap();
+    assert_eq!(copy, saved);
+
+    // The copy, opened in a fresh game, takes an MMC3 game.
+    let mut app = self::app();
+    app.add_plugins(RomLoadPlugin);
+    load(&mut app, copy);
+    hand(
+        &mut app,
+        FileTarget::Cartridge,
+        "big.nes",
+        ines(4, 2, 1, false),
+    );
+    settle(&mut app);
+    assert!(
+        feedback(&app).starts_with("Inserted big.nes: mapper 4 (cart_mmc3)"),
+        "{}",
+        feedback(&app)
+    );
+    assert_eq!(slot_definition(&mut app), mmc3.id);
+
+    // Now NROM is out (emptied): saved again, it is kept, and the copy of
+    // the copy takes an NROM game.
+    let saved = read_back(&mut app);
+    let kept = saved
+        .definitions
+        .get(&nrom.id)
+        .expect("the unplugged NROM board is saved");
+    assert_eq!(kept.name, "cart_nrom");
+    save_workspace_in(&dir, "nes copy", &saved).unwrap();
+    let copy = read_workspace_in(&dir, "nes copy").unwrap();
+    assert_eq!(copy, saved);
+    let mut app = self::app();
+    app.add_plugins(RomLoadPlugin);
+    load(&mut app, copy);
+    hand(&mut app, FileTarget::Dropped, "v.nes", ines(0, 1, 1, true));
+    settle(&mut app);
+    assert!(
+        feedback(&app).starts_with("Inserted v.nes: mapper 0 (cart_nrom)"),
+        "{}",
+        feedback(&app)
+    );
+    assert_eq!(slot_definition(&mut app), nrom.id);
+    std::fs::remove_dir_all(dir).ok();
 }

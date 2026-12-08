@@ -21,6 +21,6 @@ fn the_committed_riscv_workspace_passes_its_stored_tests() {
     // Every chip and the root: none was lost on the way into the file.
     let circuits: std::collections::HashSet<&str> =
         report.results.iter().map(|r| r.circuit.as_str()).collect();
-    assert_eq!(circuits.len(), 30, "{circuits:?}");
-    assert!(report.results.len() >= 57, "{}", report.text());
+    assert_eq!(circuits.len(), 32, "{circuits:?}");
+    assert!(report.results.len() >= 63, "{}", report.text());
 }

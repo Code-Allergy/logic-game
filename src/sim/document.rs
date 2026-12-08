@@ -296,6 +296,78 @@ impl CircuitDocument {
 /// (`docs/save-format.md`, "Stored tests"; run by `crate::mcp::testing`).
 pub type CircuitTests = BTreeMap<Uuid, Vec<serde_json::Value>>;
 
+/// How fast a workspace runs (`docs/save-format.md`, "Tick rate"): a
+/// number of ticks per second, or `"max"`, as fast as the machine goes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TickRate {
+    Hz(f64),
+    Max,
+}
+
+impl TickRate {
+    /// The slowest and fastest paced rates a file may give: the transport
+    /// paces down to 0.1 Hz, and past 10^9 the pacing's arithmetic is
+    /// not meant to go (`"max"` runs unpaced).
+    pub const MIN_HZ: f64 = 0.1;
+    pub const MAX_HZ: f64 = 1e9;
+
+    /// The rate the transport is set to, brought within the range a file
+    /// may hold ([`Self::MIN_HZ`] to [`Self::MAX_HZ`]), so that whatever
+    /// the transport accepted is saved as something that opens again.
+    pub fn of(config: &super::SimulationConfig) -> Self {
+        if config.unlimited_tick_rate || !config.tick_rate.is_finite() {
+            TickRate::Max
+        } else {
+            TickRate::Hz(config.tick_rate.clamp(Self::MIN_HZ, Self::MAX_HZ))
+        }
+    }
+
+    /// Set the transport to this rate (a paced rate keeps "max" off).
+    pub fn apply(self, config: &mut super::SimulationConfig) {
+        match self {
+            TickRate::Hz(hz) => {
+                config.unlimited_tick_rate = false;
+                config.tick_rate = hz;
+            }
+            TickRate::Max => config.unlimited_tick_rate = true,
+        }
+    }
+}
+
+impl Serialize for TickRate {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match *self {
+            TickRate::Hz(hz) => s.serialize_f64(hz),
+            TickRate::Max => s.serialize_str("max"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for TickRate {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Hz(f64),
+            Word(String),
+        }
+        match Raw::deserialize(d)? {
+            Raw::Hz(hz) if (TickRate::MIN_HZ..=TickRate::MAX_HZ).contains(&hz) => {
+                Ok(TickRate::Hz(hz))
+            }
+            Raw::Word(w) if w == "max" => Ok(TickRate::Max),
+            Raw::Hz(hz) => Err(serde::de::Error::custom(format!(
+                "tick_rate {hz} is not between {} and {} ticks a second",
+                TickRate::MIN_HZ,
+                TickRate::MAX_HZ
+            ))),
+            Raw::Word(w) => Err(serde::de::Error::custom(format!(
+                "tick_rate \"{w}\" is neither a number of ticks a second nor \"max\""
+            ))),
+        }
+    }
+}
+
 /// A workspace: the root circuit plus the definitions it (transitively)
 /// instances, and the tests stored with them.
 #[derive(Debug, Clone, PartialEq)]
@@ -305,6 +377,10 @@ pub struct WorkspaceDocument {
     /// Tests of the root and of definitions. An entry whose circuit is
     /// not in the workspace is dropped when it is saved.
     pub tests: CircuitTests,
+    /// The rate it runs at, set when it is opened; `None` leaves the
+    /// transport as it is (a file that does not say, as every file
+    /// written before the rate was stored).
+    pub tick_rate: Option<TickRate>,
 }
 
 impl WorkspaceDocument {
@@ -313,6 +389,7 @@ impl WorkspaceDocument {
             root,
             definitions: HashMap::new(),
             tests: CircuitTests::new(),
+            tick_rate: None,
         }
     }
 

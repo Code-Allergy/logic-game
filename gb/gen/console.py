@@ -147,8 +147,10 @@ def console(cart):
             # One M-cycle per four dots: ce at ticks 3, 7, 11, ...
             {"name": "clk", "type": "Clock", "period": 4, "duty": 1, "phase": 1},
             use("gb", "gameboy"), use("cart", cart), use("printer", "serial_printer"),
+            # 256 x 256 of memory (the PPU's lines are 256 words apart), of
+            # which the screen shows the LCD's 160 x 144.
             {"name": "screen", "type": "Screen", "mode": "Scanline", "width": 256, "height": 256,
-             "palette": "Gray", "scale": 3},
+             "palette": "Gray", "scale": 4, "visible": [160, 144]},
         ]},
         {"wire": [
             ["clk", "gb.ce"], ["reset", "gb.res", "cart.res"],

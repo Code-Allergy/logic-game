@@ -350,22 +350,29 @@ const FILE_PATH_MIN: f32 = 40.0;
 /// The Library button keeps its word while the text keeps this much.
 const FILE_TEXT_WITH_LIBRARY_WORD: f32 = 200.0;
 
-/// The NES console's cartridge in the Library drawer: what is plugged
-/// in, and "Insert cartridge…" (a picker in the browser, a typed path
-/// natively; see [`romload`]).
+/// The console's cartridge in the Library drawer (NES or Game Boy): what
+/// is plugged in, and "Insert cartridge…" (a picker in the browser, a
+/// typed path natively; see [`romload`]).
 fn cartridge_ui(
     ui: &mut egui::Ui,
     palette: &crate::theme::Palette,
+    console: &romload::Slot,
     plugged: String,
     editable: bool,
     at_root: bool,
     editor_state: &mut EditorState,
 ) {
-    ui.label(caption(palette, "NES cartridge"));
+    let gb = matches!(console, romload::Slot::Gb(_));
+    ui.label(caption(palette, console.caption()));
     ui.label(plugged);
     let can = editable && at_root;
-    let hint = "An iNES file (.nes), mapper 0 (NROM) or 4 (MMC3). It replaces the \
-                cartridge's ROM, plugs in the cartridge for its mapper, and resets the console.";
+    let hint = if gb {
+        "A Game Boy ROM (.gb): ROM only, MBC1, MBC3 or MBC5, up to 2 MiB. It replaces the \
+         cartridge's ROM, plugs in the cartridge chip for its type, and resets the console."
+    } else {
+        "An iNES file (.nes), mapper 0 (NROM) or 4 (MMC3). It replaces the cartridge's ROM, \
+         plugs in the cartridge for its mapper, and resets the console."
+    };
     #[cfg(target_arch = "wasm32")]
     if ui
         .add_enabled(can, egui::Button::new("Insert cartridge…"))
@@ -389,7 +396,11 @@ fn cartridge_ui(
         }
         ui.add(
             egui::TextEdit::singleline(&mut editor_state.cartridge_path)
-                .hint_text("path/to/game.nes")
+                .hint_text(if gb {
+                    "path/to/game.gb"
+                } else {
+                    "path/to/game.nes"
+                })
                 .desired_width(f32::INFINITY),
         );
     });
@@ -399,6 +410,8 @@ fn cartridge_ui(
         "Copy the workspace to change its cartridge."
     } else if !at_root {
         "Go back to the root circuit to insert a cartridge."
+    } else if gb {
+        "ROM only, MBC1, MBC3 or MBC5; the console resets. Or drop a .gb file on the window."
     } else {
         "Mapper 0 or 4; the console resets. Or drop a .nes file on the window."
     };
@@ -694,8 +707,8 @@ pub fn editor_ui_system(
     let mut open_map = false;
     let mut open_challenge = None;
     let table = views.definition_table(&library);
-    // The NES console's cartridge slot, for the drawer (looked for only
-    // while it is open).
+    // The console's cartridge slot (NES or Game Boy), for the drawer
+    // (looked for only while it is open).
     let console = if editor_state.library_open {
         romload::console_of(
             views
@@ -905,6 +918,7 @@ pub fn editor_ui_system(
                 cartridge_ui(
                     ui,
                     &palette,
+                    console,
                     console.describe(&library),
                     !active.read_only,
                     views.view.is_root(),
@@ -1115,6 +1129,8 @@ pub fn editor_ui_system(
                 "Space: run or pause",
                 "Delete: delete the selected part(s)",
                 "Ctrl+G: make a chip of the selected parts",
+                "Ctrl+C / Ctrl+X: copy / cut the selected parts · Ctrl+V: paste · \
+                 Ctrl+D: duplicate",
                 "W: wire tool (click source, then sink, choose pins)",
                 "F: fit the circuit · R: reset to tick 0",
                 "Esc: drop the armed part or wire tool, else deselect",

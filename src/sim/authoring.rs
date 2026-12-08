@@ -103,6 +103,29 @@ impl WorkspaceRevision {
 #[derive(Resource, Debug, Clone, Default)]
 pub struct WorkspaceTests(pub super::document::CircuitTests);
 
+/// The simulation rate of the open workspace, saved with it
+/// (`docs/save-format.md`, "Tick rate"): the one it was loaded with
+/// (`None` when its file sets none), then whatever the player sets on the
+/// transport ([`record_tick_rate_system`]).
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct WorkspaceTickRate(pub Option<super::document::TickRate>);
+
+/// A change of the transport's rate is the open workspace's rate from
+/// then on. Runs before [`load_workspace_system`], so a change made in
+/// the frame before a load goes to the workspace it was made in; a
+/// load's own change of the rate is the rate it already recorded.
+pub fn record_tick_rate_system(
+    config: Res<super::SimulationConfig>,
+    mut rate: ResMut<WorkspaceTickRate>,
+) {
+    if config.is_changed() && !config.is_added() {
+        let now = Some(super::document::TickRate::of(&config));
+        if rate.0 != now {
+            rate.0 = now;
+        }
+    }
+}
+
 /// The revision and content hash of the root circuit as it was loaded, so
 /// that a saved root (placed elsewhere as a chip) carries a revision that
 /// grows when it is edited: [`CircuitReader::root_document`] gives the
@@ -502,6 +525,7 @@ pub struct CircuitReader<'w, 's> {
     pub active: Res<'w, ActiveCircuit>,
     loaded: Option<Res<'w, LoadedRoot>>,
     tests: Option<Res<'w, WorkspaceTests>>,
+    tick_rate: Option<Res<'w, WorkspaceTickRate>>,
     pub library: Res<'w, CircuitLibrary>,
     pub view: Res<'w, CircuitView>,
     open: DocumentQueries<'w, 's>,
@@ -534,11 +558,17 @@ impl CircuitReader<'_, '_> {
         doc
     }
 
-    /// The root circuit plus every definition it instances. Edits made in an
+    /// The root circuit plus every definition it instances and, in the NES
+    /// console, the cartridge chips that are not plugged in
+    /// ([`crate::editor::cartridge::spare_cartridges`]). Edits made in an
     /// open view are already in the library.
     pub fn workspace(&self) -> WorkspaceDocument {
         let mut root = self.root_document();
-        let definitions = self.library.reachable_from(&root);
+        let mut definitions = self.library.reachable_from(&root);
+        definitions.extend(crate::editor::cartridge::spare_cartridges(
+            &root,
+            &self.library,
+        ));
         if definitions.contains_key(&root.id) {
             // Cannot happen through the editor (recursion is refused), but
             // keep ids unique if it does.
@@ -552,6 +582,7 @@ impl CircuitReader<'_, '_> {
                 .as_deref()
                 .map(|t| t.0.clone())
                 .unwrap_or_default(),
+            tick_rate: self.tick_rate.as_deref().and_then(|r| r.0),
         };
         workspace.tests = workspace.kept_tests();
         workspace
@@ -1298,6 +1329,10 @@ pub fn load_workspace_system(
     mut loaded: ResMut<LoadedRoot>,
     mut pending: ResMut<PendingChipUpdates>,
     mut tests: ResMut<WorkspaceTests>,
+    (tick_rate, config): (
+        Option<ResMut<WorkspaceTickRate>>,
+        Option<ResMut<super::SimulationConfig>>,
+    ),
     gates: Query<Entity, (With<GateIdentity>, Allow<Disabled>)>,
     wires: Query<Entity, (With<WireIdentity>, Allow<Disabled>)>,
 ) {
@@ -1305,6 +1340,17 @@ pub fn load_workspace_system(
         return;
     };
     tests.0 = event.workspace.tests.clone();
+    // The workspace's rate, if its file sets one; otherwise the transport
+    // stays as it is (and is what a save of it then records only if the
+    // player changes it).
+    if let Some(mut r) = tick_rate {
+        r.set_if_neq(WorkspaceTickRate(event.workspace.tick_rate));
+    }
+    if let (Some(rate), Some(mut config)) = (event.workspace.tick_rate, config)
+        && super::document::TickRate::of(&config) != rate
+    {
+        rate.apply(&mut config);
+    }
     // Close any subcircuit view; parked root entities go too.
     if !view.is_root() {
         view.reset();

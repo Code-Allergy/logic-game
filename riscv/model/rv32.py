@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""A reference model of the `riscv` computer: RV32I and the memory map of
+"""A reference model of the `riscv` computer: RV32IM and the memory map of
 docs/riscv-plan.md, tick for tick (a load from the program ROM takes two
-ticks, `TICKS` and `RANDOM` step every tick).
+ticks, a multiply or divide takes 34, `TICKS` and `RANDOM` step every
+tick).
 
     python3 riscv/model/rv32.py program.bin [--max N] [--trace out.log]
         [--keys N | --press TICK:KEYS,TICK:KEYS,...] [--screen out.png] [--terminal]
@@ -13,7 +14,7 @@ holds the buttons KEYS (the bits of the `KEYS` register) from each TICK
 on; `--screen` writes the screen as a PNG and `--terminal` prints the
 terminal when the run ends.
 
-The pure functions (`imm`, `alu`, `branch_taken`, `load_value`,
+The pure functions (`imm`, `alu`, `muldiv`, `branch_taken`, `load_value`,
 `store_lanes`) are also what the chip tests are generated from
 (riscv/gen/).
 """
@@ -72,6 +73,33 @@ def alu(op, a, b, sub=0, arith=0):
     if op == 6:
         return a | b
     return a & b
+
+
+MULDIV_TICKS = 34  # one to load, 32 steps, one to hand over the result
+
+
+def muldiv(funct3, a, b):
+    """The M extension: `funct3` 0 MUL, 1 MULH, 2 MULHSU, 3 MULHU, 4 DIV,
+    5 DIVU, 6 REM, 7 REMU; `a` is rs1, `b` is rs2, as 32-bit values."""
+    sa, sb = sx(a, 32), sx(b, 32)
+    if funct3 == 0:
+        return a * b & M32
+    if funct3 == 1:
+        return (sa * sb) >> 32 & M32
+    if funct3 == 2:
+        return (sa * b) >> 32 & M32
+    if funct3 == 3:
+        return a * b >> 32
+    if funct3 in (4, 6):  # signed: the quotient truncates toward zero
+        if b == 0:
+            return M32 if funct3 == 4 else a
+        if sa == -(1 << 31) and sb == -1:  # overflow: the quotient wraps, the remainder is 0
+            return a if funct3 == 4 else 0
+        q = abs(sa) // abs(sb) * (1 if (sa < 0) == (sb < 0) else -1)
+        return q & M32 if funct3 == 4 else (sa - q * sb) & M32
+    if b == 0:
+        return M32 if funct3 == 5 else a
+    return a // b if funct3 == 5 else a % b
 
 
 def branch_taken(funct3, a, b):
@@ -186,7 +214,10 @@ class Machine:
         elif op == 0b00100:
             value = alu(f3, rs1, imm(inst, "I"), 0, f7b5)
         elif op == 0b01100:
-            value = alu(f3, rs1, rs2, f7b5, f7b5)
+            if bits(inst, 31, 25) == 1:
+                value, extra = muldiv(f3, rs1, rs2), MULDIV_TICKS - 1
+            else:
+                value = alu(f3, rs1, rs2, f7b5, f7b5)
         elif op != 0b00011:  # FENCE does nothing; anything else stops the machine
             self.halted = True
             self._advance()

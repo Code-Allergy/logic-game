@@ -21,8 +21,9 @@ python3 riscv/gen/rom.py install       # copies riscv/workspace to .gatequest/wo
 GATEQUEST_DATA_DIR=.gatequest cargo run --release
 ```
 
-Open the workspace `riscv`, set the tick rate (the "…" chip of the
-transport) to **1000000**, and press Run. Snake is in the ROM:
+Open the workspace `riscv` and press Run: it opens at 1 MHz, the rate
+it is saved with (the "…" chip of the transport shows it). Snake is in
+the ROM:
 
 | Key | Button |
 |---|---|
@@ -43,13 +44,15 @@ workspaces.
 
 ## How the CPU works, chip by chip
 
-The CPU implements **RV32I**, the base instruction set of RISC-V: 32
-registers of 32 bits (`x0` is always 0), and 37 instructions that add,
-compare, shift, load, store, branch and jump. Every instruction is one
-32-bit word.
+The CPU implements **RV32IM**: **RV32I**, the base instruction set of
+RISC-V (32 registers of 32 bits, `x0` always 0, and 37 instructions that
+add, compare, shift, load, store, branch and jump), and the **M**
+extension, eight instructions that multiply and divide. Every instruction
+is one 32-bit word.
 
 It is a **single-cycle** CPU: each tick it reads one instruction and does
-all of it. Nothing is remembered between instructions except the
+all of it (all but a multiply or divide, which holds the CPU for 34
+ticks: [below](#muldiv-and-negate_if)). Nothing is remembered between instructions except the
 registers, the memory and the program counter. Open the chip `cpu` and
 read it left to right:
 
@@ -105,7 +108,8 @@ are `0000011`, and so on:
 | `is_load` | `0000011` | LB LH LW LBU LHU |
 | `is_store` | `0100011` | SB SH SW |
 | `is_op_imm` | `0010011` | ADDI SLTI SLTIU XORI ORI ANDI SLLI SRLI SRAI |
-| `is_op` | `0110011` | ADD SUB SLL SLT SLTU XOR SRL SRA OR AND |
+| `is_op` | `0110011` | ADD SUB SLL SLT SLTU XOR SRL SRA OR AND, and the M extension |
+| `is_muldiv` | `0110011` and `funct7 = 0000001` | MUL MULH MULHSU MULHU DIV DIVU REM REMU |
 | `is_fence` | `0001111` | FENCE (does nothing here) |
 
 `alt` is bit 30, the one bit of `funct7` that matters: it turns ADD into
@@ -165,6 +169,57 @@ All eight are computed every tick and a tree of muxes (`pick_0_to_1` ...
 - **`comparator`** gives `eq`, `lt` and `ltu`. Signed order is unsigned
   order with the sign bits flipped, so `lt` is the same comparison after
   an XOR with `0x80000000`. Branches read these flags.
+
+### `muldiv` and `negate_if`
+
+The M extension (`funct7 = 1` on the register-arithmetic opcode) is a
+unit of its own beside the ALU. A multiplier or divider that finished in
+one tick would be a long chain of adders (a 32 x 32 multiply is 32 of
+them) and would make every tick of the whole computer pay for it; this
+one works one bit a tick and holds the CPU while it does, like the
+program ROM's second tick. It is small enough to read, and you can watch
+it work by stepping the simulation.
+
+`funct3` says which instruction (`kind`, a table of eight lines):
+
+| `funct3` | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|---|
+| | MUL | MULH | MULHSU | MULHU | DIV | DIVU | REM | REMU |
+| result | low word | high word | high word | high word | quotient | quotient | remainder | remainder |
+| `rs1` / `rs2` | | signed / signed | signed / unsigned | unsigned | signed | unsigned | signed | unsigned |
+
+The unit works on **magnitudes** and fixes the signs before and after:
+`magnitude_a` and `magnitude_b` (`negate_if`: x, or minus x) turn the
+signed operands into positive numbers, and `lo_fixed` and `hi_fixed`
+negate the answer when it should be negative. A negative number is its
+inverted bits plus 1; the 64-bit product is negated as two halves, the
+carry of the lower one going into the upper.
+
+Two 32-bit registers, `hi` and `lo`, and one adder (`step`, the ALU's
+`adder`) do both jobs:
+
+- **multiply.** `{hi, lo}` starts as `{0, |rs1|}`. Each step adds `|rs2|`
+  to `hi` if the lowest bit of `lo` is 1, then shifts the 33-bit sum and
+  `lo` one place right. After 32 steps `{hi, lo}` is the 64-bit product.
+- **divide**, restoring. `{hi, lo}` starts the same. Each step shifts
+  both one place left and subtracts `|rs2|` from `hi`; if that fits
+  (`take`), `hi` keeps the difference and a 1 enters `lo` from the right,
+  otherwise `hi` is left as it was and a 0 enters. After 32 steps `lo` is
+  the quotient and `hi` the remainder.
+
+`count` counts the ticks: 0 loads, 1 to 32 step, 33 hands over the result.
+While the count is below 33 `busy` is 1; the CPU's `go` gate joins it with
+`ready`, so `pc` and the registers stay put, and the same instruction (and
+the same `rs1` and `rs2`, which nothing latches) is there next tick. On
+tick 33 `busy` falls, the CPU writes the result into `rd` and moves on, and
+the count returns to 0. A multiply or divide thus takes **34 ticks**.
+
+The special cases of the specification need nothing extra. Dividing by 0
+makes every step "fit", so the quotient is all ones and the remainder the
+dividend; `quotient_sign` is held off when `rs2` is 0 so that the
+quotient stays all ones. The one overflow, -2^31 / -1, has the magnitude
+2^31 and the sign of a positive result, which is 0x80000000 again, with
+remainder 0.
 
 ### `branch_unit`
 
@@ -298,9 +353,12 @@ Things to know:
 
 - There is no C library: no `printf`, no `malloc`. `memcpy`, `memset`
   and `memmove` exist (`rt/libc.c`).
-- RV32I has no multiply or divide instruction. `*`, `/` and `%` work (the
-  compiler calls loops in `rt/libc.c`), but each costs a hundred ticks or
-  more unless one side is a constant the compiler can turn into shifts.
+- `*`, `/` and `%` use the M extension's instructions when a program is
+  built for `rv32im` (`riscv/sw/build.sh` does so when one of the first
+  five lines of the source says `arch: rv32im`, as `primes.c` does): 34
+  ticks each. Built for plain `rv32i`, the compiler calls the loops of
+  `rt/libc.c` instead, a hundred ticks or more, unless one side is a
+  constant it can turn into shifts.
 - The stack starts at the top of RAM and grows down; globals start at the
   bottom. 64 KiB is all there is.
 - Returning from `main` stops the machine: `halted` lights up.
@@ -319,23 +377,33 @@ Things to know:
 | `hello.c` | text on the terminal |
 | `hello_rs.rs` | the same idea in Rust |
 | `selftest.c` | checks loads, stores, arithmetic and the devices; the root circuit's stored test runs it |
+| `primes.c` | `rv32im`: the primes below 100 by trial division, the digits of 355/113 by long division, a 64-bit product from `mul` and `mulhu` |
+| `mtest.c` | `rv32im`: the M extension's edge cases (division by zero, -2^31 / -1, high halves of every mix of signs, 34 ticks) with the expected values written out by hand |
 
 `riscv/sw/build.sh` builds them all.
 
 ## Speed
 
-The whole computer compiles to 223 simulator instructions per tick, and
-a tick is a CPU instruction. Measured with `engine_bench` (the JIT, one
+The whole computer compiles to 290 simulator instructions per tick (223
+before the M extension: the unit added 67, 30%), and a tick is a CPU
+instruction. Measured with `engine_bench` (the JIT, one
 thread of a shared 4-core x86 machine, `cargo run -p logi-sim --release
 --features jit --example engine_bench -- riscv/workspace`):
 
 | | |
 |---|---|
-| unlimited rate ("Max") | 19 to 22 million ticks a second (about 24 million per CPU-second): a 20 MIPS RISC-V |
-| paced at the nominal 1 MHz | 1.00 million ticks a second, using 6% of one core |
+| unlimited rate ("Max") | 13 to 15 million ticks a second (the same machine ran the RV32I-only computer at 15 to 17 in the same session): a 13 MIPS RISC-V, 12% slower than before |
+| paced at the nominal 1 MHz | 1.00 million ticks a second, using about 7% of one core |
 
-So the nominal 1 MHz clock holds with a factor of twenty to spare, and
-the games run as they were timed:
+A multiply or divide takes 34 ticks, in any program, against 100 to 250
+for the runtime's loops: a loop of 100 divisions and 100 multiplications
+takes 7 831 ticks built for `rv32im` and 46 341 for `rv32i`. The unit
+holds the CPU, it does not slow the others: an instruction that is not a
+multiply or divide still takes one tick.
+
+The 1 MHz clock holds with a factor of ten to spare. (The numbers below
+are from before the M extension; the games do not multiply or divide.)
+The games run as they were timed:
 
 | Program | At 1 MHz | At "Max" |
 |---|---|---|
@@ -358,8 +426,10 @@ saved workspaces: the copy `rom.py install` gave you is yours to edit.
 - Every chip stores its own tests (the ALU against a table from a
   reference model, the decoder on every class, and so on): the MCP
   server's `test` runs them.
-- The official RISC-V instruction tests (`riscv-tests`, `rv32ui`) run on
-  the whole computer: `riscv/tests/README.md`.
+- The official RISC-V instruction tests (`riscv-tests`, `rv32ui` and
+  `rv32um`) run on the whole computer: `riscv/tests/README.md`. `muldiv`
+  also has its own stored test of 120 operations on the edge cases and
+  random operands, and `mtest` and `primes` run on the whole computer.
 - `riscv/tests/games.py` plays the two games on the model and checks the
   cases a casual game misses.
 - `riscv/model/rv32.py` is a reference model of the machine in Python. It
