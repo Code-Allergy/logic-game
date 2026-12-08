@@ -344,16 +344,15 @@ pub fn warnings(m: &Metrics, class: Option<SoundClass>) -> Vec<String> {
             m.first_sample
         ));
     }
-    // A bed loops, so its last sample is not meant to be 0 (the seam is
-    // checked where the bed is made).
-    if m.last_sample.abs() > 0.005 && class != Some(SoundClass::Ambient) {
+    // A bed's file is a preview faded at both ends, so this holds for
+    // beds too.
+    if m.last_sample.abs() > 0.005 {
         out.push(format!(
             "abrupt end: the last sample is {:+.3} (click risk)",
             m.last_sample
         ));
     }
-    // A bed is a loop: it is meant to end as loud as it began.
-    if m.decay_20_ms.is_none() && class != Some(SoundClass::Ambient) {
+    if m.decay_20_ms.is_none() {
         out.push("cut off: it ends within 20 dB of its peak".to_string());
     }
     if m.above_12k > 0.10 {
