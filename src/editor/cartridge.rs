@@ -21,7 +21,9 @@
 //! instancing a cartridge chip, where a cartridge chip is a definition
 //! named for its mapper that also has the memories (and, for MMC3, the
 //! masks) of the right kinds and sizes. Everything here works on
-//! documents; the editor applies the result ([`super::romload`]).
+//! documents; the editor applies the result ([`super::romload`]). A save
+//! of the console keeps the cartridge chip that is not plugged in
+//! ([`spare_cartridges`]), so a saved copy takes a ROM of either mapper.
 
 use std::sync::Arc;
 
@@ -228,6 +230,39 @@ pub fn find_console<'a>(
     })
 }
 
+/// The cartridge chips of the NES console in `root` that are not plugged
+/// into its slot, with the definitions they use, from `library`; empty
+/// when `root` is not the console.
+///
+/// A workspace is saved with the definitions its root reaches, and only
+/// the plugged-in cartridge is reached from the root: the other one (the
+/// empty MMC3 cartridge of the committed console, or NROM with its ROM
+/// image once an MMC3 game was inserted) would be dropped, and the saved
+/// copy could no longer take a ROM of that mapper. A save adds these.
+pub fn spare_cartridges(
+    root: &CircuitDocument,
+    library: &CircuitLibrary,
+) -> std::collections::HashMap<Uuid, Arc<CircuitDocument>> {
+    let mut out = std::collections::HashMap::new();
+    let gates = root
+        .nodes
+        .iter()
+        .map(|n| (n.id, &n.kind, n.label.as_deref().unwrap_or_default()));
+    let Some(console) = find_console(gates, library) else {
+        return out;
+    };
+    for &(_, id) in &console.carts {
+        if id == console.plugged || id == root.id {
+            continue;
+        }
+        if let Some(doc) = library.get(id) {
+            out.extend(library.reachable_from(doc));
+            out.insert(id, Arc::clone(doc));
+        }
+    }
+    out
+}
+
 /// What inserting a ROM changes: the cartridge chips (new revisions), the
 /// definition to plug into the slot, and the `vertical` input for NROM.
 #[derive(Debug, Clone)]
@@ -283,8 +318,8 @@ pub fn insert(
     let Some(&(_, target)) = console.carts.iter().find(|(m, _)| *m == rom.mapper) else {
         return Err(format!(
             "{name} needs the {cart_name} cartridge, which this workspace does not have (a \
-             workspace saved by the game keeps only the plugged-in cartridge; \
-             `nes/gen/cartridge.py install` puts both back)"
+             workspace saved by an older version of the game kept only the plugged-in \
+             cartridge; `nes/gen/cartridge.py install` puts both back)"
         ));
     };
     let (prg_len, chr_len) = (rom.prg.len(), rom.chr.len());
@@ -618,7 +653,8 @@ mod tests {
         assert!(err.contains("NROM is 16 or 32 KiB"), "{err}");
         let err = insert(&c, &lib, &parse(&image(0, 1, 2, 0)).unwrap(), "x.nes").unwrap_err();
         assert!(err.contains("at most 8 KiB of CHR"), "{err}");
-        // A workspace without the MMC3 chip (as a saved copy would be).
+        // A workspace without the MMC3 chip (as a copy saved by an older
+        // version of the game is).
         let mut only_nrom = c.clone();
         only_nrom.carts.retain(|(m, _)| *m == 0);
         let err = insert(

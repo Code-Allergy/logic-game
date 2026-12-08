@@ -3,6 +3,7 @@
   "version": 5,
   "name": "nes",
   "root": "079c6a2b-64e4-4e46-8e29-d34f51093822",
+  "tick_rate": 5369318.0,
   "circuits": [
     {
       "id": "079c6a2b-64e4-4e46-8e29-d34f51093822",

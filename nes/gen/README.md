@@ -59,9 +59,12 @@ The game does what `insert` does too (`src/editor/cartridge.rs`): with
 the NES console open, the Library drawer's "NES cartridge" section
 inserts an iNES file (a typed path natively, a file picker in the web
 build), or drop a `.nes` file on the window. It also sets `vertical` for
-NROM and resets the console. A workspace saved by the game keeps only the
-plugged-in cartridge (unused chips are not saved), so to switch mappers
-in a saved copy, `install` it again first.
+NROM and resets the console. A workspace saved by the game keeps both
+cartridge chips, the one that is not plugged in too, so a saved copy
+takes a game of either mapper. (Copies saved by older versions kept only
+the plugged-in one; `install` one again to switch mappers in it.) The
+`vertical` input is not saved: after reopening a copy with a vertically
+mirrored NROM game, set it again or insert the game again.
 
 `examples/nes_bench.rs` measures a workspace (interpreter, JIT, clock-phase
 variants, tick fusion) and with `--compare` checks the JIT against the

@@ -524,13 +524,15 @@ fn finish_save(world: &mut World, inbox: &mut McpInbox) {
 }
 
 /// The names of the session's `chips` that `root` does not reach (and
-/// that no chip it reaches uses), sorted: a save leaves them out.
+/// that no chip it reaches uses), sorted: a save leaves them out (but for
+/// the NES console's spare cartridge, which it keeps).
 pub(crate) fn unplaced(
     library: &CircuitLibrary,
     root: &CircuitDocument,
     chips: &HashSet<Uuid>,
 ) -> Vec<String> {
-    let reached = library.reachable_from(root);
+    let mut reached = library.reachable_from(root);
+    reached.extend(crate::editor::cartridge::spare_cartridges(root, library));
     let mut names: Vec<String> = chips
         .iter()
         .filter(|id| **id != root.id && !reached.contains_key(*id))
@@ -549,11 +551,13 @@ fn read(world: &mut World, chips: &HashSet<Uuid>) -> Result<AppWorkspace, String
                   library: Res<CircuitLibrary>,
                   revision: Res<WorkspaceRevision>,
                   tests: Option<Res<WorkspaceTests>>,
-                  watches: Option<Res<crate::sim::WorkspaceWatches>>| {
+                  watches: Option<Res<crate::sim::WorkspaceWatches>>,
+                  tick_rate: Option<Res<crate::sim::WorkspaceTickRate>>| {
                 // The root, the chips it reaches, and the session's chips
                 // that are not placed yet.
                 let root = reader.root_document();
                 let mut definitions = library.reachable_from(&root);
+                definitions.extend(crate::editor::cartridge::spare_cartridges(&root, &library));
                 for id in &chips {
                     if let Some(def) = library.get(*id) {
                         definitions.insert(*id, Arc::clone(def));
@@ -566,6 +570,7 @@ fn read(world: &mut World, chips: &HashSet<Uuid>) -> Result<AppWorkspace, String
                     definitions,
                     tests: tests.map(|t| t.0.clone()).unwrap_or_default(),
                     watches: watches.map(|w| w.to_saved()).unwrap_or_default(),
+                    tick_rate: tick_rate.and_then(|r| r.0),
                 };
                 workspace.tests = workspace.kept_tests();
                 AppWorkspace {

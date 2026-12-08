@@ -50,7 +50,7 @@ use uuid::Uuid;
 use crate::DEFAULT_WORKSPACE_EXT;
 use crate::sim::document::CircuitTests;
 use crate::sim::source::{self, Externals};
-use crate::sim::{CircuitDocument, CircuitLibrary, WorkspaceDocument, demos};
+use crate::sim::{CircuitDocument, CircuitLibrary, TickRate, WorkspaceDocument, demos};
 use crate::storage::slots::{SharedSlots, Slot, SlotState, StorageState};
 
 /// Why the browser store decides nothing yet.
@@ -133,6 +133,9 @@ struct WorkspaceFile {
     version: u32,
     name: String,
     root: Uuid,
+    /// The simulation rate it opens with (left out when it sets none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tick_rate: Option<TickRate>,
     circuits: Vec<CircuitDocument>,
     /// Stored tests by circuit id (left out when there are none).
     #[serde(default, skip_serializing_if = "CircuitTests::is_empty")]
@@ -1108,6 +1111,7 @@ pub fn parse_workspace_text(name: &str, text: &str) -> Result<WorkspaceDocument,
             .collect(),
         tests: file.tests,
         watches: file.watches,
+        tick_rate: file.tick_rate,
     };
     workspace.tests = workspace.kept_tests();
     let library = CircuitLibrary {
@@ -1255,6 +1259,7 @@ fn workspace_json(name: &str, workspace: &WorkspaceDocument) -> Result<String, W
         version: WORKSPACE_VERSION,
         name: name.to_string(),
         root: workspace.root.id,
+        tick_rate: workspace.tick_rate,
         circuits: std::iter::once(workspace.root.clone())
             .chain(definitions.into_iter().map(|d| (**d).clone()))
             .collect(),
@@ -2028,6 +2033,78 @@ mod tests {
         assert!(message.contains("versions 5 and 6"), "{message}");
         assert!(!message.contains("rebuild"), "{message}");
         fs::remove_dir_all(dir).ok();
+    }
+
+    /// Any rate the transport accepts is recorded as one a file can hold:
+    /// a workspace saved after the transport was set to it opens again.
+    #[test]
+    fn a_transport_rate_outside_the_file_range_saves_as_one_that_opens() {
+        use crate::sim::SimulationConfig;
+        use crate::sim::document::TickRate;
+        for (hz, want) in [
+            (0.01, TickRate::Hz(TickRate::MIN_HZ)),
+            (5e12, TickRate::Hz(TickRate::MAX_HZ)),
+            (f64::NAN, TickRate::Max),
+            (f64::INFINITY, TickRate::Max),
+            (60.0, TickRate::Hz(60.0)),
+        ] {
+            let config = SimulationConfig {
+                tick_rate: hz,
+                unlimited_tick_rate: false,
+            };
+            let rate = TickRate::of(&config);
+            assert_eq!(rate, want, "{hz}");
+            let mut ws = workspace("Rate");
+            ws.tick_rate = Some(rate);
+            let text = workspace_to_json("Rate", &ws).unwrap();
+            assert_eq!(parse_workspace_text("Rate", &text).unwrap(), ws, "{hz}");
+        }
+    }
+
+    /// `tick_rate` is optional (older files have none), a number of ticks a
+    /// second or `"max"`, round-trips, and a bad one is refused.
+    #[test]
+    fn the_tick_rate_round_trips_and_may_be_absent() {
+        let ws = workspace("Rate");
+        assert_eq!(ws.tick_rate, None);
+        let text = workspace_to_json("Rate", &ws).unwrap();
+        assert!(!text.contains("tick_rate"), "left out when there is none");
+        assert_eq!(parse_workspace_text("Rate", &text).unwrap(), ws);
+        for (rate, written) in [
+            (TickRate::Hz(1e6), "\"tick_rate\": 1000000.0,"),
+            (TickRate::Hz(0.5), "\"tick_rate\": 0.5,"),
+            (TickRate::Max, "\"tick_rate\": \"max\","),
+        ] {
+            let ws = WorkspaceDocument {
+                tick_rate: Some(rate),
+                ..ws.clone()
+            };
+            let text = workspace_to_json("Rate", &ws).unwrap();
+            assert!(text.contains(written), "{text}");
+            assert_eq!(parse_workspace_text("Rate", &text).unwrap(), ws);
+        }
+        let with = |rate: &str| {
+            text.replacen(
+                "\"circuits\"",
+                &format!("\"tick_rate\": {rate}, \"circuits\""),
+                1,
+            )
+        };
+        assert_eq!(
+            parse_workspace_text("Rate", &with("60")).unwrap().tick_rate,
+            Some(TickRate::Hz(60.0))
+        );
+        // `null` is as good as leaving it out.
+        assert_eq!(
+            parse_workspace_text("Rate", &with("null"))
+                .unwrap()
+                .tick_rate,
+            None
+        );
+        for bad in ["0", "-5", "1e12", "\"fast\"", "true"] {
+            let err = parse_workspace_text("Rate", &with(bad)).unwrap_err();
+            assert!(matches!(err, WorkspaceError::Parse(_)), "{bad}: {err}");
+        }
     }
 
     #[test]

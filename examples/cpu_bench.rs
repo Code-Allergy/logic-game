@@ -124,6 +124,7 @@ fn blocks(demo: &Demo) {
             definitions: demo.workspace.definitions.clone(),
             tests: Default::default(),
             watches: Vec::new(),
+            tick_rate: None,
         };
         let design = design_of(&w).expect("design");
         let p = program(&design, &Options::default());

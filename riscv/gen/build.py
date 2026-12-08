@@ -108,7 +108,19 @@ def main():
             return 0
         print(gq.call("workspace", action="save"))
         saved = os.path.join(gq.data_dir, "workspaces", "riscv", "manifest.json")
-    shutil.copyfile(saved, os.path.join(ROOT, "riscv", "workspace", "manifest.json"))
+    # The workspace opens at 1 MHz, the rate its programs time themselves
+    # for (docs/save-format.md, "Tick rate"); a new workspace saved through
+    # the MCP server has no rate of its own.
+    with open(saved) as f:
+        doc = json.load(f)
+    doc = {k: v for k, v in doc.items() if k != "tick_rate"}
+    out = {}
+    for k, v in doc.items():
+        out[k] = v
+        if k == "root":
+            out["tick_rate"] = 1000000.0
+    with open(os.path.join(ROOT, "riscv", "workspace", "manifest.json"), "w") as f:
+        json.dump(out, f, indent=2, ensure_ascii=False)
     print("riscv/workspace/manifest.json:", os.path.getsize(saved), "bytes")
     return subprocess.run([sys.executable, os.path.join(HERE, "check_layout.py")]).returncode
 

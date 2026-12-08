@@ -166,6 +166,8 @@ impl ClipContent {
             tests: self.tests.clone(),
             // A copy carries parts, not the analyzer's traces.
             watches: Vec::new(),
+            // A copy carries parts, not the transport's rate.
+            tick_rate: None,
         };
         crate::editor::workspace::workspace_to_json(CLIPBOARD_NAME, &workspace).ok()
     }

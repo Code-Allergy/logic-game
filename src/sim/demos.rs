@@ -573,5 +573,6 @@ pub fn editable_copy(workspace: &WorkspaceDocument, name: &str) -> WorkspaceDocu
             .collect(),
         tests,
         watches: Vec::new(),
+        tick_rate: workspace.tick_rate,
     }
 }
