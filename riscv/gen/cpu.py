@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The CPU of the `riscv` workspace: RV32I, one instruction per tick.
+"""The CPU of the `riscv` workspace: RV32IM, one instruction per tick
+(a multiply or divide holds the CPU for 34).
 
     python3 riscv/gen/cpu.py > riscv/build/cpu.json
 
@@ -13,6 +14,7 @@ import sys
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 sys.path.insert(0, __file__.rsplit("/", 2)[0] + "/model")
 import lib  # noqa: E402
+import muldiv  # noqa: E402
 import rv32  # noqa: E402
 from lib import chip, const, formula, inp, out, part, place, sequence, table, unopt, use  # noqa: E402
 
@@ -66,18 +68,26 @@ for i, (name, code) in enumerate(OPCODES.items()):
               (3, row, out(f"is_{name}"))]
     wires += [["inst:0..7", f"match_{name}.a"], [f"opcode_{name}", f"match_{name}.b"],
               [f"match_{name}", f"is_{name}"]]
+# The M extension is the op class with funct7 = 1.
+parts += [(1, 15, const("funct7_muldiv", 1, 7)), (2, 15, part("match_muldiv", "Eq", 7)),
+          (3, 15, part("muldiv_class", "And")), (4, 15, out("is_muldiv"))]
+wires += [["inst:25..32", "match_muldiv.a"], ["funct7_muldiv", "match_muldiv.b"],
+          ["match_muldiv", "muldiv_class.a"], ["match_op", "muldiv_class.b"], ["muldiv_class", "is_muldiv"]]
 r = lib.rng(1)
 rows = []
-samples = [enc_u(0x12345, 5), enc_u(0xFFFFF, 31, 0x17), enc_j(-4, 1), enc_i(-1, 2, 0, 1, 0x67),
+samples = [enc_r(1, 3, 2, 0, 1), enc_r(1, 3, 2, 7, 1), enc_r(1, 3, 2, 4, 1, 0x13), enc_r(0x21, 3, 2, 0, 1),
+           enc_r(3, 3, 2, 0, 1), enc_u(0x12345, 5), enc_u(0xFFFFF, 31, 0x17), enc_j(-4, 1), enc_i(-1, 2, 0, 1, 0x67),
            enc_b(-8, 3, 4, 5), enc_i(4, 2, 2, 7, 0x03), enc_s(-4, 9, 8, 1), enc_i(0x400 | 3, 6, 5, 7),
            enc_r(0x20, 3, 2, 0, 1), 0x0FF0000F, EBREAK, 0x00000073, 0, M32]
 for inst in samples + [r.getrandbits(32) for _ in range(40)] + \
         [r.getrandbits(25) << 7 | c for c in OPCODES.values() for _ in range(3)]:
     rows.append([inst, inst >> 7 & 31, inst >> 12 & 7, inst >> 15 & 31, inst >> 20 & 31,
-                 inst >> 30 & 1] + [int(inst & 0x7F == c) for c in OPCODES.values()])
+                 inst >> 30 & 1] + [int(inst & 0x7F == c) for c in OPCODES.values()] +
+                [int(inst & 0x7F == 0x33 and inst >> 25 == 1)])
 chip("decoder", place(parts), wires,
      [table("fields and classes", ["inst"],
-            ["rd", "funct3", "rs1", "rs2", "alt"] + [f"is_{c}" for c in CLASSES], rows), unopt()])
+            ["rd", "funct3", "rs1", "rs2", "alt"] + [f"is_{c}" for c in CLASSES] + ["is_muldiv"],
+            rows), unopt()])
 
 # ── The five immediate layouts: wiring only ──────────────────────────────
 # Each `pieces` entry is (bits of the instruction, or None for a 0 bit).
@@ -221,10 +231,16 @@ chip("adder", place([
     (0, 0, inp("a", 32)), (0, 1, inp("b", 32)), (0, 2, inp("sub")),
     (1, 2, part("sub_on_every_bit", "Extend", **{"from": 1, "to": 32, "signed": True})),
     (2, 1, part("invert_b_if_sub", "Xor", 32)), (3, 0, part("add", "Add", 32)),
-    (4, 0, out("sum", 32))]),
+    (4, 0, out("sum", 32)), (4, 1, out("carry"))]),
     [["a", "add.a"], ["b", "invert_b_if_sub.a"], ["sub", "sub_on_every_bit", "add.cin"],
-     ["sub_on_every_bit", "invert_b_if_sub.b"], ["invert_b_if_sub", "add.b"], ["add.sum", "sum"]],
-    [formula("add and subtract", {"sum": "sub ? a - b : a + b"}, samples=300), unopt()])
+     ["sub_on_every_bit", "invert_b_if_sub.b"], ["invert_b_if_sub", "add.b"], ["add.sum", "sum"],
+     ["add.cout", "carry"]],
+    # `carry` is the carry out of the addition; for a - b it is 1 when there is no borrow (a >= b).
+    [formula("add and subtract", {"sum": "sub ? a - b : a + b", "carry": "sub ? a >= b : (a + b) >> 32"},
+             samples=300), unopt()])
+
+# ── muldiv: the M extension, below ───────────────────────────────────────
+muldiv.build()
 
 # ── Barrel shifters: stage k shifts by 2^k when bit k of the amount is 1 ──
 for name, left in (("shift_left", True), ("shift_right", False)):
@@ -420,7 +436,8 @@ chip("load_unit", place([
 
 # ── cpu ──────────────────────────────────────────────────────────────────
 # Columns: 1 the PC, 2 decode, 3 control and immediates, 4 registers,
-# 5 ALU inputs, 6 the ALU, 7 memory access, 8-10 write back, 11 outputs.
+# 5 ALU inputs, 6 the ALU and the M unit, 7 memory access, 8-11 write back,
+# 12 outputs.
 CTL_TO_OUT = [n for n in CTL_OUT]
 parts = [
     (0, 0, inp("reset")), (0, 3, inp("inst", 32)), (0, 9, inp("rdata", 32)), (0, 12, inp("ready")),
@@ -430,22 +447,25 @@ parts = [
     # Decode.
     (2, 3, use("decode", "decoder")), (3, 3, use("ctl", "control")), (3, 7, use("immediate", "imm_gen")),
     (4, 5, use("registers", "regfile")),
-    # Execute.
+    # Execute (the M extension's unit is beside the ALU).
+    (6, 8, use("mul_div", "muldiv")),
     (5, 4, part("pick_a", "Mux", 32)), (5, 6, part("pick_b", "Mux", 32)), (6, 5, use("alu", "alu")),
     (7, 3, use("branch", "branch_unit")),
     # Memory.
     (7, 7, use("store", "store_unit")), (7, 9, use("load", "load_unit")),
     # Write back.
     (8, 6, part("wb_mem", "Mux", 32)), (9, 6, part("wb_pc4", "Mux", 32)), (10, 6, part("wb_imm", "Mux", 32)),
+    (11, 6, part("wb_muldiv", "Mux", 32)),
     # Run, stall and halt.
     (1, 12, part("stop", "Or")), (2, 12, part("not_stop", "Not")), (2, 13, part("not_reset", "Not")),
     (3, 12, part("can_run", "And")), (4, 12, part("run", "And")), (3, 14, part("stay_halted", "And")),
     (4, 14, part("halted_state", "Delay")), (5, 12, part("pc_enable", "Or")),
     (5, 13, part("reg_write_now", "And")), (5, 14, part("mem_write_now", "And")),
     (5, 15, part("mem_read_now", "And")),
-    (11, 0, out("pc_out", 32)), (11, 5, out("addr", 32)), (11, 7, out("wdata", 32)),
-    (11, 8, out("wmask", 32)), (11, 12, out("mem_read")), (11, 13, out("mem_write")),
-    (11, 14, out("halted")),
+    (3, 13, part("not_busy", "Not")), (3, 15, part("go", "And")),
+    (12, 0, out("pc_out", 32)), (12, 5, out("addr", 32)), (12, 7, out("wdata", 32)),
+    (12, 8, out("wmask", 32)), (12, 12, out("mem_read")), (12, 13, out("mem_write")),
+    (12, 14, out("halted")),
 ]
 wires = [
     # Fetch: the PC, and what it will be next.
@@ -474,12 +494,16 @@ wires = [
     # Write back.
     ["load.value", "wb_mem.b"], ["ctl.wb_mem", "wb_mem.sel"], ["wb_mem", "wb_pc4.a"],
     ["pc_logic.pc_plus_4", "wb_pc4.b"], ["ctl.wb_pc4", "wb_pc4.sel"], ["wb_pc4", "wb_imm.a"],
-    ["ctl.wb_imm", "wb_imm.sel"], ["wb_imm", "registers.wdata"],
+    ["ctl.wb_imm", "wb_imm.sel"], ["wb_imm", "wb_muldiv.a"], ["mul_div.result", "wb_muldiv.b"],
+    ["decode.is_muldiv", "wb_muldiv.sel", "mul_div.start"], ["wb_muldiv", "registers.wdata"],
+    # The M extension: a multiply or divide holds the CPU (`busy`) until its result is ready.
+    ["registers.rdata1", "mul_div.a"], ["registers.rdata2", "mul_div.b"], ["decode.funct3", "mul_div.funct3"],
+    ["reset", "mul_div.reset"], ["mul_div.busy", "not_busy"], ["not_busy", "go.a"], ["ready", "go.b"],
     # Run, stall and halt.
     ["ctl.halt", "stop.a"], ["halted_state", "stop.b", "halted"], ["stop", "not_stop", "stay_halted.a"],
     ["reset", "not_reset", "pc_enable.b"], ["not_reset", "can_run.b", "stay_halted.b"],
     ["not_stop", "can_run.a", "mem_read_now.b"], ["stay_halted", "halted_state"],
-    ["can_run", "run.a"], ["ready", "run.b"], ["run", "pc_enable.a", "reg_write_now.b", "mem_write_now.b"],
+    ["can_run", "run.a"], ["go", "run.b"], ["run", "pc_enable.a", "reg_write_now.b", "mem_write_now.b"],
     ["ctl.reg_write", "reg_write_now.a"], ["reg_write_now", "registers.write"],
     ["ctl.mem_write", "mem_write_now.a"], ["mem_write_now", "store.write", "mem_write"],
     ["ctl.mem_read", "mem_read_now.a"], ["mem_read_now", "mem_read"],
