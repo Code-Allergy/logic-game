@@ -115,6 +115,7 @@ pub struct HeldKeys(HashSet<KeyCode>);
 /// Drive bound root inputs from the keyboard and take bound keys away from
 /// the editor while the simulation runs. In `PreUpdate`, after Bevy's input
 /// systems.
+#[allow(clippy::too_many_arguments)]
 pub fn key_binding_system(
     mut events: MessageReader<KeyboardInput>,
     mut lost: MessageReader<KeyboardFocusLost>,

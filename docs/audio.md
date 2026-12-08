@@ -1,11 +1,14 @@
 # Audio
 
-The plumbing every sound of the game goes through. There are four
-placeholder sounds (`UiClick`, `Confirm`, `Error`, `Preview`) and they are
-wired only into the Sound section of the settings; game sounds come later
-and use what is described here.
+The game's sounds and the plumbing they go through: 40 sounds picked from
+the candidates and wired to what the player does (see
+[The sounds](#the-sounds)), two looping beds, and the volume preview.
+Three placeholders from before (`UiClick`, `Confirm`, `Error`) are still
+registered and nothing in the game plays them.
 
-Nobody has listened to any of this yet. Everything below was checked by
+Nobody has listened to any of this yet. The picks were made from the
+report's pictures and numbers and are meant to be changed by ear:
+[swapping a variant](#swapping-a-variant) is one line and a bake. Everything below was checked by
 measurement, by tests and in a headless browser; how it sounds is still to
 be judged by ear (see [Known limits](#known-limits)).
 
@@ -32,7 +35,10 @@ any system:  PlaySound { id, bus, gain, pitch, pan }
 | --- | --- |
 | `src/audio/synth.rs` | The synthesis toolkit: oscillators, envelopes, sweep, one-pole filters, mixing, `SoundSpec` and `render`. Authoring only. |
 | `src/audio/sounds.rs` | The registry: `SoundId`, `SoundDef` (source, class, bus, `Fatigue`), `Bus`, `SoundClass` and its targets. |
-| `src/audio/candidates.rs` | Named candidate specs, for trying variants before registering one. |
+| `src/audio/candidates/` | Every variant of every sound as a named spec (`<sound>.<label>`); a sound of the game is one of them, picked. |
+| `src/audio/cues.rs` | How the game asks: `Sfx` (the system parameter), the capped cascade of a delete of many parts, the title's cues. |
+| `src/audio/ui_sounds.rs` | The egui interface's clicks, hovers, toggles and slider ticks, from the shared widgets and egui's output events. |
+| `src/audio/ambience.rs` | The looping bed of the screen, crossfaded. |
 | `src/audio/wav.rs` | The WAV writer (16-bit PCM) and reader, and Git LFS pointer detection. |
 | `src/audio/mix.rs` | `AudioSettings`, the bus gain math, the live gains the voices read (`LiveMix`), gain smoothing, pan. |
 | `src/audio/policy.rs` | The anti-fatigue policy (`VoicePolicy`) and the random variation. |
@@ -116,11 +122,130 @@ In a checkout **without LFS** the files are small pointer files. Then:
   pushed files as they are (the `gh-pages` branch has no `.gitattributes`,
   so the built files are plain git objects there).
 
+## The sounds
+
+Classes are the candidates' (each was levelled to its class's loudness
+target). `ui_confirm` and `error` sounds are kept by "Reduce sound".
+
+| Sound | Trigger | Hook | Bus | Class |
+| --- | --- | --- | --- | --- |
+| `wire_start` | A wire is dragged out of a pin; the wire tool takes its source part | `canvas_pointer_system`; `handle_connection_creation` | Circuit | ui_tick |
+| `wire_snap` | A wire was made (drag, or the wire tool's "Create wire") | `apply_create_wire_system` | Circuit | ui_confirm |
+| `wire_cancel` | A wire in hand dropped on nothing or back on its pin, or `Esc` | `canvas_pointer_system` | Circuit | ui_tick |
+| `wire_refused` | A wire refused: widths differ, two outputs, a part with no such pins | the toast (`FeedbackTone::WireRefused`) | Circuit | ui_confirm |
+| `wire_delete` | A wire deleted in the inspector | `apply_delete_system` | Circuit | circuit |
+| `sim_run`, `sim_pause` | Run / Pause buttons, `Space` | `simulation_config_ui_system` | Circuit | ui_confirm |
+| `sim_step` | Step button | same | Circuit | ui_tick |
+| `sim_reset` | Reset button, `R` | same | Circuit | ui_confirm |
+| `input_on`, `input_off` | A click on a 1-bit input; the inspector's on/off and bit chips and value box; a key bound to an input | `canvas_pointer_system`; `ui_for_selected_gate`; `key_binding_system` | Circuit | ui_tick |
+| `part_place` | A part placed (click with a part armed, or dragged from the parts bar); one sound a frame | `apply_create_gate_system` | Circuit | ui_confirm |
+| `part_pickup` | A part starts to move under the pointer; a drag starts from the parts bar | `canvas_pointer_system`; `parts_bar_system` | Circuit | ui_tick |
+| `part_drop` | A moved part is let go | `canvas_pointer_system` | Circuit | ui_tick |
+| `part_delete` | One part deleted (`Del`, the inspector's Delete) | `apply_delete_system` | Circuit | ui_confirm |
+| `part_delete_many` | Several parts deleted at once: a cascade of at most 5 falling hits | `apply_delete_system` -> `Sfx::parts_deleted` | Circuit | ui_tick |
+| `select` | Another part selected by a click; `Shift`+click adds or removes one | `canvas_pointer_system`; `multi_select_pointer_system` | Circuit | ui_tick |
+| `box_select` | A `Shift`+drag box took parts (one sound, however many) | `multi_select_pointer_system` | Circuit | ui_confirm |
+| `undo`, `redo` | Undo / redo took a step (keys or buttons) | `edit_history_system` | Circuit | ui_confirm |
+| `undo_empty` | Undo / redo with no step to take | same | Circuit | ui_tick |
+| `button_click` | A button that made no sound of its own (see below) | `ui_sounds` | Interface | ui_tick |
+| `button_hover` | The pointer comes onto a chunky button, a chip, a parts-bar slot, a demo-map button or card | `ui_sounds` | Interface | ui_tick |
+| `toggle_on`, `toggle_off` | A chip chosen or switched (Mute, "Reduce sound", tabs, speeds, bits, the wire tool), a checkbox | `ui_sounds` | Interface | ui_tick |
+| `slider_tick` | A slider or number box changed; at most one every 50 ms | `ui_sounds` | Interface | ui_tick |
+| `panel_open`, `panel_close` | The Library drawer opens / closes, however | `drawer_sound_system` | Interface | ui_confirm |
+| `save_ok` | The workspace was saved (the "Saved" toast) | the toast (`FeedbackTone::Saved`) | Interface | ui_confirm |
+| `toast_error` | A toast that says something was refused or failed | `toast_system` | Interface | error |
+| `toast_warning` | Any other toast: a notice ("Replaced the wire into ...", "Exported ...") | `toast_system` | Interface | ui_confirm |
+| `title_appear` | The title screen appears (once its file is loaded, within 3 s) | `cues::title_cues_system` | Interface | reward |
+| `start_transition` | Leaving the title for the game or the demo map | same | Interface | reward |
+| `menu_hover` | The pointer comes onto a title-menu button | `title::main_menu_hover_sound` | Interface | ui_tick |
+| `menu_click` | The title's Theme button | `title::main_menu_activate` | Interface | ui_tick |
+| `menu_back` | The title's Exit; the demo map's Back (and `Esc` there) | `title::main_menu_activate`; `demo_map_system` | Interface | ui_tick |
+| `title_ambience` | Bed of the title screen and the demo map | `ambience` | Ambient | ambient |
+| `editor_room_tone` | Bed of the editor | `ambience` | Ambient | ambient |
+| `preview` | A volume slider is let go (on that slider's bus) | the Sound section | Interface | ui_confirm |
+| `copy`, `paste` | **Not triggered**: the game has no clipboard | | Circuit | ui_confirm |
+| `ui_click`, `confirm`, `error` | **Not triggered**: placeholders, kept for the tests and the report's examples | | Interface | |
+
+The title's Start and Demo map buttons make no click: the start
+transition plays as the title goes.
+
+### Sounds are for what the player did
+
+A workspace being loaded, an undo putting parts back, the MCP server
+poking an input: none of it sounds, however many parts it touches (the
+tests load a 500-part circuit and count no request). The hooks are where
+the player's commands are applied or where the gesture is read:
+
+* the authoring commands (`CreateGate`, `CreateWire`, `DeleteGate`,
+  `DeleteWire`), which only the editor sends, sound where they are
+  applied, so a refused command is silent and several in a frame are one
+  sound. A load spawns the document without them;
+* `SetInputValue` is also sent by tools, so inputs sound where the click,
+  the chip or the key is read, not where the value is applied;
+* toasts sound when they come up, by their kind
+  (`AuthoringFeedback::take_tone`, `EditorState::fail`). A toast caused
+  by a tool (a save asked for over MCP) sounds too: it is on the screen.
+
+### The interface: a click is the fallback
+
+No button's call site asks for its click. The shared widgets
+(`ui_style::chunky_button*`, `chip`, `toggle_chip`, the parts bar's
+slots, the demo map's buttons and cards) note a click or a hover on
+their response (`ui_sounds::button`, `choice`, `toggle`); egui's stock
+widgets (`ui.button`, checkboxes, sliders, number boxes, collapsing
+headers) are read from the frame's output events
+(`EguiOutput::platform_output.events`). Stock widgets have no hover
+sound: egui does not report the pointer coming onto them.
+
+A hover fires once as the pointer comes onto a widget (not while it
+stays), and at most every 70 ms.
+
+A click or toggle waits one frame and is dropped if the game asked for
+a sound of its own in that frame or the next (anything but a click, a
+toggle, a hover or a slider tick): Run plays `sim_run`, not a click and
+`sim_run`.
+
+### A delete of several parts
+
+`Sfx::parts_deleted(n)`: nothing for 0, `part_delete` for 1, and for more
+a cascade of `min(n, 5)` hits of `part_delete_many`, 55 ms apart, each 1.5
+semitones lower and a little quieter (`cues::delete_cascade`). 500 parts
+make 5 hits. A new cascade replaces one still playing out.
+
+### Beds
+
+`ambience_system` keeps one looping voice playing: the bed of the screen
+(`ambience::bed_of`). When the wanted bed changes, the playing one is told
+to stop and fades out over 1 s (`BED_FADE`) while the new one fades in: a
+crossfade. The voice is the ordinary `Voice` with `looped` set: its last
+frame is followed by its first (the files are rendered to wrap,
+`SoundSpec::looped`), and it follows the Ambient bus's volume and mute and
+the window's focus live. No bed plays under "Reduce sound" (it fades out
+when that is switched on) or before the browser has allowed sound (it
+fades in after the first click or key). A muted Ambient bus does not stop
+the bed: it plays on at gain 0. `PlaySound` refuses a bed (`Skipped::Bed`).
+
+### Swapping a variant
+
+Every variant is still in `src/audio/candidates/` and on the audition
+page. To use another:
+
+1. in `SoundId::pick` (`src/audio/sounds.rs`), change the label:
+   `SoundId::WireSnap => "wire_snap.pair"` to `"wire_snap.click"`;
+2. `cargo run --example sound_report -- --bake` and commit the file
+   (`assets/audio/<class>/wire_snap.wav`).
+
+The sound takes the candidate's spec and class; its bus and limits
+(`SoundId::mix`) stay. If the new variant is of another class, the file
+moves to that class's folder: delete the old one.
+
 ## Adding a sound
 
-1. **Id.** Add a variant to `SoundId` in `src/audio/sounds.rs`, and add it
-   to `SoundId::ALL` and `SoundId::name` (the name is the file's name).
-2. **Definition.** Add its arm to `SoundId::def`:
+1. **Id.** Add its line to `sound_ids!` in `src/audio/sounds.rs` (the
+   variant and its name, which is the file's name).
+2. **Definition.** Either add its variants to `src/audio/candidates/`,
+   name one in `SoundId::pick` and give it a bus and limits in
+   `SoundId::mix`; or write its spec out as an arm of `SoundId::def`:
 
    ```rust
    SoundId::WirePlaced => SoundDef {
@@ -152,8 +277,8 @@ In a checkout **without LFS** the files are small pointer files. Then:
 5. **Trigger it** from the system where the thing happens:
 
    ```rust
-   fn on_wire_placed(mut sounds: MessageWriter<PlaySound>, /* ... */) {
-       sounds.write(PlaySound::new(SoundId::WirePlaced));
+   fn on_wire_placed(mut sfx: Sfx, /* ... */) {
+       sfx.play(SoundId::WirePlaced);
    }
    ```
 
@@ -163,7 +288,7 @@ measures the file), commit. Trim it, fade its ends and keep its peak below
 full scale first; the report warns about each of those.
 
 To **try variants** before registering anything, add them to
-`src/audio/candidates.rs` as `<sound>.<label>` (see
+`src/audio/candidates/` as `<sound>.<label>` (see
 [Candidates and comparing](#candidates-and-comparing)).
 
 ## Playing a sound
@@ -173,6 +298,10 @@ sounds.write(PlaySound::new(SoundId::Confirm));
 sounds.write(PlaySound::new(SoundId::UiClick).gain(0.6).pitch(1.2).pan(-0.3));
 sounds.write(PlaySound::new(SoundId::Preview).on(Bus::Ambient));
 ```
+
+In the game's systems use `Sfx` instead of a `MessageWriter<PlaySound>`:
+`sfx.play(id)` or `sfx.send(request)`. It is the same request, and the
+system still runs in an app without the audio plugin (tools, tests).
 
 | Field | Meaning |
 | --- | --- |
@@ -191,6 +320,8 @@ A request is a wish, not a queue. It is dropped, never kept for later, when
 4. its bus or the master is muted or at zero (`Muted`);
 5. its file is not loaded or could not be read (`NoClip`);
 6. it is inside the sound's minimum retrigger interval (`TooSoon`).
+
+A request for a bed is refused (`Bed`): beds are played by the ambience.
 
 ### How a voice is played
 
@@ -218,7 +349,9 @@ entity still there half a second after it should have ended.
 
 ### Buses
 
-`Master`, `Interface`, `Circuit`, `Ambient`, `Music` (`Bus`). Nothing
+`Master`, `Interface`, `Circuit`, `Ambient`, `Music` (`Bus`). Interface
+sounds are the buttons, panels, toasts and menus; Circuit the parts,
+wires, the transport and the inputs; Ambient the beds. Nothing
 plays on `Music` yet: the bus and its slider are there for background
 music later. Each has a volume
 (0 to 100%) and a mute in `AudioSettings`:
@@ -289,8 +422,7 @@ The panel is the **Sound** section of the Library drawer in the editor
 sound" chip. Dragging a slider changes the live mix at once
 (`AudioMixer`); the settings, and so the file, are written when the slider
 is let go, which is also when the `Preview` tone plays on that bus. The
-mute and "Reduce sound" chips play `UiClick`. Those are the only places
-the game triggers a sound today.
+mute and "Reduce sound" chips are toggle chips and sound like any other.
 
 ## SimActivity: how circuit sounds will be driven
 
@@ -483,14 +615,15 @@ clean.
 
 ### Candidates and comparing
 
-`src/audio/candidates.rs` holds named candidate specs, `<sound>.<label>`
-(`ui_click.soft`): variants of a registered sound, or of one not yet
-registered. `--candidates` adds them to the report, the page shows the
+`src/audio/candidates/` holds named candidate specs, `<sound>.<label>`
+(`wire_snap.pair`), by area (`wiring.rs`, `parts.rs`, `interface.rs`):
+the variants of each sound, one of which the game uses
+([Swapping a variant](#swapping-a-variant)). `--candidates` adds them to the report, the page shows the
 variants of one sound next to each other with their labels and a "Play
 variants in turn" button, and `--compare a,b,c` writes `compare.png` (the
 sounds side by side on one time scale and one amplitude scale) and
-`compare.md` (the measurements, a column per sound). When one is chosen,
-move its spec into `SoundId::def`, bake, and delete the losers.
+`compare.md` (the measurements, a column per sound). The variants that
+were not picked stay, so a pick can be changed later.
 
 ### The audition page
 
@@ -522,13 +655,20 @@ request filters and "Reduce sound", the decoder (live gain, focus fade,
 stolen-voice fade), the FFT, the metrics on synthetic tones, the PNG
 encoder (signature, CRCs, dimensions, and the pixels inflated back), the
 report end to end, the plugin headless with no device, the files against
-their specs, and `SimActivity`. The settings round trip and the migration
+their specs, `SimActivity`, the looping voice (wraps without a gap, fades
+in and out, ends when stopped), the ambience (follows the screen, one
+voice, off under "Reduce sound"), the capped cascade, the title's cues,
+the click hold, and the hooks: a 500-part load asks for nothing, and
+placing, wiring, deleting, undo and redo ask for their sounds
+(`src/audio/tests.rs`). The pointer's sounds are tested in
+`src/sim/tests/canvas_input.rs`, the shared widgets' in `src/ui_style.rs`,
+the toast's in `src/editor/hud.rs`. The settings round trip and the migration
 test are in `src/settings.rs`; the panel's layout test is in
 `src/editor/ui.rs`.
 
 ## Known limits
 
-* **Nobody has heard it.** The four sounds are placeholders designed by
+* **Nobody has heard it.** The sounds were picked and levelled by
   numbers. Their levels, the class targets, the slider curve, the fade
   times and the variation ranges all want tuning by ear.
 * Playback on a real output device was not exercised here (no device);
@@ -536,10 +676,18 @@ test are in `src/settings.rs`; the panel's layout test is in
   own tests and by Bevy accepting the source.
 * The web unlock was checked in Chromium only. Safari and Firefox follow
   the same rule and the same code path, but were not run.
-* `signals_changed` is always 0, and nothing plays circuit or ambient
-  sounds yet. There is no looping voice yet either: an ambient bed will
-  need a looping variant of `Voice` (and a way to stop it), which the
-  decoder's stop flag is ready for.
+* `signals_changed` is always 0, and nothing plays sounds of the circuit
+  at work yet (signals, clocks): the Circuit bus carries the editing
+  sounds.
+* An interface sound asked for while egui draws starts in that frame or
+  the next (egui's pass is not ordered against the player), and a
+  fallback click one frame after that.
+* Stock egui widgets have no hover sound. Keyboard actions with no
+  button (number keys arming a part, `W`, `Esc`) are silent, as is
+  leaving the wire tool with a source picked.
+* `copy` and `paste` are baked and not triggered (no clipboard), and the
+  three placeholders are still loaded at start-up.
+* The demo map shares the title's bed; that choice is `ambience::bed_of`.
 * Pitch is playback speed (a higher pitch is a shorter sound).
 * A request at the moment of the unlocking click plays; one made a frame
   before it is dropped. Sounds requested while unfocused are dropped, not
