@@ -806,10 +806,16 @@ fn the_clock_follows_the_running_simulation_and_the_settings() {
     app.update();
     assert_eq!(rate(&app), 8.0);
     // The toggle.
-    app.world_mut().resource_mut::<AudioMixer>().settings.clock_ticks = false;
+    app.world_mut()
+        .resource_mut::<AudioMixer>()
+        .settings
+        .clock_ticks = false;
     app.update();
     assert_eq!(rate(&app), 0.0);
-    app.world_mut().resource_mut::<AudioMixer>().settings.clock_ticks = true;
+    app.world_mut()
+        .resource_mut::<AudioMixer>()
+        .settings
+        .clock_ticks = true;
     app.update();
     assert_eq!(rate(&app), 8.0);
     // "Reduce sound".

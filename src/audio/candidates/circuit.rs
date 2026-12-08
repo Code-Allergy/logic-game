@@ -21,9 +21,14 @@ fn decay(attack: f32, tau: f32) -> Envelope {
 /// A burst of filtered noise: the body of a mechanical click (a high-pass
 /// for a bright one, a low-pass for a dull one).
 fn click_noise(seed: u32, filter: Filter, tau: f32, len: f32, gain: f32) -> Layer {
-    Layer::new(Wave::Noise { seed }, Sweep::fixed(1.0), decay(0.0004, tau), len)
-        .gain(gain)
-        .filter(filter)
+    Layer::new(
+        Wave::Noise { seed },
+        Sweep::fixed(1.0),
+        decay(0.0004, tau),
+        len,
+    )
+    .gain(gain)
+    .filter(filter)
 }
 
 fn tone(wave: Wave, from: f32, to: f32, tau: f32, len: f32, gain: f32) -> Layer {
@@ -60,9 +65,9 @@ pub fn candidates() -> Vec<Candidate> {
         cand(
             "clock_tick.relay",
             Circuit,
-            0.3,
+            0.25,
             vec![
-                click_noise(11, Filter::HighPass(900.0), 0.0035, 0.03, 1.0),
+                click_noise(11, Filter::LowPass(3500.0), 0.0035, 0.03, 1.0),
                 tone(tri, 420.0, 300.0, 0.010, 0.04, 0.55),
             ],
         ),
@@ -70,17 +75,17 @@ pub fn candidates() -> Vec<Candidate> {
         cand(
             "clock_tick.clock",
             Circuit,
-            0.3,
+            0.25,
             vec![
                 tone(sine, 1900.0, 1500.0, 0.0045, 0.035, 0.9),
-                click_noise(12, Filter::HighPass(1500.0), 0.0015, 0.012, 0.35),
+                click_noise(12, Filter::LowPass(3000.0), 0.0015, 0.012, 0.35),
             ],
         ),
         // A wooden tick: a dull, short knock.
         cand(
             "clock_tick.wood",
             Circuit,
-            0.3,
+            0.25,
             vec![
                 tone(tri, 700.0, 430.0, 0.006, 0.04, 1.0),
                 click_noise(13, Filter::LowPass(2600.0), 0.002, 0.02, 0.45),
@@ -90,25 +95,25 @@ pub fn candidates() -> Vec<Candidate> {
         cand(
             "clock_tock.relay",
             Circuit,
-            0.3,
+            0.25,
             vec![
-                click_noise(21, Filter::HighPass(700.0), 0.0035, 0.03, 0.9),
+                click_noise(21, Filter::LowPass(2600.0), 0.0035, 0.03, 0.9),
                 tone(tri, 340.0, 250.0, 0.011, 0.04, 0.6),
             ],
         ),
         cand(
             "clock_tock.clock",
             Circuit,
-            0.3,
+            0.25,
             vec![
                 tone(sine, 1550.0, 1250.0, 0.005, 0.035, 0.9),
-                click_noise(22, Filter::HighPass(1200.0), 0.0015, 0.012, 0.3),
+                click_noise(22, Filter::LowPass(2600.0), 0.0015, 0.012, 0.3),
             ],
         ),
         cand(
             "clock_tock.wood",
             Circuit,
-            0.3,
+            0.25,
             vec![
                 tone(tri, 560.0, 350.0, 0.0065, 0.04, 1.0),
                 click_noise(23, Filter::LowPass(2100.0), 0.002, 0.02, 0.4),
@@ -118,30 +123,34 @@ pub fn candidates() -> Vec<Candidate> {
         cand(
             "relay_chatter.relay",
             Circuit,
-            0.3,
+            0.25,
             vec![
-                click_noise(31, Filter::HighPass(1200.0), 0.0012, 0.012, 1.0),
+                click_noise(31, Filter::LowPass(3500.0), 0.0012, 0.012, 1.0),
                 tone(tri, 520.0, 380.0, 0.004, 0.014, 0.4),
             ],
         ),
         cand(
             "relay_chatter.dry",
             Circuit,
-            0.3,
-            vec![click_noise(32, Filter::HighPass(2000.0), 0.0009, 0.01, 1.0)],
+            0.25,
+            vec![click_noise(32, Filter::LowPass(4000.0), 0.0009, 0.01, 1.0)],
         ),
         // ---- check_pass: a challenge's check passed. Rising and warm.
         cand(
             "check_pass.chime",
             Reward,
-            0.4,
+            0.48,
             chord(&[(523.25, 0.0), (659.25, 0.11), (783.99, 0.22)], 0.16, 0.7),
         ),
         cand(
             "check_pass.rise",
             Reward,
             0.4,
-            chord(&[(392.0, 0.0), (587.33, 0.10), (783.99, 0.20), (1174.7, 0.30)], 0.12, 0.8),
+            chord(
+                &[(392.0, 0.0), (587.33, 0.10), (783.99, 0.20), (1174.7, 0.30)],
+                0.12,
+                0.8,
+            ),
         ),
         cand(
             "check_pass.fifth",
@@ -154,13 +163,13 @@ pub fn candidates() -> Vec<Candidate> {
         cand(
             "check_fail.settle",
             Reward,
-            0.35,
+            0.74,
             chord(&[(392.0, 0.0), (329.63, 0.12)], 0.1, 0.45),
         ),
         cand(
             "check_fail.hum",
             Reward,
-            0.35,
+            0.74,
             chord(&[(330.0, 0.0), (277.18, 0.14)], 0.12, 0.5),
         ),
     ]

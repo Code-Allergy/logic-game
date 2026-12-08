@@ -203,7 +203,12 @@ pub struct ClockKit {
 
 impl ClockKit {
     /// A kit of three mono clips at [`SAMPLE_RATE`].
-    pub fn new(tick: Vec<f32>, tock: Vec<f32>, grain: Vec<f32>, control: Arc<ClockControl>) -> Self {
+    pub fn new(
+        tick: Vec<f32>,
+        tock: Vec<f32>,
+        grain: Vec<f32>,
+        control: Arc<ClockControl>,
+    ) -> Self {
         Self {
             tick: tick.into(),
             tock: tock.into(),
@@ -557,7 +562,13 @@ mod tests {
     #[test]
     fn n_ticks_in_a_frame_are_n_evenly_spaced_clicks() {
         let sr = SAMPLE_RATE;
-        for (n, seconds) in [(1usize, 1.0f32), (4, 0.5), (10, 1.0), (15, 1.0), (13, 0.8667)] {
+        for (n, seconds) in [
+            (1usize, 1.0f32),
+            (4, 0.5),
+            (10, 1.0),
+            (15, 1.0),
+            (13, 0.8667),
+        ] {
             let rate = n as f32 / seconds;
             let mut beat = Metronome::new();
             let frames = (seconds * sr as f32).round() as usize;
@@ -572,14 +583,18 @@ mod tests {
             let want = sr as f32 / rate;
             for pair in at.windows(2) {
                 let gap = (pair[1] - pair[0]) as f32;
-                assert!((gap - want).abs() <= 1.0, "gap {gap}, want {want} at {rate} Hz");
+                assert!(
+                    (gap - want).abs() <= 1.0,
+                    "gap {gap}, want {want} at {rate} Hz"
+                );
             }
         }
     }
 
-    /// Spread across the frame: at 10 clicks a second and 60 frames a
+    /// Spread across the frame: at 7 clicks a second and 60 frames a
     /// second, the clicks fall at all offsets within a frame, not at its
-    /// start.
+    /// start. (Not 10 a second: that is six whole frames a click, so every
+    /// click would meet the same offset.)
     #[test]
     fn clicks_are_not_bunched_at_the_start_of_a_game_frame() {
         let sr = SAMPLE_RATE;
@@ -587,17 +602,17 @@ mod tests {
         let mut beat = Metronome::new();
         let mut offsets = Vec::new();
         for i in 0..(10 * sr) {
-            if beat.step(10.0, sr) {
+            if beat.step(7.0, sr) {
                 offsets.push((i as f32 % frame) / frame);
             }
         }
-        assert_eq!(offsets.len(), 100);
+        assert_eq!(offsets.len(), 70);
         let spread = |lo: f32, hi: f32| offsets.iter().filter(|o| (lo..hi).contains(*o)).count();
-        // 100 clicks over four quarters of a frame: no quarter holds
-        // more than 40 nor fewer than 10.
+        // 70 clicks over four quarters of a frame: no quarter holds
+        // more than 30 nor fewer than 8.
         for q in 0..4 {
             let n = spread(q as f32 / 4.0, (q + 1) as f32 / 4.0);
-            assert!((10..=40).contains(&n), "quarter {q} holds {n}");
+            assert!((8..=30).contains(&n), "quarter {q} holds {n}");
         }
     }
 
@@ -612,7 +627,10 @@ mod tests {
                 // Within 2 ms: the onset is found by a threshold, and a
                 // quieter or lower click rises through it a little later.
                 let gap = (pair[1] - pair[0]) as f32;
-                assert!((gap - want).abs() < 90.0, "{rate} Hz: gap {gap}, want {want}");
+                assert!(
+                    (gap - want).abs() < 90.0,
+                    "{rate} Hz: gap {gap}, want {want}"
+                );
             }
         }
         // Tick and tock differ (the tock is duller) and take turns.
@@ -637,7 +655,10 @@ mod tests {
             }
         }
         assert_eq!(heard.len(), 10);
-        assert!(heard.windows(2).all(|w| w[0] != w[1]), "tick, tock, tick, ...");
+        assert!(
+            heard.windows(2).all(|w| w[0] != w[1]),
+            "tick, tock, tick, ..."
+        );
     }
 
     #[test]
@@ -655,7 +676,10 @@ mod tests {
             .collect();
         // Even ticks and even tocks: compare each with the one two before
         // (the same variant): they must not all be equal, nor far apart.
-        let same_variant: Vec<f32> = peaks.windows(3).map(|w| (w[2] / w[0]).max(w[0] / w[2])).collect();
+        let same_variant: Vec<f32> = peaks
+            .windows(3)
+            .map(|w| (w[2] / w[0]).max(w[0] / w[2]))
+            .collect();
         let max = same_variant.iter().copied().fold(1.0, f32::max);
         assert!(same_variant.iter().any(|r| *r > 1.02), "gain varies");
         assert!(max < 2.5, "but not wildly: {max}");
@@ -669,7 +693,10 @@ mod tests {
         assert!((0..SAMPLE_RATE).all(|_| gen_.next_frame() == (0.0, 0.0)));
         // Running: sound.
         control.set_rate(10.0);
-        let loud = (0..SAMPLE_RATE).map(|_| gen_.next_frame()).filter(|f| f.0 != 0.0).count();
+        let loud = (0..SAMPLE_RATE)
+            .map(|_| gen_.next_frame())
+            .filter(|f| f.0 != 0.0)
+            .count();
         assert!(loud > 500, "{loud}");
         // Paused: the click in flight finishes (under 50 ms), then silence.
         control.set_rate(0.0);
@@ -679,7 +706,9 @@ mod tests {
         assert!((0..(2 * SAMPLE_RATE)).all(|_| gen_.next_frame() == (0.0, 0.0)));
         // Running again starts with a click at once.
         control.set_rate(10.0);
-        let first = (0..2 * POLL + 64).map(|_| gen_.next_frame()).position(|f| f.0 != 0.0);
+        let first = (0..2 * POLL + 64)
+            .map(|_| gen_.next_frame())
+            .position(|f| f.0 != 0.0);
         assert!(first.is_some_and(|i| i < 2 * POLL + 8), "{first:?}");
     }
 
@@ -688,14 +717,19 @@ mod tests {
     #[test]
     fn the_crossfade_keeps_its_level_and_the_top_fades_out() {
         let level = |hz: f32| loudness(&render_at(hz, 3.0));
-        let steady: Vec<(f32, f32)> = [4.0, 10.0, 14.0, 20.0, 30.0, 40.0, 50.0, 60.0]
+        let steady: Vec<(f32, f32)> = [10.0, 14.0, 20.0, 30.0, 40.0, 50.0, 60.0]
             .into_iter()
             .map(|hz| (hz, level(hz)))
             .collect();
         let (lo, hi) = steady
             .iter()
-            .fold((f32::MAX, f32::MIN), |(lo, hi), (_, l)| (lo.min(*l), hi.max(*l)));
-        assert!(hi - lo < 6.0, "levels across the rates: {steady:?}");
+            .fold((f32::MAX, f32::MIN), |(lo, hi), (_, l)| {
+                (lo.min(*l), hi.max(*l))
+            });
+        assert!(
+            hi - lo < 4.0,
+            "levels across the rates (10 Hz and up; fewer clicks a second are quieter): {steady:?}"
+        );
         // Above 60 Hz the chatter falls away.
         let (l60, l80, l95) = (level(60.0), level(80.0), level(95.0));
         assert!(l80 < l60 - 1.0 && l95 < l80 - 3.0, "{l60} {l80} {l95}");
@@ -709,7 +743,9 @@ mod tests {
 
     #[test]
     fn the_clock_is_about_as_loud_as_the_room_tone() {
-        let ctx = |db: f32, bus: Bus| db + 20.0 * crate::audio::AudioSettings::default().bus_gain(bus).log10();
+        let ctx = |db: f32, bus: Bus| {
+            db + 20.0 * crate::audio::AudioSettings::default().bus_gain(bus).log10()
+        };
         let room = SoundId::EditorRoomTone.def();
         let room_db = analyze(&room.source.render().unwrap()).loudness_db;
         let room = ctx(room_db, room.bus);
@@ -722,7 +758,11 @@ mod tests {
 
     #[test]
     fn the_clock_sounds_are_registered_circuit_sounds_of_the_right_size() {
-        for id in [SoundId::ClockTick, SoundId::ClockTock, SoundId::RelayChatter] {
+        for id in [
+            SoundId::ClockTick,
+            SoundId::ClockTock,
+            SoundId::RelayChatter,
+        ] {
             let def = id.def();
             assert_eq!(def.class, crate::audio::SoundClass::Circuit, "{id:?}");
             assert_eq!(def.bus, Bus::Circuit, "{id:?}");

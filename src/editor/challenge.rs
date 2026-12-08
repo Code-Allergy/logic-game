@@ -282,7 +282,14 @@ pub fn challenge_card_system(
     } else if check {
         challenge.confirm_restart = false;
         let report = current.check(&reader.workspace());
-        record_check(&mut challenge, current, report, revision.current, &mut progress, &mut sfx);
+        record_check(
+            &mut challenge,
+            current,
+            report,
+            revision.current,
+            &mut progress,
+            &mut sfx,
+        );
     }
     Ok(())
 }
@@ -589,7 +596,8 @@ mod tests {
             .add_systems(Update, listen);
         let catalog = demos::catalog().unwrap();
         let c = catalog.challenge("half_adder").unwrap();
-        let mut heard = |app: &mut App| std::mem::take(&mut app.world_mut().resource_mut::<Heard>().0);
+        let mut heard =
+            |app: &mut App| std::mem::take(&mut app.world_mut().resource_mut::<Heard>().0);
 
         // Opening the challenge and tracking the workspace: no sound.
         app.update();
@@ -608,7 +616,14 @@ mod tests {
                 .run_system_once(move |mut sfx: Sfx| {
                     let mut challenge = ActiveChallenge::default();
                     let mut progress = DemoProgress::in_memory();
-                    record_check(&mut challenge, c, report.clone(), 7, &mut progress, &mut sfx);
+                    record_check(
+                        &mut challenge,
+                        c,
+                        report.clone(),
+                        7,
+                        &mut progress,
+                        &mut sfx,
+                    );
                     (challenge.report.is_some(), progress.is_completed(&c.id))
                 })
                 .unwrap()

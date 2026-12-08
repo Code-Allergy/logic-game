@@ -491,9 +491,7 @@ impl SoundId {
             SoundId::ToggleOn | SoundId::ToggleOff => (Bus::Interface, limits(0.4, 1.5, 2, 0.04)),
             // The clock's sounds are played by `clock::ClockGen`, which
             // varies them itself; the limits are for a request by hand.
-            SoundId::ClockTick | SoundId::ClockTock => {
-                (Bus::Circuit, limits(0.4, 1.5, 4, 0.0))
-            }
+            SoundId::ClockTick | SoundId::ClockTock => (Bus::Circuit, limits(0.4, 1.5, 4, 0.0)),
             SoundId::RelayChatter => (Bus::Circuit, limits(1.0, 3.0, 8, 0.0)),
             // A check is clicked a few times a minute at most.
             SoundId::CheckPass => (Bus::Interface, limits(0.0, 0.0, 1, 0.5)),

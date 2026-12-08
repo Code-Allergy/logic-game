@@ -469,7 +469,10 @@ mod tests {
         assert_eq!(s.audio.volume(Bus::Ambient), 0.0, "clamped");
         assert_eq!(s.audio.muted, [false, false, true, false, false]);
         assert!(!s.audio.reduce);
-        assert!(s.audio.clock_ticks, "an odd or missing value keeps the default");
+        assert!(
+            s.audio.clock_ticks,
+            "an odd or missing value keeps the default"
+        );
         // Not an object at all.
         let text = r#"{"format":"gatequest-settings","version":1,"audio":[1,2]}"#;
         assert_eq!(Settings::from_json(text).unwrap().audio, default);

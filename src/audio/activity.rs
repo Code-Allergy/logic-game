@@ -74,7 +74,9 @@ impl SimActivity {
 /// Write the frame's [`SimActivity`].
 pub fn sim_activity_system(bridge: Option<Res<SimBridge>>, mut activity: ResMut<SimActivity>) {
     let next = match bridge {
-        Some(bridge) => activity.advance(bridge.is_running(), bridge.tick_count(), bridge.tick_rate()),
+        Some(bridge) => {
+            activity.advance(bridge.is_running(), bridge.tick_count(), bridge.tick_rate())
+        }
         None => SimActivity::default(),
     };
     activity.set_if_neq(next);
@@ -101,6 +103,9 @@ mod tests {
         let e = d.advance(false, 0, None);
         assert_eq!((e.ticks, e.tick_count, e.restarted), (0, 0, true));
         assert_eq!(e.signals_changed, 0);
-        assert_eq!((b.tick_rate, d.tick_rate, e.tick_rate), (Some(1e6), Some(10.0), None));
+        assert_eq!(
+            (b.tick_rate, d.tick_rate, e.tick_rate),
+            (Some(1e6), Some(10.0), None)
+        );
     }
 }

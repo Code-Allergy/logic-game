@@ -168,6 +168,10 @@ target). `ui_confirm` and `error` sounds are kept by "Reduce sound".
 | `menu_hover` | The pointer comes onto a title-menu button | `title::main_menu_hover_sound` | Interface | ui_tick |
 | `menu_click` | The title's Theme button | `title::main_menu_activate` | Interface | ui_tick |
 | `menu_back` | The title's Exit; the demo map's Back (and `Esc` there) | `title::main_menu_activate`; `demo_map_system` | Interface | ui_tick |
+| `clock_tick`, `clock_tock` | The simulation running at up to 15 ticks a second: one click a tick, tick and tock alternating (see [The clock](#the-clock)) | `clock::clock_system` | Circuit | circuit |
+| `relay_chatter` | One grain of the chatter heard from 15 to 100 ticks a second | same | Circuit | circuit |
+| `check_pass` | The player pressed **Check** on a challenge and it passed | `challenge::record_check` | Interface | reward |
+| `check_fail` | The player pressed **Check** and it did not pass (gentle, not the error toast) | same | Interface | reward |
 | `title_ambience` | Bed of the title screen and the demo map | `ambience` | Ambient | ambient |
 | `editor_room_tone` | Bed of the editor | `ambience` | Ambient | ambient |
 | `preview` | A volume slider is let go (on that slider's bus) | the Sound section | Interface | ui_confirm |
@@ -219,6 +223,51 @@ toggle, a hover or a slider tick): Run plays `sim_run`, not a click and
 a cascade of `min(n, 5)` hits of `part_delete_many`, 55 ms apart, each 1.5
 semitones lower and a little quieter (`cues::delete_cascade`). 500 parts
 make 5 hits. A new cascade replaces one still playing out.
+
+### The clock
+
+`clock.rs`. A simulation running at a low rate ticks like a clock; this is
+heard only while it runs (a step while paused has `sim_step`).
+
+| Tick rate | Heard |
+| --- | --- |
+| up to 15 Hz | one click a tick; tick and tock alternate (the tock duller and lower) |
+| 15 to 45 Hz | clicks fade into relay chatter, equal power |
+| 45 to 60 Hz | chatter alone, about one grain per tick |
+| 60 to 100 Hz | the chatter fades out |
+| 100 Hz and up, unlimited | silence |
+
+There is no whir above the range: a steady tone under the room tone is
+what the ear tires of first, and at those rates the player watches values,
+not ticks.
+
+Nothing runs per tick. Once a frame `clock_system` turns `SimActivity`
+(`running`, and the new `tick_rate`, the configured rate) and the settings
+into one rate in Hz (`clock_rate`; 0 when paused, unlimited, above range,
+"Clock ticks" off, "Reduce sound" on, or the browser still locked) and
+stores it in a shared atomic. One live voice (`ClockGen`, a `Voice` like a
+bed, made the first time the rate is not 0) makes the clicks on the audio
+thread: a `Metronome` starts each one on its own sample,
+`sample_rate / rate` frames apart to within a frame, so 10 clicks a second
+are evenly spread however the game's frames fall. Each click varies a
+little in gain (down to 1.5 dB), pitch (0.4 semitone) and pan; its time
+does not vary. The rising and falling halves of a clock are not told apart
+by `SimActivity`, hence tick/tock rather than rising/falling. The voice is
+on the Circuit bus; its loudness is within 8 dB of the room tone in context
+(a test), about 4 dB louder at 10 Hz by the report's A-weighted figure.
+
+The three click timbres are candidates (`clock_tick.relay`, `.clock`,
+`.wood`, with matching `clock_tock.*`; chatter grains `relay_chatter.relay`,
+`.dry`); `relay` is picked. Swap by [the usual route](#swapping-a-variant).
+The toggle is **Clock ticks** in the Sound section
+(`"clock_ticks"` in the settings file; absent means on).
+
+### Check results
+
+`check_pass` and `check_fail` (class `reward`, so off under "Reduce
+sound") play when the player presses **Check** on a challenge
+(`challenge::record_check`, the only place), never on a load or a tool.
+Candidates: pass `chime`, `rise`, `fifth`; fail `settle`, `hum`.
 
 ### Beds
 
@@ -483,7 +532,7 @@ saved with the rest: a file natively, localStorage on the web.
 
 ```json
 "audio": { "master": 80, "interface": 100, "circuit": 80, "ambient": 60,
-           "muted": ["ambient"], "reduce_sound": false }
+           "muted": ["ambient"], "reduce_sound": false, "clock_ticks": true }
 ```
 
 Volumes are whole percentages. The format version did not change: a file
@@ -509,6 +558,7 @@ frame:
 | `ticks` | Ticks advanced since the previous frame (0 on the frame the counter went back). |
 | `tick_count` | The engine's tick counter as of this frame. |
 | `restarted` | The counter went back this frame: a reset or a new circuit. |
+| `tick_rate` | The configured tick rate in Hz while running; `None` when unlimited (the clock follows it). |
 | `signals_changed` | **Placeholder, always 0.** Later work fills it. |
 
 The contract:
@@ -752,9 +802,11 @@ test are in `src/settings.rs`; the panel's layout test is in
   own tests and by Bevy accepting the source.
 * The web unlock was checked in Chromium only. Safari and Firefox follow
   the same rule and the same code path, but were not run.
-* `signals_changed` is always 0, and nothing plays sounds of the circuit
-  at work yet (signals, clocks): the Circuit bus carries the editing
-  sounds.
+* `signals_changed` is always 0: only the clock sounds the circuit at work.
+  The clock follows the configured rate, not the engine's measured one: an
+  engine that cannot keep up still clicks at the configured rate.
+* The clock's gain, the click and chatter timbres and the reward sounds
+  were picked by numbers, never heard.
 * An interface sound asked for while egui draws starts in that frame or
   the next (egui's pass is not ordered against the player), and a
   fallback click one frame after that.
