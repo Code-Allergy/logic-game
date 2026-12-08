@@ -795,7 +795,13 @@ pub fn transport_more_card(
             // slow for live sound).
             if config.speakers > 0 {
                 ui.horizontal(|ui| {
-                    ui.add_enabled_ui(config.record_progress.is_none(), |ui| {
+                    if let Some(p) = config.record_progress {
+                        // Under way: how far it is, and a way out.
+                        ui.add(egui::ProgressBar::new(p).desired_width(150.0));
+                        if ui.button("Cancel").clicked() {
+                            config.record_cancel = true;
+                        }
+                    } else {
                         if ui
                             .button("Record")
                             .on_hover_text(
@@ -811,12 +817,6 @@ pub fn transport_more_card(
                                 .range(1..=120)
                                 .suffix(" s"),
                         );
-                    });
-                    if let Some(p) = config.record_progress {
-                        ui.add(egui::ProgressBar::new(p).desired_width(60.0));
-                        if ui.button("Cancel").clicked() {
-                            config.record_cancel = true;
-                        }
                     }
                 });
             }
