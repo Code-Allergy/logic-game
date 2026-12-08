@@ -1225,6 +1225,36 @@ fn counters_count_executed_work() {
     assert_eq!(sim.counters().settles, 11);
 }
 
+/// Feature `counters`: an observed run counts the same ticks, settles and
+/// commits as the plain run of as many ticks, and calls `seen` once per
+/// tick.
+#[cfg(feature = "counters")]
+#[test]
+fn counters_of_an_observed_run_match_a_plain_run() {
+    let d = fixtures::cpu(&fixtures::LOOP_PROGRAM);
+    let p = Arc::new(compile(&d, &Options::default()).unwrap());
+    let options = SimOptions {
+        guard: false,
+        ..SimOptions::default()
+    };
+    let mut plain = Sim::with_options(Arc::clone(&p), options.clone());
+    let mut observed = Sim::with_options(Arc::clone(&p), options);
+    plain.reset_counters();
+    observed.reset_counters();
+    plain.run(100);
+    let root = p.ports.outputs[0].slot;
+    let mut seen = 0;
+    observed.run_observed(100, &[root], |_| seen += 1);
+    let (a, b) = (*plain.counters(), *observed.counters());
+    assert_eq!(seen, 100);
+    assert_eq!(b.ticks, 100, "every tick counts, not only the last");
+    assert_eq!(
+        (b.ticks, b.settles, b.commits),
+        (a.ticks, a.settles, a.commits)
+    );
+    assert_eq!(observed.tick_count(), plain.tick_count());
+}
+
 /// Features `counters` and `jit`: a JIT'd fused run counts the same
 /// skipped guarded work as the interpreter, at every batch length. The
 /// counters re-test each guard's conditions after the settle, so the JIT

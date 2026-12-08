@@ -525,6 +525,7 @@ pub struct CircuitReader<'w, 's> {
     pub active: Res<'w, ActiveCircuit>,
     loaded: Option<Res<'w, LoadedRoot>>,
     tests: Option<Res<'w, WorkspaceTests>>,
+    watches: Option<Res<'w, super::WorkspaceWatches>>,
     tick_rate: Option<Res<'w, WorkspaceTickRate>>,
     pub library: Res<'w, CircuitLibrary>,
     pub view: Res<'w, CircuitView>,
@@ -581,6 +582,11 @@ impl CircuitReader<'_, '_> {
                 .tests
                 .as_deref()
                 .map(|t| t.0.clone())
+                .unwrap_or_default(),
+            watches: self
+                .watches
+                .as_deref()
+                .map(|w| w.to_saved())
                 .unwrap_or_default(),
             tick_rate: self.tick_rate.as_deref().and_then(|r| r.0),
         };
@@ -1329,6 +1335,7 @@ pub fn load_workspace_system(
     mut loaded: ResMut<LoadedRoot>,
     mut pending: ResMut<PendingChipUpdates>,
     mut tests: ResMut<WorkspaceTests>,
+    mut watches: Option<ResMut<super::WorkspaceWatches>>,
     (tick_rate, config): (
         Option<ResMut<WorkspaceTickRate>>,
         Option<ResMut<super::SimulationConfig>>,
@@ -1340,6 +1347,9 @@ pub fn load_workspace_system(
         return;
     };
     tests.0 = event.workspace.tests.clone();
+    if let Some(watches) = watches.as_mut() {
+        **watches = super::WorkspaceWatches::from_saved(&event.workspace.watches);
+    }
     // The workspace's rate, if its file sets one; otherwise the transport
     // stays as it is (and is what a save of it then records only if the
     // player changes it).

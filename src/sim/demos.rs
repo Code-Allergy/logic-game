@@ -572,6 +572,7 @@ pub fn editable_copy(workspace: &WorkspaceDocument, name: &str) -> WorkspaceDocu
             .map(|(id, def)| (remap[id], Arc::new(rewrite(def, remap[id]))))
             .collect(),
         tests,
+        watches: Vec::new(),
         tick_rate: workspace.tick_rate,
     }
 }

@@ -54,7 +54,7 @@ use bevy::prelude::*;
 use logi_sim::compile::{CompileError, NodePath, Options};
 #[cfg(not(target_arch = "wasm32"))]
 use logi_sim::engine::Engine;
-use logi_sim::engine::{EngineEvent, LocalEngine, MemProbe, Probe, ProbeFrame, Rate};
+use logi_sim::engine::{EngineEvent, LocalEngine, MemProbe, Probe, ProbeFrame, Rate, Watch};
 use logi_sim::netlist::{DefId, Design, NodeId, NodeKind, PinRef};
 use uuid::Uuid;
 
@@ -62,8 +62,8 @@ use super::document::{CircuitDocument, CircuitLibrary, DocNode};
 use super::view::{CircuitView, InstanceViewItem};
 use super::visuals::EntityWorkCounter;
 use super::{
-    GateIdentity, GateKind, GateLabel, GateProbes, GateType, GateValues, InputDrive,
-    SimulationConfig, WireEndpoints, WireState,
+    GateIdentity, GateKind, GateLabel, GateProbes, GateType, GateValues, InputDrive, ResolvedWatch,
+    SimulationConfig, WatchRequest, WireEndpoints, WireState, WorkspaceWatches,
 };
 
 /// Which engine runs the simulation.
@@ -210,6 +210,11 @@ pub struct SimBridge {
     view_resolved: Option<(Vec<NodeId>, Uuid)>,
     /// Bumped whenever probe bindings may have changed.
     binding_generation: u64,
+    /// The signals the waveform viewer watches, resolved at every probe
+    /// rebuild and sent to the engine.
+    watches: Vec<WatchRequest>,
+    /// What they resolved to at the last probe rebuild.
+    resolved_watches: Vec<ResolvedWatch>,
     running: bool,
     tick_rate: Option<f64>,
     sent_rate: Option<Rate>,
@@ -259,6 +264,8 @@ impl SimBridge {
             probe_index: HashMap::new(),
             mem_probe_index: HashMap::new(),
             view_open: false,
+            watches: Vec::new(),
+            resolved_watches: Vec::new(),
             view_path: None,
             view_resolved: None,
             binding_generation: 0,
@@ -804,6 +811,92 @@ impl SimBridge {
         Some((nodes, def))
     }
 
+    /// Watch these signals (replacing the list). Their value changes are
+    /// recorded by the engine, tick by tick, only while the list is not
+    /// empty; see [`ProbeFrame::waves`].
+    pub fn set_watches(&mut self, watches: &[WatchRequest]) {
+        if self.watches != watches {
+            self.watches = watches.to_vec();
+            self.probes_dirty = true;
+        }
+    }
+
+    /// Forget the recorded traces (the watches stay).
+    pub fn clear_waves(&self) {
+        self.with_runtime(|rt| match rt {
+            #[cfg(not(target_arch = "wasm32"))]
+            Runtime::Threaded(engine) => engine.clear_waves(),
+            Runtime::Local { engine, .. } => engine.core.clear_waves(),
+        });
+    }
+
+    /// What the watches resolved to at the last probe rebuild.
+    pub fn resolved_watches(&self) -> &[ResolvedWatch] {
+        &self.resolved_watches
+    }
+
+    /// The pin of a watched instance port as the definition orders its
+    /// ports now (`pin` for anything else).
+    fn watch_pin(&self, def: DefId, node: NodeId, w: &WatchRequest) -> Option<u8> {
+        let Some(port) = w.port else {
+            return Some(w.pin);
+        };
+        let Some(built) = self
+            .instance_target(def, node)
+            .and_then(|target| self.built.get(&target))
+        else {
+            return Some(w.pin);
+        };
+        let (ins, outs) = built.doc.interface();
+        let ports = if w.input { ins } else { outs };
+        let at = ports.iter().position(|n| n.id == port)?;
+        u8::try_from(at).ok()
+    }
+
+    /// The probe of a watched signal (its net at the instance path), the
+    /// pin it is on and the width of the net. A Display inside an
+    /// instance is not a node of the definition: it is read from the
+    /// source of its wire.
+    fn resolve_watch(&self, w: &WatchRequest) -> Option<(Probe, u8, u8)> {
+        let (nodes, def_id, built) = if w.path.is_empty() {
+            (Vec::new(), self.design.root, None)
+        } else {
+            let (nodes, doc) = self.resolve_instance_path(&w.path)?;
+            let built = self.built.get(&doc)?;
+            (nodes, built.def, Some(built))
+        };
+        let def = self.design.def(def_id).ok()?;
+        let node = match built {
+            None => self.node_by_uuid.get(&w.gate).copied(),
+            Some(b) => b.nodes.get(&w.gate).map(|(n, _)| *n),
+        };
+        let (net, pin) = match node {
+            Some(node) => {
+                let pin = self.watch_pin(def_id, node, w)?;
+                let net = if w.input {
+                    def.input_net(node, pin)?
+                } else {
+                    def.output_net(node, pin)?
+                };
+                (net, pin)
+            }
+            None => {
+                let b = built?;
+                if !w.input || !matches!(b.doc.node(w.gate)?.kind, GateKind::Display { .. }) {
+                    return None;
+                }
+                let wire = b
+                    .doc
+                    .wires
+                    .iter()
+                    .find(|x| x.to.node == w.gate && x.to.pin == w.pin)?;
+                let (src, _) = b.nodes.get(&wire.from.node)?;
+                (def.output_net(*src, wire.from.pin)?, w.pin)
+            }
+        };
+        Some((Probe { path: nodes, net }, pin, def.nets[net].width))
+    }
+
     /// The node path of the open instance view, as probed.
     pub fn view_node_path(&self) -> Option<&[NodeId]> {
         self.view_resolved.as_ref().map(|(path, _)| path.as_slice())
@@ -938,15 +1031,37 @@ impl SimBridge {
             }
             self.view_resolved = Some(resolved);
         }
+        let mut resolved = Vec::new();
+        let watches: Vec<Watch> = self
+            .watches
+            .iter()
+            .map(|w| {
+                let found = self.resolve_watch(w);
+                if let Some((_, pin, width)) = &found {
+                    resolved.push(ResolvedWatch {
+                        id: w.id,
+                        pin: *pin,
+                        width: *width,
+                    });
+                }
+                Watch {
+                    id: w.id,
+                    probe: found.map(|(p, ..)| p),
+                }
+            })
+            .collect();
+        self.resolved_watches = resolved;
         self.with_runtime(|rt| match rt {
             #[cfg(not(target_arch = "wasm32"))]
             Runtime::Threaded(engine) => {
+                engine.set_watches(watches);
                 engine.set_probes(probes);
                 engine.set_mem_probes(mem_probes);
                 // Frames read after this use the new probe layout.
                 engine.sync();
             }
             Runtime::Local { engine, .. } => {
+                engine.core.set_watches(watches);
                 engine.core.set_probes(probes);
                 engine.core.set_mem_probes(mem_probes);
             }
@@ -1294,7 +1409,18 @@ pub fn sync_design_system(
     mut gate_probes: Query<(Entity, &mut GateProbes), RootOnly>,
     mut view_bindings: ViewBindings,
     work: Option<Res<EntityWorkCounter>>,
+    mut watches: Option<ResMut<WorkspaceWatches>>,
 ) {
+    if let Some(watches) = &watches
+        && (watches.is_changed() || bridge.is_added())
+    {
+        let requests: Vec<WatchRequest> = watches
+            .signals
+            .iter()
+            .map(|(id, signal)| WatchRequest::of(*id, signal))
+            .collect();
+        bridge.set_watches(&requests);
+    }
     if view.is_changed() {
         bridge.set_view(&view);
     }
@@ -1374,6 +1500,13 @@ pub fn sync_design_system(
     }
 
     let rebound = bridge.flush();
+    if rebound && let Some(watches) = watches.as_mut() {
+        // The widths and pins the watches resolved to (not a change the
+        // bridge needs to hear of: the request is the same pin).
+        watches
+            .bypass_change_detection()
+            .apply_resolved(bridge.resolved_watches());
+    }
     if bridge.view_open {
         if rebound || !view_bindings.changed.is_empty() {
             EntityWorkCounter::add(

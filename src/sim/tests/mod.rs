@@ -17,6 +17,7 @@ mod rtl;
 mod rtl_cells;
 mod screens;
 mod visuals;
+mod waves;
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
