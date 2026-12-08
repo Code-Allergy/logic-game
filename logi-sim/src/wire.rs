@@ -1039,7 +1039,7 @@ mod tests {
         c.set_probes(ps, vec![], watches);
         c.step(50);
         let clk = clock();
-        let mut pump = |c: &mut Client, h: &mut SimHost| {
+        let pump = |c: &mut Client, h: &mut SimHost| {
             for m in c.take_outgoing() {
                 h.push(decode(&encode(&m)).unwrap());
             }
