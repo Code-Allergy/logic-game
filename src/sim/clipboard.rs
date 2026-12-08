@@ -59,8 +59,8 @@ use super::document::{
 use super::view::{CircuitView, InstanceViewItem, PinRemap};
 use super::{
     ActiveCircuit, AuthoringFeedback, DisplayConfig, DocumentQueries, GateIdentity, GateKind,
-    GateType, InputDrive, MultiSelection, RegisterDefinitions, SelectedGate, WireEndpoints,
-    WorkspaceRevision, WorkspaceTests, spawn_gate, spawn_wire,
+    GateType, InputDrive, MultiSelection, RegisterDefinitions, RootItems, SelectedGate,
+    WireEndpoints, WorkspaceRevision, WorkspaceTests, spawn_gate, spawn_wire,
 };
 
 /// The name of the circuit a copy is written as.
@@ -332,6 +332,7 @@ pub struct ClipboardWorld<'w, 's> {
     revision: ResMut<'w, WorkspaceRevision>,
     feedback: ResMut<'w, AuthoringFeedback>,
     open: DocumentQueries<'w, 's>,
+    root: DocumentQueries<'w, 's, RootItems>,
     gates: Query<
         'w,
         's,
@@ -409,11 +410,14 @@ impl ClipboardWorld<'_, '_> {
     /// it. Refused (with the reason) when a chip would contain itself or
     /// a chip would get too many ports.
     fn paste(&mut self, content: &ClipContent, offset: Vec2) -> Result<(), String> {
-        // The definitions: new ones are added; one this workspace has in
-        // another version stays as it is here (and the player is asked,
-        // as when placing a chip from the catalog).
+        // The definitions: one the workspace uses in another version
+        // stays as it is here (and the player is asked, as when placing a
+        // chip from the catalog); the others come in, replacing whatever
+        // the library keeps under their id that the workspace does not
+        // use (a chip of a workspace opened earlier).
+        let root = self.root.document(self.active.uuid, String::new());
         let mut merged = CircuitLibrary {
-            definitions: self.library.definitions.clone(),
+            definitions: self.library.reachable_from(&root),
         };
         let report = merged.merge(&content.definitions);
         if !report.added.is_empty()
@@ -470,7 +474,52 @@ impl ClipboardWorld<'_, '_> {
         }
 
         // Committed from here on.
-        let report = self.library.merge(&content.definitions);
+        //
+        // A chip this workspace keeps in another version may number its
+        // pins differently (ports are numbered in label order): the wires
+        // on it follow their ports, in the pasted parts and inside every
+        // definition the paste adds, and those whose port it does not
+        // have are dropped and reported.
+        let mut conflicts: Vec<Uuid> = report.conflicts.iter().map(|(id, _)| *id).collect();
+        conflicts.sort();
+        let remaps: Vec<(Uuid, String, PinRemap)> = conflicts
+            .into_iter()
+            .filter_map(|id| {
+                let kept = self.library.get(id)?;
+                let remap = PinRemap::between(content.definitions.get(&id)?, kept)?;
+                Some((id, kept.name.clone(), remap))
+            })
+            .collect();
+        let mut notes = Vec::new();
+        let mut follow = |doc: &CircuitDocument, inside: Option<&str>| {
+            let mut out: Option<CircuitDocument> = None;
+            for (id, chip, remap) in &remaps {
+                if let Some((renumbered, ports)) = remap.apply(*id, out.as_ref().unwrap_or(doc)) {
+                    if let Some(note) = dropped_note(&ports, chip, inside) {
+                        notes.push(note);
+                    }
+                    out = Some(renumbered);
+                }
+            }
+            out
+        };
+        let mut definitions = content.definitions.clone();
+        let mut added = report.added.clone();
+        added.sort();
+        for id in added {
+            let Some(def) = definitions.get(&id).cloned() else {
+                continue;
+            };
+            if let Some(renumbered) = follow(&def, Some(&def.name)) {
+                definitions.insert(id, Arc::new(renumbered));
+            }
+        }
+        let pasted =
+            follow(&content.circuit, None).map_or(Cow::Borrowed(&content.circuit), Cow::Owned);
+
+        for id in &report.added {
+            self.library.replace(Arc::clone(&definitions[id]));
+        }
         if let Some(tests) = self.tests.as_mut() {
             for id in &report.added {
                 if let Some(t) = content.tests.get(id)
@@ -491,38 +540,6 @@ impl ClipboardWorld<'_, '_> {
             self.register.write(RegisterDefinitions {
                 definitions: content.definitions.clone(),
             });
-        }
-        // A chip this workspace keeps in another version may number its
-        // pins differently (ports are numbered in label order): the wires
-        // follow their ports, and those whose port it does not have are
-        // dropped and reported.
-        let mut pasted = Cow::Borrowed(&content.circuit);
-        let mut notes = Vec::new();
-        let mut conflicts: Vec<Uuid> = report.conflicts.iter().map(|(id, _)| *id).collect();
-        conflicts.sort();
-        for id in conflicts {
-            let (Some(kept), Some(copied)) = (self.library.get(id), content.definitions.get(&id))
-            else {
-                continue;
-            };
-            let Some(remap) = PinRemap::between(copied, kept) else {
-                continue;
-            };
-            if let Some((doc, ports)) = remap.apply(id, &pasted) {
-                if !ports.is_empty() {
-                    let mut names: Vec<String> = ports.iter().map(|p| format!("\"{p}\"")).collect();
-                    names.sort();
-                    names.dedup();
-                    notes.push(format!(
-                        "Pasted without {} wire(s) to {}: this workspace's \"{}\" has no such \
-                         port.",
-                        ports.len(),
-                        names.join(", "),
-                        kept.name
-                    ));
-                }
-                pasted = Cow::Owned(doc);
-            }
         }
         let mut labels: HashSet<String> = circuit
             .nodes
@@ -623,6 +640,24 @@ impl ClipboardWorld<'_, '_> {
         self.revision.mark_dirty();
         Ok(())
     }
+}
+
+/// The toast for wires a paste dropped because this workspace's version
+/// of `chip` has no port of their name (`inside` a pasted definition, or
+/// among the pasted parts).
+fn dropped_note(ports: &[String], chip: &str, inside: Option<&str>) -> Option<String> {
+    if ports.is_empty() {
+        return None;
+    }
+    let mut names: Vec<String> = ports.iter().map(|p| format!("\"{p}\"")).collect();
+    names.sort();
+    names.dedup();
+    let place = inside.map_or_else(String::new, |d| format!(" inside \"{d}\""));
+    Some(format!(
+        "Pasted without {} wire(s) to {}{place}: this workspace's \"{chip}\" has no such port.",
+        ports.len(),
+        names.join(", ")
+    ))
 }
 
 /// `label`, or the next free `"label n"` when `taken` has it.

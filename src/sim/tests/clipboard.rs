@@ -459,9 +459,18 @@ fn copy_x_into_b(app: &mut App) -> CircuitDocument {
     def
 }
 
-/// Open an editable workspace whose version of the chip is `kept`.
+/// Open an editable workspace that uses its own version of the chip,
+/// `kept` (one instance, labelled `mine`).
 fn open_with(app: &mut App, kept: CircuitDocument) {
-    let mut ws = WorkspaceDocument::new(CircuitDocument::new("other"));
+    let mut root = CircuitDocument::new("other");
+    root.add(DocNode::labeled(
+        GateKind::SubCircuit {
+            definition: kept.id,
+        },
+        Vec2::new(0.0, 300.0),
+        "mine",
+    ));
+    let mut ws = WorkspaceDocument::new(root);
     ws.define(kept);
     load(app, ws);
 }
@@ -484,7 +493,10 @@ fn a_pasted_wire_follows_its_port_into_another_version_of_the_chip() {
     let kind = GateKind::SubCircuit { definition: def.id };
     let (ins, _) = app.world().resource::<CircuitLibrary>().pin_names(&kind);
     assert_eq!(ins, ["A", "B"], "the workspace keeps its version");
-    let chip = gates(&mut app).into_iter().find(|g| g.3 == kind).unwrap();
+    let chip = gates(&mut app)
+        .into_iter()
+        .find(|g| g.3 == kind && g.2 != "mine")
+        .unwrap();
     let all = wires(&mut app);
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].1.sink_gate, chip.1);
@@ -510,8 +522,92 @@ fn a_pasted_wire_to_a_port_the_other_version_lacks_is_dropped_and_reported() {
     open_with(&mut app, kept);
     paste(&mut app);
 
-    assert_eq!(gates(&mut app).len(), 2, "the parts are pasted");
+    assert_eq!(gates(&mut app).len(), 3, "the parts are pasted");
     assert!(wires(&mut app).is_empty(), "the wire to B is not put on A");
     let message = feedback(&app).unwrap_or_default();
     assert!(message.contains("\"B\""), "{message}");
+}
+
+#[test]
+fn wires_inside_a_pasted_chip_follow_the_ports_of_the_kept_version_of_its_chips() {
+    let mut app = clip_app();
+    // Parent: P → Child (into B) → Q; Child: B → NOT → Y.
+    let child = chip_b();
+    let mut parent = CircuitDocument::new("Parent");
+    let p = parent.add(DocNode::labeled(
+        GateKind::Input { w: 1 },
+        Vec2::new(-100.0, 0.0),
+        "P",
+    ));
+    let c = parent.add(DocNode::labeled(
+        GateKind::SubCircuit {
+            definition: child.id,
+        },
+        Vec2::ZERO,
+        "child",
+    ));
+    let q = parent.add(DocNode::labeled(
+        GateKind::Output { w: 1 },
+        Vec2::new(100.0, 0.0),
+        "Q",
+    ));
+    parent.connect(p, 0, c, 0);
+    parent.connect(c, 0, q, 0);
+    send(
+        &mut app,
+        RegisterDefinitions {
+            definitions: std::collections::HashMap::from([
+                (child.id, Arc::new(child.clone())),
+                (parent.id, Arc::new(parent.clone())),
+            ]),
+        },
+    );
+    let chip = create_gate(
+        &mut app,
+        GateKind::SubCircuit {
+            definition: parent.id,
+        },
+        "parent",
+    );
+    let x = create_gate(&mut app, GateKind::Input { w: 1 }, "X");
+    let z = create_gate(&mut app, GateKind::Output { w: 1 }, "Z");
+    create_wire(&mut app, x, 0, chip, 0);
+    create_wire(&mut app, chip, 0, z, 0);
+    let original: Vec<u64> = [0, 1]
+        .iter()
+        .map(|&v| eval(&mut app, &[("X", v)], &["Z"])[0])
+        .collect();
+    assert_eq!(original, [1, 0]);
+    send(&mut app, ClipboardCommand::Copy(vec![chip, x, z]));
+
+    // This workspace's Child has a 1-bit `A` before `B`.
+    let mut kept = child.clone();
+    kept.add(DocNode::labeled(
+        GateKind::Input { w: 1 },
+        Vec2::new(-100.0, 50.0),
+        "A",
+    ));
+    kept.revision = 1;
+    open_with(&mut app, kept);
+    paste(&mut app);
+
+    let library = app.world().resource::<CircuitLibrary>();
+    let (child_ins, _) = library.pin_names(&GateKind::SubCircuit {
+        definition: child.id,
+    });
+    assert_eq!(child_ins, ["A", "B"], "the workspace keeps its Child");
+    let pasted_parent = library.get(parent.id).expect("Parent comes with the paste");
+    let into_child: Vec<_> = pasted_parent
+        .wires
+        .iter()
+        .filter(|w| w.to.node == c)
+        .collect();
+    assert_eq!(into_child.len(), 1);
+    assert_eq!(into_child[0].to.pin, 1, "Parent's wire is on B, not on A");
+    assert_eq!(feedback(&app), None);
+    let pasted: Vec<u64> = [0, 1]
+        .iter()
+        .map(|&v| eval(&mut app, &[("X", v)], &["Z"])[0])
+        .collect();
+    assert_eq!(pasted, original, "it simulates as the copy did");
 }
