@@ -13,7 +13,11 @@
 //!   the capped cascade of a delete of many parts, the title's cues.
 //! * [`ui_sounds`]: the clicks, hovers and ticks of the egui interface,
 //!   from the shared widgets and egui's output events.
-//! * [`ambience`]: the looping bed of the screen, crossfaded.
+//! * [`ambience`]: the bed of the screen, crossfaded.
+//! * [`bed`]: the beds' generator: a [`bed::BedRecipe`] played live,
+//!   never repeating.
+//! * [`clock`]: the clicks and chatter of a simulation running at a low
+//!   rate, one live voice made from [`SimActivity`].
 //! * [`activity`]: [`SimActivity`], the per-frame summary circuit sounds
 //!   will be driven from.
 //! * [`analysis`]: the sound report (metrics, images, the audition page),
@@ -31,7 +35,9 @@ use bevy::prelude::*;
 pub mod activity;
 pub mod ambience;
 pub mod analysis;
+pub mod bed;
 pub mod candidates;
+pub mod clock;
 pub mod cues;
 pub mod mix;
 pub mod player;
@@ -80,6 +86,7 @@ impl Plugin for GameAudioPlugin {
             .init_resource::<SimActivity>()
             .init_resource::<Ambience>()
             .init_resource::<SpeakerVoice>()
+            .init_resource::<clock::Clock>()
             .init_resource::<cues::Cascades>()
             .add_message::<PlaySound>()
             .add_systems(
@@ -104,6 +111,7 @@ impl Plugin for GameAudioPlugin {
                     (cues::cascade_system, cues::title_cues_system),
                     player::play_sounds_system,
                     ambience::ambience_system,
+                    clock::clock_system,
                 )
                     .chain()
                     .before(TransformSystems::Propagate),

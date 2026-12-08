@@ -9,12 +9,13 @@
 //! { "format": "gatequest-settings", "version": 1,
 //!   "ui_scale": "auto", "theme": "night",
 //!   "audio": { "master": 80, "interface": 100, "circuit": 80, "ambient": 60,
-//!              "muted": [], "reduce_sound": false } }
+//!              "muted": [], "reduce_sound": false, "clock_ticks": true } }
 //! ```
 //!
 //! `ui_scale` is `"auto"` or a percentage (`90`, `100`, `115`, `130`).
 //! `audio` holds each bus's volume in percent, the names of the muted
-//! buses and the "Reduce sound" switch ([`AudioSettings`]); a file
+//! buses, the "Reduce sound" switch and the "Clock ticks" switch
+//! ([`AudioSettings`]); a file
 //! without it (written before the game had sound), or with only some of
 //! its values, takes the defaults for what is missing.
 //! The web build keeps the same JSON in the page's localStorage, under
@@ -176,6 +177,7 @@ fn audio_to_value(audio: &AudioSettings) -> serde_json::Value {
         volume_percent(audio.speaker_floor).into(),
     );
     map.insert("reduce_sound".into(), audio.reduce.into());
+    map.insert("clock_ticks".into(), audio.clock_ticks.into());
     map.into()
 }
 
@@ -206,6 +208,12 @@ fn audio_from_value(value: &serde_json::Value) -> AudioSettings {
         .and_then(serde_json::Value::as_bool)
     {
         audio.reduce = reduce;
+    }
+    if let Some(ticks) = value
+        .get("clock_ticks")
+        .and_then(serde_json::Value::as_bool)
+    {
+        audio.clock_ticks = ticks;
     }
     audio
 }
@@ -404,9 +412,11 @@ mod tests {
             volume: [0.35, 1.0, 0.0, 0.07, 0.42, 0.9],
             muted: [false, true, false, true, true, true],
             reduce: true,
+            clock_ticks: false,
             speaker_floor: 0.35,
         };
         let text = s.to_json();
+        assert!(text.contains("\"clock_ticks\": false"), "{text}");
         assert!(text.contains("\"master\": 35"), "{text}");
         assert!(text.contains("\"reduce_sound\": true"), "{text}");
         assert_eq!(Settings::from_json(&text).unwrap(), s);
@@ -439,6 +449,7 @@ mod tests {
         assert_eq!(s.audio, AudioSettings::default());
         assert_eq!(s.audio.volume, [0.8, 1.0, 0.8, 0.6, 0.6, 0.6]);
         assert!(!s.audio.reduce && s.audio.muted == [false; Bus::COUNT]);
+        assert!(s.audio.clock_ticks, "clock ticks default on");
         // Saved again, it gains the audio section and reads back the same.
         let text = s.to_json();
         assert!(text.contains("\"audio\""), "{text}");
@@ -470,6 +481,10 @@ mod tests {
         assert_eq!(s.audio.volume(Bus::Ambient), 0.0, "clamped");
         assert_eq!(s.audio.muted, [false, false, true, false, false, false]);
         assert!(!s.audio.reduce);
+        assert!(
+            s.audio.clock_ticks,
+            "an odd or missing value keeps the default"
+        );
         // Not an object at all.
         let text = r#"{"format":"gatequest-settings","version":1,"audio":[1,2]}"#;
         assert_eq!(Settings::from_json(text).unwrap().audio, default);

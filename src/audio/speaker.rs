@@ -968,6 +968,39 @@ impl SpeakerMix {
     }
 }
 
+/// The frames of a speakers' voice, one at a time: a block of the
+/// mix is rendered when the last one is used up.
+pub struct SpeakerFrames {
+    mix: SpeakerMix,
+    block: Vec<f32>,
+    at: usize,
+}
+
+impl SpeakerFrames {
+    /// Frames rendered at a time.
+    const BLOCK: usize = 256;
+
+    pub fn new(feed: Arc<SpeakerFeed>) -> Self {
+        Self {
+            mix: SpeakerMix::new(feed),
+            block: vec![0.0; Self::BLOCK * 2],
+            at: Self::BLOCK * 2,
+        }
+    }
+
+    /// The next stereo frame.
+    #[inline]
+    pub fn next_frame(&mut self) -> (f32, f32) {
+        if self.at >= self.block.len() {
+            self.mix.render(&mut self.block);
+            self.at = 0;
+        }
+        let frame = (self.block[self.at], self.block[self.at + 1]);
+        self.at += 2;
+        frame
+    }
+}
+
 /// Render events offline, at exactly real speed: what Record plays and
 /// saves. `events` are `(tick, value)` in order; the clip ends at
 /// `end_tick`. Returns mono samples at 44.1 kHz. The speaker starts at

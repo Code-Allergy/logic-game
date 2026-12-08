@@ -47,6 +47,7 @@ pub mod hud;
 pub mod parts;
 pub mod record;
 pub mod romload;
+pub mod stats;
 mod systems;
 pub mod transfer;
 mod ui;
@@ -207,6 +208,7 @@ impl Plugin for EditorPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<EditorState>()
             .init_resource::<chips::MakeChipDialog>()
+            .init_resource::<stats::StatsPanel>()
             .init_resource::<challenge::ActiveChallenge>()
             .add_plugins(demo_map::DemoMapPlugin)
             .init_resource::<crate::storage::StorageStatus>()
@@ -225,6 +227,7 @@ impl Plugin for EditorPlugin {
             .add_plugins(romload::RomLoadPlugin)
             .add_systems(Update, challenge::track_challenge_system)
             .add_systems(EguiPrimaryContextPass, challenge::challenge_card_system)
+            .add_systems(Update, stats::stats_compute_system)
             .add_systems(
                 EguiPrimaryContextPass,
                 (
@@ -234,6 +237,7 @@ impl Plugin for EditorPlugin {
                     hud::minimap_system,
                     hud::build_pill_system,
                     hud::signals_card_system,
+                    stats::stats_panel_system,
                     hud::toast_system,
                     hud::drawer_sound_system.after(editor_ui_system),
                     hud::editor_keys_system,

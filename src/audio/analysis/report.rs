@@ -69,38 +69,39 @@ impl AssetState {
     }
 }
 
-/// The bytes of the file a spec bakes to: 16-bit mono at [`SAMPLE_RATE`].
-pub fn baked_bytes(samples: &[f32]) -> Vec<u8> {
-    wav::encode_pcm16(samples, 1, SAMPLE_RATE)
+/// The bytes of the file a sound bakes to: 16-bit PCM of the render
+/// (mono for a spec, stereo for a bed's preview).
+pub fn baked_bytes(rendered: &Pcm) -> Vec<u8> {
+    wav::encode_pcm16(&rendered.samples, rendered.channels, rendered.sample_rate)
 }
 
 /// Compare a file's bytes with a fresh render. The same within one step
 /// of the 16-bit scale counts as the same: `sin` and `exp` may differ in
 /// their last bit between platforms, which can move a sample that sits on
 /// a rounding edge.
-pub fn compare_with_render(file: &[u8], rendered: &[f32]) -> AssetState {
+pub fn compare_with_render(file: &[u8], rendered: &Pcm) -> AssetState {
     let pcm = match wav::decode(file) {
         Ok(pcm) => pcm,
         Err(WavError::LfsPointer) => return AssetState::LfsPointer,
         Err(e) => return AssetState::Unreadable(e.to_string()),
     };
-    if pcm.channels != 1 || pcm.sample_rate != SAMPLE_RATE {
+    if pcm.channels != rendered.channels || pcm.sample_rate != rendered.sample_rate {
         return AssetState::Differs(format!(
-            "{} channel(s) at {} Hz",
-            pcm.channels, pcm.sample_rate
+            "{} channel(s) at {} Hz, the spec renders {} at {} Hz",
+            pcm.channels, pcm.sample_rate, rendered.channels, rendered.sample_rate
         ));
     }
-    if pcm.samples.len() != rendered.len() {
+    if pcm.samples.len() != rendered.samples.len() {
         return AssetState::Differs(format!(
             "{} frames, the spec renders {}",
-            pcm.samples.len(),
-            rendered.len()
+            pcm.frames(),
+            rendered.frames()
         ));
     }
     let off = pcm
         .samples
         .iter()
-        .zip(rendered)
+        .zip(&rendered.samples)
         .filter(|(a, b)| (i32::from(wav::to_i16(**a)) - i32::from(wav::to_i16(**b))).abs() > 1)
         .count();
     if off > 0 {
@@ -134,12 +135,12 @@ pub fn bake(assets: &Path) -> Result<Vec<(String, usize, bool)>, String> {
     let mut out = Vec::new();
     for id in SoundId::ALL {
         let def = id.def();
-        let Some(samples) = def.render() else {
+        let Some(rendered) = def.render() else {
             continue;
         };
         let rel = id.asset_path();
         let path = assets.join(&rel);
-        let bytes = baked_bytes(&samples);
+        let bytes = baked_bytes(&rendered);
         let changed = std::fs::read(&path).ok().as_deref() != Some(&bytes[..]);
         if changed {
             if let Some(dir) = path.parent() {
@@ -165,12 +166,17 @@ pub struct Item {
     pub bus: Option<Bus>,
     pub registered: bool,
     pub asset: AssetState,
-    /// The sound as the game plays it (a spec's render, through 16 bits).
+    /// The sound as the game plays it (a spec's render, through 16 bits;
+    /// for a bed, its preview).
     pub pcm: Pcm,
 }
 
-fn as_played(samples: &[f32]) -> Pcm {
-    Pcm::mono(wav::quantize16(samples), SAMPLE_RATE)
+/// The render through 16 bits, as its file holds it.
+fn as_played(rendered: Pcm) -> Pcm {
+    Pcm {
+        samples: wav::quantize16(&rendered.samples),
+        ..rendered
+    }
 }
 
 /// The registered sounds: a spec-backed one as its spec renders now, a
@@ -182,7 +188,9 @@ pub fn registered_items(assets: &Path) -> Vec<Item> {
             let def = id.def();
             let asset = asset_state(id, &def, assets);
             let pcm = match &def.source {
-                SoundSource::Spec(_) => as_played(&def.render().unwrap_or_default()),
+                SoundSource::Spec(_) | SoundSource::Bed(_) => {
+                    as_played(def.render().expect("a spec or a bed renders"))
+                }
                 SoundSource::File => std::fs::read(assets.join(id.asset_path()))
                     .ok()
                     .and_then(|bytes| wav::decode(&bytes).ok())
@@ -214,7 +222,7 @@ pub fn candidate_items() -> Vec<Item> {
             bus: None,
             registered: false,
             asset: AssetState::Candidate,
-            pcm: as_played(&crate::audio::synth::render(&c.spec, SAMPLE_RATE)),
+            pcm: as_played(c.render()),
         })
         .collect()
 }
@@ -1083,8 +1091,11 @@ mod tests {
             );
             let bytes = std::fs::read(assets.join(id.asset_path())).unwrap();
             let pcm = wav::decode(&bytes).unwrap();
-            assert_eq!((pcm.channels, pcm.sample_rate), (1, SAMPLE_RATE));
-            assert_eq!(pcm.samples, wav::quantize16(&id.def().render().unwrap()));
+            let rendered = id.def().render().unwrap();
+            let channels = if id.is_bed() { 2 } else { 1 };
+            assert_eq!((pcm.channels, pcm.sample_rate), (channels, SAMPLE_RATE));
+            assert_eq!(rendered.channels, channels);
+            assert_eq!(pcm.samples, wav::quantize16(&rendered.samples));
         }
         // Baking again changes nothing.
         assert!(
@@ -1300,10 +1311,10 @@ mod tests {
     fn the_registered_sounds_raise_no_warnings() {
         for id in SoundId::ALL {
             let def = id.def();
-            let Some(samples) = def.render() else {
+            let Some(rendered) = def.render() else {
                 continue;
             };
-            let metrics = analyze(&as_played(&samples));
+            let metrics = analyze(&as_played(rendered));
             let warned = warnings(&metrics, Some(def.class));
             assert!(warned.is_empty(), "{}: {warned:?}", id.name());
         }

@@ -59,6 +59,7 @@ pub mod shapes;
 pub mod source;
 pub mod spatial_grid;
 pub mod speaker;
+pub mod stats;
 pub mod systems;
 pub mod view;
 pub mod visuals;
