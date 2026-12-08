@@ -932,6 +932,14 @@ test are in `src/settings.rs`; the panel's layout test is in
   asked for from the middle of a run starts at the speaker's first event
   without a step, but not at its true level (reset first for a clean
   take).
+* A speaker that follows the transport while the simulation is unlimited
+  has no rate to follow: it plays as if a tick were a millisecond (the
+  default speed chip) until the simulation is paced; give the speaker a
+  clock, or use Real speed.
+* Record saves to a folder natively (`recordings` in the data folder,
+  named in the status line), not through a file dialog: the game has no
+  file dialogs natively (the ROM loading types a path), and the browser
+  downloads the file.
 * A speaker's level meter is not drawn; the inspector says what the
   speaker is doing. The wave of an input that changes faster than the
   ring can hold between two drains (16 384 events in a quarter
