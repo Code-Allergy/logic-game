@@ -73,7 +73,7 @@ pub use clipboard::{ClipContent, Clipboard, ClipboardCommand};
 pub use demos::{Demo, DemoCatalog};
 pub use document::{
     CircuitDocument, CircuitLibrary, CircuitTests, DEFAULT_LAYER_UUID, DocNode, DocWire, Incoming,
-    MergeReport, PinAddr, WorkspaceDocument,
+    MergeReport, PinAddr, TickRate, WorkspaceDocument,
 };
 pub use history::{HISTORY_LIMIT, HistoryCommand, UndoHistory};
 pub use kind::{GateKind, MAX_SCREEN_SCALE, SCREEN_BEZEL, ScreenMode, ScreenPalette, TEXT_CELL};

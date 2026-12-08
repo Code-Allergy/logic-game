@@ -941,6 +941,73 @@ fn save_and_load_round_trip() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// The simulation rate is saved with the workspace and set when it is
+/// opened: the RISC-V computer opens at the 1 MHz its games are timed
+/// for, a rate changed on the transport is what the next save writes, and
+/// a file that sets no rate (every older one) leaves the transport alone.
+#[test]
+fn the_tick_rate_is_saved_with_the_workspace_and_set_when_it_opens() {
+    use crate::sim::TickRate;
+    let config = |app: &App| {
+        let c = app.world().resource::<SimulationConfig>();
+        (c.tick_rate, c.unlimited_tick_rate)
+    };
+    let dir = temp_dir();
+    let mut app = app();
+    let riscv = crate::editor::workspace::parse_workspace_text(
+        "riscv",
+        include_str!("../../../riscv/workspace/manifest.json"),
+    )
+    .unwrap();
+    assert_eq!(riscv.tick_rate, Some(TickRate::Hz(1e6)));
+    assert_eq!(config(&app), (crate::sim::DEFAULT_TICK_RATE, false));
+    load(&mut app, riscv);
+    assert_eq!(
+        config(&app),
+        (1e6, false),
+        "the riscv workspace runs at 1 MHz"
+    );
+    assert_eq!(read_back(&mut app).tick_rate, Some(TickRate::Hz(1e6)));
+
+    // The player picks "Max": the next save has it.
+    app.world_mut()
+        .resource_mut::<SimulationConfig>()
+        .unlimited_tick_rate = true;
+    settle(&mut app);
+    let saved = read_back(&mut app);
+    assert_eq!(saved.tick_rate, Some(TickRate::Max));
+    save_workspace_in(&dir, "riscv", &saved).unwrap();
+    let folder = crate::editor::workspace::workspace_path_in(&dir, "riscv");
+    let text = std::fs::read_to_string(folder.join("manifest.json")).unwrap();
+    assert!(
+        text.contains("\"tick_rate\": \"max\""),
+        "written as \"max\""
+    );
+
+    // A workspace whose file sets no rate leaves the transport as it is,
+    // and is saved without one.
+    load(&mut app, demo("register"));
+    assert!(config(&app).1, "still Max");
+    assert_eq!(read_back(&mut app).tick_rate, None);
+
+    // The saved copy, opened again, is back at Max after a slower rate.
+    {
+        let mut c = app.world_mut().resource_mut::<SimulationConfig>();
+        c.unlimited_tick_rate = false;
+        c.tick_rate = 60.0;
+    }
+    settle(&mut app);
+    // (That change was the register demo's: it now has a rate of its own.)
+    assert_eq!(read_back(&mut app).tick_rate, Some(TickRate::Hz(60.0)));
+    load(&mut app, read_workspace_in(&dir, "riscv").unwrap());
+    assert_eq!(
+        config(&app),
+        (60.0, true),
+        "Max, the paced rate kept beneath"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
 #[test]
 fn old_format_workspaces_are_refused_with_a_message() {
     let dir = temp_dir();

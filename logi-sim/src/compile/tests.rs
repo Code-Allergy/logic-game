@@ -862,6 +862,98 @@ fn constant_folding_and_identities() {
     assert!(count(&d, &Options::unoptimized()) >= 8);
 }
 
+/// A dual-port RAM whose write enable is constant 0 never writes: its
+/// commit is dropped, and with it the cones of the write address and data
+/// (they used to stay, computed every tick for a write that never
+/// happens; the gb console zeroed them by hand). Also with a per-bit
+/// enable, and for a single-port RAM.
+#[test]
+fn a_ram_write_with_a_constant_0_enable_is_dropped_with_its_cones() {
+    for kind in ["ram2", "ram2 mask", "ram"] {
+        let mut d = Design::new("top");
+        let r = d.root;
+        let mut b = d.builder(r);
+        let a = b.input("a", 8);
+        let x = b.input("x", 8);
+        let ra = b.input("ra", 4);
+        let (s, _) = b.add(a, x, None);
+        let t = b.xor(s, a);
+        let waddr = b.split(t, 2, 4);
+        let (wdata, _) = b.add(t, x, None);
+        let q = match kind {
+            "ram" => {
+                // One port: the read address is the write address, so
+                // read through a ROM-like port of its own.
+                let we = b.zero(1);
+                b.ram(ra, we, wdata, &[5; 16])
+            }
+            _ => {
+                let we = b.zero(if kind == "ram2" { 1 } else { 8 });
+                b.ram2(waddr, we, wdata, &[ra], &[5; 16])[0]
+            }
+        };
+        b.output("q", q);
+        let p = compile_ok(&d);
+        check_program_invariants(&p);
+        assert!(p.commits.is_empty(), "{kind}: {:?}", p.commits);
+        assert!(
+            p.blocks.iter().all(|b| b.op == Op::MemRead),
+            "{kind}: only the read is left: {:?}",
+            p.blocks
+        );
+        // It still reads its initial contents.
+        let mut sim = sim(p);
+        for (v, addr) in [(1, 2), (200, 7)] {
+            sim.set("a", v);
+            sim.set("x", v + 1);
+            sim.set("ra", addr);
+            sim.tick();
+            assert_eq!(sim.get("q"), 5, "{kind}");
+        }
+        differential(&d, 7, 50);
+    }
+}
+
+/// A reduce-AND of a concatenation with a constant 0 bit is 0 (Yosys
+/// writes a `case` on an address as one), so what it enables folds away;
+/// without the 0 bit it stays.
+#[test]
+fn a_reduce_and_of_a_concatenation_with_a_constant_0_bit_folds() {
+    for zero_bit in [true, false] {
+        let mut d = Design::new("top");
+        let r = d.root;
+        let mut b = d.builder(r);
+        let a = b.input("a", 8);
+        let x = b.input("x", 8);
+        let is3 = b.eq_const(a, 3);
+        let k = b.konst(1, u64::from(!zero_bit));
+        let hi = b.split(a, 4, 4);
+        let lo = b.merge(&[is3, k]);
+        let all = b.merge(&[lo, hi]);
+        let en = b.reduce_and(all);
+        let (sum, _) = b.add(a, x, None);
+        let q = b.register(en, sum);
+        b.output("q", q);
+        b.output("en", en);
+        let p = compile_ok(&d);
+        check_program_invariants(&p);
+        let ands = p.blocks.iter().filter(|b| b.op == Op::ReduceAnd).count();
+        if zero_bit {
+            // The enable is 0, so the register's data (the add) is dead.
+            assert!(
+                p.blocks
+                    .iter()
+                    .all(|b| !matches!(b.op, Op::ReduceAnd | Op::AddSum | Op::Eq)),
+                "{:?}",
+                p.blocks
+            );
+        } else {
+            assert_eq!(ands, 1, "{:?}", p.blocks);
+        }
+        differential(&d, 3, 50);
+    }
+}
+
 /// Immediates are not slots: a concatenation whose shift is past the slot
 /// count (a small design with a constant in the high bits) compiles, with
 /// every pass on its own and with all of them.

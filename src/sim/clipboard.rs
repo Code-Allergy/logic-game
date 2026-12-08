@@ -164,6 +164,8 @@ impl ClipContent {
             root: self.circuit.clone(),
             definitions: self.definitions.clone(),
             tests: self.tests.clone(),
+            // A copy carries parts, not the transport's rate.
+            tick_rate: None,
         };
         crate::editor::workspace::workspace_to_json(CLIPBOARD_NAME, &workspace).ok()
     }

@@ -796,6 +796,7 @@ pub fn expand(
             root,
             definitions,
             tests,
+            tick_rate: None,
         },
         circuits: file
             .circuits
