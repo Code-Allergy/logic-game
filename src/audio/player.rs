@@ -1085,6 +1085,96 @@ mod tests {
         assert!((lefts(&mut quiet, 100)[99] - 0.125).abs() < 1e-6);
     }
 
+    /// The voice of the speakers plays what its feed is sent, at the
+    /// Speakers bus's gain, follows the focus like any voice, and ends,
+    /// faded, when stopped.
+    #[test]
+    fn the_speakers_voice_plays_the_feed_on_its_bus_and_ends_when_stopped() {
+        use crate::audio::speaker::{SpeakerClock, SpeakerFeed, StreamConfig};
+        use logi_sim::stream::{StreamMsg, StreamRing};
+        let ring = StreamRing::new(1 << 15);
+        let feed = SpeakerFeed::new(ring.clone());
+        feed.set_configs(vec![StreamConfig {
+            width: 8,
+            signed: true,
+            clock: SpeakerClock::Hz(44_100.0),
+            ..StreamConfig::default()
+        }]);
+        // A square wave of 50 Hz at the 44.1 kHz clock, fed as it plays: a
+        // block of ticks and its mark before each block of frames.
+        let mut tick = 0u64;
+        let mut feed_to = |frames: u64| {
+            let mut batch = Vec::new();
+            while tick < frames {
+                if tick % 441 == 0 {
+                    batch.push(StreamMsg::Event {
+                        stream: 0,
+                        tick,
+                        value: if (tick / 441) % 2 == 0 { 100 } else { 156 },
+                    });
+                }
+                tick += 1;
+            }
+            batch.push(StreamMsg::Mark { tick });
+            assert!(ring.push_all(&batch));
+        };
+        let live = LiveMix::shared();
+        let stop = Arc::new(AtomicBool::new(false));
+        let voice = Voice::speakers(feed, live.clone(), stop.clone());
+        assert_eq!(voice.bus, Bus::Speakers);
+        let mut decoder = voice.decoder();
+        assert_eq!(decoder.channels().get(), 2);
+        assert_eq!(decoder.sample_rate().get(), 44_100);
+        assert_eq!(decoder.total_duration(), None);
+        let mut played = 0u64;
+        let mut take = |n: usize| -> Vec<f32> {
+            let mut out = Vec::with_capacity(n);
+            while out.len() < n {
+                // 100 ms at a time: the simulation is a little ahead.
+                feed_to(played + 4410 + 4410);
+                for _ in 0..4410.min(n - out.len()) {
+                    let l = decoder.next().expect("the voice plays on");
+                    decoder.next().unwrap();
+                    out.push(l);
+                    played += 1;
+                }
+            }
+            out
+        };
+        let loudest = |v: &[f32]| v.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+        // The simulation is ahead, so the queue is full and it plays at
+        // once: the square wave (a 50 Hz one, +-0.5 x 0.78), at unity.
+        take(3000);
+        let full = loudest(&take(22_050));
+        assert!(full > 0.2, "{full}");
+        // The Speakers slider and mute reach it while it plays.
+        live.apply(&AudioSettings {
+            volume: [1.0, 1.0, 1.0, 1.0, 1.0, 0.5],
+            ..AudioSettings::default()
+        });
+        take(4410);
+        let half = loudest(&take(11_025));
+        assert!((half / full - 0.25).abs() < 0.05, "{half} of {full}");
+        live.apply(&AudioSettings {
+            muted: [false, false, false, false, false, true],
+            ..AudioSettings::default()
+        });
+        take(4410);
+        assert!(loudest(&take(4410)) < 0.001);
+        live.apply(&AudioSettings::default());
+        take(4410);
+        // Stopped: it fades out and ends, within a few milliseconds.
+        stop.store(true, Ordering::Relaxed);
+        let rest: Vec<f32> = decoder.collect();
+        assert!(
+            rest.len() / 2 <= VoiceDecoder::POLL + 256 + 221,
+            "{}",
+            rest.len()
+        );
+        assert!(rest.len() >= 2 * 100, "it fades, it does not cut");
+        assert!(rest.last().unwrap().abs() < 0.01, "to silence");
+    }
+
     #[test]
     fn a_bed_is_not_a_request() {
         let mut player = SoundPlayer::default();

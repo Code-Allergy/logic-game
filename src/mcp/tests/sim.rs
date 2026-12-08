@@ -1325,3 +1325,58 @@ fn a_pin_past_the_256th_is_refused_not_wrapped() {
         );
     }
 }
+
+/// `record_audio`: a circuit's speakers, run from power-on and written as
+/// a WAV, with what the sound measures.
+#[test]
+fn record_audio_writes_the_tune_of_a_circuit_and_says_what_it_measures() {
+    let dir = scratch("record_audio");
+    let mut s = Session::new(WorkspaceStore::in_dir(&dir));
+    s.workspace_tool("open_demo", Some("music_box"), false)
+        .unwrap();
+    let out = dir.join("tune.wav");
+    // Four notes: a second of simulated time at the speaker's 400 kHz.
+    let text = s
+        .record_audio_tool(None, Some(1.0), None, None, &out)
+        .unwrap();
+    assert!(
+        text.contains("recorded 400000 ticks (1.000 s at 400000 Hz) of 1 speaker"),
+        "{text}"
+    );
+    assert!(text.contains("speaker 0: 1 bit, "), "{text}");
+    assert!(text.contains("dc offset"), "{text}");
+    // E4 (329.6 Hz), F4 (349.2 Hz), G4 (392 Hz): the strongest line of the
+    // middle of the recording is one of the tune's.
+    assert!(text.contains("middle: strongest"), "{text}");
+    let bytes = std::fs::read(&out).unwrap();
+    let pcm = crate::audio::wav::decode(&bytes).unwrap();
+    assert_eq!((pcm.channels, pcm.sample_rate), (2, 44_100));
+    assert_eq!(pcm.frames(), 44_100);
+    assert!(pcm.samples.iter().any(|v| v.abs() > 0.2));
+    // The same call again writes the same file: the render is
+    // deterministic.
+    let again = dir.join("again.wav");
+    s.record_audio_tool(None, None, Some(400_000), None, &again)
+        .unwrap();
+    assert_eq!(std::fs::read(&again).unwrap(), bytes);
+    // A circuit with no speaker, no length and nonsense are refused.
+    let mut empty = Session::new(WorkspaceStore::in_dir(&dir));
+    empty.workspace_tool("new", Some("silent"), false).unwrap();
+    let e = empty
+        .record_audio_tool(None, Some(1.0), None, None, &out)
+        .unwrap_err();
+    assert!(e.contains("no speaker"), "{e}");
+    let e = s
+        .record_audio_tool(None, None, None, None, &out)
+        .unwrap_err();
+    assert!(e.contains("seconds, or ticks"), "{e}");
+    let e = s
+        .record_audio_tool(None, Some(-1.0), None, None, &out)
+        .unwrap_err();
+    assert!(e.contains("above 0"), "{e}");
+    let e = s
+        .record_audio_tool(None, Some(1.0), None, Some(0.0), &out)
+        .unwrap_err();
+    assert!(e.contains("tick_rate"), "{e}");
+    let _ = std::fs::remove_dir_all(dir);
+}

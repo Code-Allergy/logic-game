@@ -44,6 +44,7 @@ any system:  PlaySound { id, bus, gain, pitch, pan }
 | `src/audio/policy.rs` | The anti-fatigue policy (`VoicePolicy`) and the random variation. |
 | `src/audio/player.rs` | `PlaySound`, the asset types (`SoundClip`, `Voice`), the decoder, and the systems. |
 | `src/audio/activity.rs` | `SimActivity`. |
+| `src/audio/speaker.rs`, `speaker_voice.rs` | The voice of the player's Speaker parts: synthesis from the circuit's event stream, the speed follower, the voice and its system (see [Speakers](#speakers-sound-from-the-players-circuits)). |
 | `src/audio/web.rs` | The browser: unlocking the `AudioContext`, page visibility (wasm only). |
 | `src/audio/analysis/` | The sound report: FFT, metrics, PNG encoder, plots, report and page. |
 | `examples/sound_report.rs` | The command-line tool (`--bake`, `--compare`, `--site`, ...). |
@@ -349,9 +350,10 @@ entity still there half a second after it should have ended.
 
 ### Buses
 
-`Master`, `Interface`, `Circuit`, `Ambient`, `Music` (`Bus`). Interface
-sounds are the buttons, panels, toasts and menus; Circuit the parts,
-wires, the transport and the inputs; Ambient the beds. Nothing
+`Master`, `Interface`, `Circuit`, `Ambient`, `Music`, `Speakers` (`Bus`).
+Interface sounds are the buttons, panels, toasts and menus; Circuit the
+parts, wires, the transport and the inputs; Ambient the beds; Speakers the
+Speaker parts of the player's circuits (see "Speakers" below). Nothing
 plays on `Music` yet: the bus and its slider are there for background
 music later. Each has a volume
 (0 to 100%) and a mute in `AudioSettings`:
@@ -363,7 +365,7 @@ gain(Master) = slider(master)^2                     (a sound played on Master it
 
 The square gives the slider an even feel (50% is -12 dB). Defaults:
 Master 80%, Interface 100%, Circuit 80%, Ambient 60%, Music 60%,
-nothing muted.
+Speakers 60%, nothing muted.
 
 ### Classes, "Reduce sound" and the targets
 
@@ -409,6 +411,7 @@ saved with the rest: a file natively, localStorage on the web.
 
 ```json
 "audio": { "master": 80, "interface": 100, "circuit": 80, "ambient": 60,
+           "music": 60, "speakers": 60, "speaker_floor": 50,
            "muted": ["ambient"], "reduce_sound": false }
 ```
 
@@ -418,8 +421,9 @@ defaults; a partly present or odd `audio` keeps what it can and defaults
 the rest (tests in `src/settings.rs`).
 
 The panel is the **Sound** section of the Library drawer in the editor
-(next to Display): for each bus a Mute chip and a slider, and a "Reduce
-sound" chip. Dragging a slider changes the live mix at once
+(next to Display): for each bus a Mute chip and a slider, the **Floor**
+slider (the speed below which a speaker goes quiet) and a "Reduce sound"
+chip. Dragging a slider changes the live mix at once
 (`AudioMixer`); the settings, and so the file, are written when the slider
 is let go, which is also when the `Preview` tone plays on that bus. The
 mute and "Reduce sound" chips are toggle chips and sound like any other.
@@ -531,6 +535,37 @@ changes the pitch, which is the lesson.
 | A stall of 40 ms | Absorbed by the queue. |
 | Pause, reset, a new program, lost data, a queue that ran dry | A 5 ms fade out, then in once the queue is full again. No step. |
 | Window unfocused, bus muted | The existing gains (`LiveMix`); the decoder keeps consuming, so nothing piles up. |
+
+### The part, Real speed and Record
+
+`GateKind::Speaker` (`src/sim/kind.rs`; the parameters are in
+`docs/save-format.md`) is in the parts library under "In & out" and
+draws as a loudspeaker. Its inspector sets the mode (Level: a step of the
+sound at every change of the pin, a beeper; Strobe: a sample at every
+tick `strobe` is on, a DAC), the width (1 to 16 bits), signed or unsigned
+samples, the clock (what a tick is: the design's own, in Hz, or the speed
+chip), volume and pan, and says what the speaker is doing ("Playing, at
+97% of real time", "Too slow for live sound"). A speaker inside a chip
+sounds while you look at the CPU: the bridge registers every speaker of
+the whole instance tree (`sim::speaker::find_speakers`). Changing a
+speaker's volume, pan, clock or signedness is not an edit of the circuit
+(`GateKind::same_simulated`): nothing is recompiled and the state is kept.
+
+**Real speed**, a checkbox in the transport's more card, shows when a
+speaker declares a clock and runs the simulation at it
+(`SimulationConfig::pacing`), so a design built for 400 kHz plays at its
+pitch if the machine keeps up.
+
+**Record**, in the same card, records N seconds of simulated time of
+every speaker with the live sound off and the simulation running as fast
+as it goes (`SimBridge::start_recording`, `logi_sim::stream::Recording`),
+shows how far it is, then renders it offline at exactly real speed
+(`render_recording`, the same synthesis), plays it once on the Speakers
+bus and saves it as a WAV: in the data folder under `recordings/` natively
+(the game has no file dialogs), as a download in the browser
+(`editor::record`). A reset or an edit during a recording breaks it, and
+it says so. `record_audio` in the MCP server (`docs/mcp-server.md`) is
+the same without the game.
 
 ### Bus, settings
 
@@ -745,7 +780,8 @@ report end to end, the plugin headless with no device, the files against
 their specs, `SimActivity`, the looping voice (wraps without a gap, fades
 in and out, ends when stopped), the ambience (follows the screen, one
 voice, off under "Reduce sound"), the capped cascade, the title's cues,
-the click hold, and the hooks: a 500-part load asks for nothing, and
+the click hold, the speakers' voice (`src/audio/speaker_tests.rs` and the
+voice's decoder test in `player.rs`), and the hooks: a 500-part load asks for nothing, and
 placing, wiring, deleting, undo and redo ask for their sounds
 (`src/audio/tests.rs`). The pointer's sounds are tested in
 `src/sim/tests/canvas_input.rs`, the shared widgets' in `src/ui_style.rs`,
@@ -755,6 +791,25 @@ test are in `src/settings.rs`; the panel's layout test is in
 
 ## Known limits
 
+* **Speakers: nobody has heard them.** The pipeline was checked by
+  numbers (pitch within a cent, aliasing, DC, clicks, the speed
+  follower on a fake clock, the music box's notes by zero crossings and
+  FFT), not by ear, and not through a real output device: the filter
+  corners, the 0.5 level, the 80 ms queue and the 60% bus default are
+  to be set by ear. The web build was not run: the same code path
+  (the ring and the decoder are atomics and plain buffers), but the
+  engine runs in the frame there at about a third of the native speed,
+  so a console will mostly sit below the floor and Record is how it is
+  heard.
+* A pause or a stall longer than the queue is a short silence with a
+  fade, then the tune goes on from where the simulation is; a recording
+  asked for from the middle of a run starts at the speaker's first event
+  without a step, but not at its true level (reset first for a clean
+  take).
+* A speaker's level meter is not drawn; the inspector says what the
+  speaker is doing. The wave of an input that changes faster than the
+  ring can hold between two drains (16 384 events in a quarter
+  millisecond) loses its oldest events and says so (a `Gap`).
 * **Nobody has heard it.** The sounds were picked and levelled by
   numbers. Their levels, the class targets, the slider curve, the fade
   times and the variation ranges all want tuning by ear.

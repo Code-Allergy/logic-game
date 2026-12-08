@@ -1,6 +1,7 @@
 //! The audio plugin in a headless app: with no audio output device (CI),
 //! with and without Bevy's audio and asset plugins.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bevy::audio::{AudioPlayer, AudioPlugin};
@@ -371,6 +372,85 @@ fn sim_activity_summarizes_the_frame() {
     bridge(&mut app).resume();
     app.update();
     assert!(app.world().resource::<SimActivity>().running);
+}
+
+/// A design with a speaker gets the speakers' voice's feed, with the
+/// speaker's config (no output device here, so no voice entity); the
+/// speaker going away stops it; "Reduce sound" leaves it alone.
+#[test]
+fn the_speakers_voice_follows_the_design() {
+    use crate::audio::speaker::SpeakerClock;
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        SimulationRuntimePlugin {
+            runtime: SimRuntime::Threadless,
+        },
+        GameAudioPlugin,
+    ));
+    let spawn = |app: &mut App, kind: crate::sim::GateKind, label: &str| {
+        app.world_mut().write_message(crate::sim::CreateGate {
+            kind,
+            position: Vec2::ZERO,
+            label: Some(label.into()),
+        });
+        app.update();
+        app.update();
+    };
+    app.update();
+    assert!(app.world().resource::<SpeakerVoice>().feed().is_none());
+    spawn(
+        &mut app,
+        crate::sim::GateKind::Speaker {
+            mode: crate::sim::SpeakerMode::Level,
+            w: 1,
+            signed: false,
+            clock: 44_100,
+            volume: 50,
+            pan: -100,
+        },
+        "beeper",
+    );
+    app.update();
+    let feed = app
+        .world()
+        .resource::<SpeakerVoice>()
+        .feed()
+        .expect("a speaker starts the voice's feed")
+        .clone();
+    assert!(Arc::ptr_eq(
+        feed.ring(),
+        app.world()
+            .resource::<crate::sim::SimBridge>()
+            .speaker_ring()
+            .unwrap()
+    ));
+    // The floor follows the settings.
+    app.world_mut()
+        .resource_mut::<AudioMixer>()
+        .settings
+        .speaker_floor = 0.3;
+    app.update();
+    assert!((feed.floor() - 0.3).abs() < 1e-6);
+    // Its config: one speaker, half volume, hard left, at the declared clock.
+    let mut mix = crate::audio::speaker::SpeakerMix::new(feed.clone());
+    mix.render(&mut [0.0; 8]);
+    assert_eq!(mix.playback_speed(0), Some(1.0));
+    let _ = SpeakerClock::Hz(44_100.0);
+    // Delete it: the feed goes.
+    let e = {
+        let mut q = app.world_mut().query::<(Entity, &crate::sim::GateLabel)>();
+        q.iter(app.world())
+            .find(|(_, l)| l.value == "beeper")
+            .unwrap()
+            .0
+    };
+    app.world_mut()
+        .write_message(crate::sim::DeleteGate { entity: e });
+    app.update();
+    app.update();
+    app.update();
+    assert!(app.world().resource::<SpeakerVoice>().feed().is_none());
 }
 
 // ─────────────────────────────────────────────────────────────────────────

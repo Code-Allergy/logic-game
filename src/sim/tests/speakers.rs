@@ -418,3 +418,149 @@ fn a_recording_runs_flat_out_and_hands_back_what_the_speakers_logged() {
     assert_eq!(live, 0);
     assert!(app.world().resource::<SimBridge>().recording().is_none());
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The gallery's sound items, heard by numbers
+// ─────────────────────────────────────────────────────────────────────────────
+
+mod gallery_sound {
+    use super::*;
+    use crate::audio::analysis::metrics;
+    use crate::audio::synth::SAMPLE_RATE;
+    use crate::audio::wav::Pcm;
+    use crate::editor::record;
+    use crate::mcp::rig::Rig;
+
+    const RATE: f64 = SAMPLE_RATE as f64;
+
+    /// The stereo frames a gallery item's speakers play in `ticks` ticks
+    /// from power-on, with the inputs set first.
+    fn play(id: &str, inputs: &[(&str, u64)], ticks: u64) -> (Vec<f32>, Vec<SpeakerSite>) {
+        let mut rig = Rig::of(demo(id)).expect("the item compiles");
+        for (name, value) in inputs {
+            rig.set(name, *value).unwrap();
+        }
+        let sites = rig.speakers();
+        assert!(!sites.is_empty(), "{id} has a speaker");
+        let rec = rig.record_speakers(&sites, ticks);
+        let clocks: Vec<f64> = sites.iter().map(|s| record::clock_of(s, 1000.0)).collect();
+        (record::render(&sites, &clocks, &rec, ticks), sites)
+    }
+
+    /// The left channel between two times, in seconds.
+    fn window(frames: &[f32], from: f64, to: f64) -> Vec<f32> {
+        frames
+            .iter()
+            .step_by(2)
+            .skip((from * RATE) as usize)
+            .take(((to - from) * RATE) as usize)
+            .copied()
+            .collect()
+    }
+
+    /// Rising zero crossings, interpolated: the mean frequency.
+    fn frequency(samples: &[f32]) -> f64 {
+        let mut crossings = Vec::new();
+        for (i, w) in samples.windows(2).enumerate() {
+            if w[0] < 0.0 && w[1] >= 0.0 {
+                crossings.push(i as f64 + f64::from(-w[0]) / f64::from(w[1] - w[0]));
+            }
+        }
+        assert!(crossings.len() > 8, "{} crossings", crossings.len());
+        (crossings.len() - 1) as f64 / (crossings[crossings.len() - 1] - crossings[0]) * RATE
+    }
+
+    fn dominant_hz(samples: Vec<f32>) -> f32 {
+        let pcm = Pcm::mono(samples, SAMPLE_RATE);
+        metrics::analyze(&pcm)
+            .spectral
+            .iter()
+            .map(|s| s.dominant_hz)
+            .nth(1)
+            .unwrap()
+    }
+
+    #[test]
+    fn the_music_box_plays_its_sixteen_notes_in_tune_and_rests_in_silence() {
+        // The half periods in the ROM, in ticks less one, at 400 kHz.
+        let rom = [
+            606u32, 606, 572, 509, 509, 572, 606, 680, 763, 763, 680, 606, 606, 680, 680, 0,
+        ];
+        let frames = play("music_box", &[], 1_600_000).0;
+        assert!(
+            frames.len() >= 2 * 4 * 44_100 - 8,
+            "{} frames",
+            frames.len() / 2
+        );
+        for (n, half) in rom.iter().enumerate() {
+            // A note lasts 0.25 s; look at the middle of it.
+            let t = n as f64 * 0.25;
+            let samples = window(&frames, t + 0.06, t + 0.22);
+            if *half == 0 {
+                // A rest: the pin is held, and the high-pass has let it go.
+                let loudest = samples.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+                assert!(loudest < 1e-3, "note {n} is a rest, but peaks at {loudest}");
+                continue;
+            }
+            let want = 400_000.0 / (2.0 * f64::from(half + 1));
+            let got = frequency(&samples);
+            let cents = 1200.0 * (got / want).log2();
+            assert!(
+                cents.abs() < 1.0,
+                "note {n}: {got:.2} Hz for {want:.2} Hz ({cents:.2} cents)"
+            );
+            let peak = samples.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+            assert!(peak > 0.3, "note {n} is quiet: {peak}");
+            // And the spectrum says the same: the strongest line is the
+            // fundamental, within a bin.
+            let dominant = dominant_hz(samples);
+            assert!(
+                (f64::from(dominant) / want - 1.0).abs() < 0.02,
+                "note {n}: the FFT says {dominant} Hz for {want:.1}"
+            );
+        }
+        // The tune: E E F G G F E D C C D E E D D, as the notes' names.
+        let names: Vec<String> = rom
+            .iter()
+            .filter(|h| **h > 0)
+            .map(|h| metrics::note_name((400_000.0 / (2.0 * f64::from(h + 1))) as f32))
+            .collect();
+        assert_eq!(names.join(" ").replace("♯", "#").split(' ').count(), 15);
+        assert!(
+            names[0].starts_with('E') && names[3].starts_with('G') && names[8].starts_with('C')
+        );
+    }
+
+    #[test]
+    fn the_dac_climbs_in_steps_and_its_pitch_is_the_step_times_the_sample_rate() {
+        // 400 kHz, a sample every 16 ticks: 25 kHz, and a level that wraps
+        // every 16 / step samples.
+        for (step, want) in [(1u64, 1562.5f32), (2, 3125.0), (3, 4687.5)] {
+            let (frames, _) = play("dac", &[("Step", step)], 80_000);
+            let samples = window(&frames, 0.05, 0.19);
+            let got = dominant_hz(samples.clone());
+            assert!(
+                (got / want - 1.0).abs() < 0.03,
+                "step {step}: {got} Hz for {want} Hz"
+            );
+            let peak = samples.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+            assert!(peak > 0.3, "step {step} is quiet: {peak}");
+            let mean = samples.iter().sum::<f32>() / samples.len() as f32;
+            assert!(mean.abs() < 0.02, "step {step} has an offset of {mean}");
+        }
+        // Step 0: the level never moves, and a held level is silence.
+        let (frames, _) = play("dac", &[("Step", 0)], 80_000);
+        assert!(window(&frames, 0.05, 0.19).iter().all(|s| s.abs() < 1e-3));
+    }
+
+    #[test]
+    fn the_speakers_of_both_items_declare_the_clock_real_speed_runs_at() {
+        for id in ["music_box", "dac"] {
+            let rig = Rig::of(demo(id)).unwrap();
+            let sites = rig.speakers();
+            assert_eq!(sites.len(), 1);
+            assert_eq!(sites[0].params.clock_hz, 400_000);
+            assert_eq!(crate::sim::speaker::declared_clock(&sites), Some(400_000.0));
+        }
+    }
+}

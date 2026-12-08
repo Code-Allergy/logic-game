@@ -111,6 +111,8 @@ pub const GALLERY_EMBEDDED: &[(&str, &str)] = embed!(
     "stopwatch.json",
     "stack.json",
     "uart_tx.json",
+    "music_box.json",
+    "dac.json",
     "reaction_timer.json",
     "cpu_fibonacci.json",
     "cpu16.json",

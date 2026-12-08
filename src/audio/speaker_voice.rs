@@ -92,7 +92,7 @@ pub fn speaker_voice_system(
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
         _ => false,
     };
-    if state.stop.is_some() && (!wanted || !same_ring) {
+    if state.feed.is_some() && (!wanted || !same_ring) {
         if let Some(stop) = state.stop.take() {
             stop.store(true, Ordering::Relaxed);
         }

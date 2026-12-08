@@ -572,3 +572,24 @@ fn a_beeper_through_the_whole_path_has_the_pitch_of_its_period() {
     );
     assert!(played.iter().fold(0.0f32, |a, s| a.max(s.abs())) > 0.3);
 }
+
+#[test]
+fn a_simulation_far_ahead_of_real_time_is_played_from_now_not_from_long_ago() {
+    // Three times too fast (unlimited, say): the queue is cut back, with a
+    // fade, instead of growing into seconds of delay.
+    let mut rig = Rig::new(3.0, 440.0);
+    let mut worst = 0.0f64;
+    for _ in 0..(8.0 * RATE / rig.block as f64) as usize {
+        rig.block(false);
+        worst = worst.max(rig.mix.fill_seconds(0).unwrap());
+    }
+    // 4 x the 80 ms target, and one block's worth of what arrives meanwhile.
+    assert!(worst < 0.40, "the queue grew to {worst} s");
+    assert!(rig.peak(rig.played.len() - 4410, rig.played.len()) > 0.3);
+    // A cut is a fade, so it is not a click; each fade dips to silence.
+    assert!(
+        rig.max_step(RATE as usize) < 0.07,
+        "{}",
+        rig.max_step(RATE as usize)
+    );
+}

@@ -959,6 +959,9 @@ pub struct GateEditWriters<'w> {
     kinds: MessageWriter<'w, SetGateKind>,
     inputs: MessageWriter<'w, SetInputValue>,
     displays: MessageWriter<'w, DisplayConfigChanged>,
+    /// What a speaker is doing (its status line in the inspector).
+    bridge: Option<Res<'w, SimBridge>>,
+    speakers: Option<Res<'w, crate::audio::SpeakerVoice>>,
     delete_gate: MessageWriter<'w, DeleteGate>,
     delete_wire: MessageWriter<'w, DeleteWire>,
     open: MessageWriter<'w, OpenInstanceView>,
@@ -1061,6 +1064,22 @@ fn edit_screen_params(ui: &mut egui::Ui, palette: &crate::theme::Palette, kind: 
             .size(13.0)
             .color(egui_color(palette.text_secondary)),
     );
+}
+
+/// What a speaker's status line says: whether it plays live, and what to
+/// do when the simulation is too slow for that.
+pub fn speaker_status_text(mode: crate::audio::speaker::SpeakerMode, speed: f32) -> String {
+    use crate::audio::speaker::SpeakerMode as M;
+    let percent = (speed * 100.0).round();
+    match mode {
+        M::Idle => "Silent: nothing is arriving (the circuit is paused, or has not run).".into(),
+        M::Buffering => "Starting…".into(),
+        M::Playing => format!("Playing, at {percent}% of real time."),
+        M::TooSlow => format!(
+            "Too slow for live sound ({percent}% of real time). Record in the transport's more \
+             card plays it at real speed."
+        ),
+    }
 }
 
 /// The speaker settings: when it takes a sample, how they are read, what
@@ -1649,6 +1668,22 @@ pub fn ui_for_selected_gate(
                                 });
                             }
                         }
+                        if matches!(ty.kind, GateKind::Speaker { .. })
+                            && let Some(stream) = writers
+                                .bridge
+                                .as_ref()
+                                .and_then(|b| b.speaker_stream(entity))
+                            && let Some((mode, speed)) = writers
+                                .speakers
+                                .as_ref()
+                                .and_then(|v| v.status(stream))
+                        {
+                            ui.label(
+                                egui::RichText::new(speaker_status_text(mode, speed))
+                                    .size(13.0)
+                                    .color(egui_color(palette.text_secondary)),
+                            );
+                        }
                         memory_file_ui(
                             ui,
                             &palette,
@@ -2094,6 +2129,15 @@ mod tests {
                 rect.size()
             );
         }
+    }
+
+    #[test]
+    fn a_speakers_status_says_what_to_do_when_it_is_too_slow() {
+        use crate::audio::speaker::SpeakerMode as M;
+        assert!(speaker_status_text(M::Playing, 0.97).contains("97%"));
+        let slow = speaker_status_text(M::TooSlow, 0.31);
+        assert!(slow.contains("31%") && slow.contains("Record"), "{slow}");
+        assert!(speaker_status_text(M::Idle, 0.0).starts_with("Silent"));
     }
 
     #[test]

@@ -77,6 +77,12 @@ pub const NUDGE: f64 = 0.005;
 /// Most the speed may change by, per second of playing.
 pub const SLEW: f64 = 1.0;
 
+/// The queue may grow to this many times its target before the speaker
+/// gives up on the old part: a simulation that runs far ahead of real time
+/// (unlimited, or a ring that was not read for a while) is not played
+/// seconds late but from where it is now, after a fade.
+pub const MAX_FILL_FACTOR: f64 = 4.0;
+
 /// How far above the floor the speed must come back to sound again.
 pub const FLOOR_HYSTERESIS: f64 = 0.05;
 
@@ -692,6 +698,12 @@ impl Channel {
                 self.r_known = false;
             }
             _ => {}
+        }
+        // Far too much queued: play from now on, not from long ago.
+        if matches!(self.mode, Mode::Buffering | Mode::Playing)
+            && self.tape.fill() > MAX_FILL_FACTOR * self.target_fill
+        {
+            self.fade_to(Then::Restart(self.mark_tick));
         }
         if let Some(s) = speed
             && self.mode != Mode::Floored
