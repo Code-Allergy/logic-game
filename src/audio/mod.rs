@@ -9,14 +9,19 @@
 //!   sends [`PlaySound`]; the player filters (browser lock, focus,
 //!   "Reduce sound", mutes), applies the anti-fatigue [`policy`], and
 //!   starts a voice that follows its bus's gain live ([`mix`]).
+//! * [`cues`]: how the game asks: [`Sfx`] where the player did something,
+//!   the capped cascade of a delete of many parts, the title's cues.
+//! * [`ui_sounds`]: the clicks, hovers and ticks of the egui interface,
+//!   from the shared widgets and egui's output events.
+//! * [`ambience`]: the looping bed of the screen, crossfaded.
 //! * [`activity`]: [`SimActivity`], the per-frame summary circuit sounds
 //!   will be driven from.
 //! * [`analysis`]: the sound report (metrics, images, the audition page),
 //!   for reviewing sounds without hearing them.
 //!
 //! ```ignore
-//! fn on_saved(mut sounds: MessageWriter<PlaySound>) {
-//!     sounds.write(PlaySound::new(SoundId::Confirm));
+//! fn on_wire_made(mut sfx: Sfx) {
+//!     sfx.play(SoundId::WireSnap);
 //! }
 //! ```
 
@@ -24,18 +29,23 @@ use bevy::audio::AddAudioSource;
 use bevy::prelude::*;
 
 pub mod activity;
+pub mod ambience;
 pub mod analysis;
 pub mod candidates;
+pub mod cues;
 pub mod mix;
 pub mod player;
 pub mod policy;
 pub mod sounds;
 pub mod synth;
+pub mod ui_sounds;
 pub mod wav;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
 pub use activity::SimActivity;
+pub use ambience::Ambience;
+pub use cues::Sfx;
 pub use mix::AudioSettings;
 pub use player::{AudioGate, AudioMixer, AudioStats, PlaySound, SoundBank, SoundPlayer};
 pub use sounds::{Bus, SoundClass, SoundDef, SoundId};
@@ -65,6 +75,8 @@ impl Plugin for GameAudioPlugin {
             .init_resource::<SoundPlayer>()
             .init_resource::<AudioGate>()
             .init_resource::<SimActivity>()
+            .init_resource::<Ambience>()
+            .init_resource::<cues::Cascades>()
             .add_message::<PlaySound>()
             .add_systems(
                 PreUpdate,
@@ -83,7 +95,21 @@ impl Plugin for GameAudioPlugin {
             // for.
             .add_systems(
                 PostUpdate,
-                player::play_sounds_system.before(TransformSystems::Propagate),
+                (
+                    (cues::cascade_system, cues::title_cues_system),
+                    player::play_sounds_system,
+                    ambience::ambience_system,
+                )
+                    .chain()
+                    .before(TransformSystems::Propagate),
+            )
+            // After egui has ended its frame (when the app has egui: the
+            // set is empty otherwise), which may be before or after the
+            // player runs: an interface sound starts in this frame or the
+            // next.
+            .add_systems(
+                PostUpdate,
+                ui_sounds::ui_sounds_system.after(bevy_egui::EguiPostUpdateSet::ProcessOutput),
             );
         if app.is_plugin_added::<AssetPlugin>() && app.is_plugin_added::<bevy::audio::AudioPlugin>()
         {

@@ -196,6 +196,15 @@ impl SoundBank {
     pub fn clip(&self, id: SoundId) -> Option<&Handle<SoundClip>> {
         self.clips.get(id.index())
     }
+
+    /// The sound's samples, once its file is loaded and if it is audio.
+    pub fn usable_clip<'a>(
+        &self,
+        id: SoundId,
+        clips: Option<&'a Assets<SoundClip>>,
+    ) -> Option<&'a SoundClip> {
+        clips?.get(self.clip(id)?).filter(|clip| clip.is_usable())
+    }
 }
 
 /// Ask the asset server for every sound's file (at start-up; each file
@@ -267,6 +276,8 @@ pub enum Skipped {
     NoClip,
     /// Inside the sound's minimum retrigger interval.
     TooSoon,
+    /// The sound is a bed: the ambience plays those, not `PlaySound`.
+    Bed,
 }
 
 /// A voice to start.
@@ -296,12 +307,20 @@ pub struct AudioStats {
     pub muted: u64,
     pub no_clip: u64,
     pub too_soon: u64,
+    /// Requests for a bed (a mistake in the caller).
+    pub bed: u64,
 }
 
 impl AudioStats {
     /// Requests that did not play.
     pub fn skipped(&self) -> u64 {
-        self.locked + self.unfocused + self.reduced + self.muted + self.no_clip + self.too_soon
+        self.locked
+            + self.unfocused
+            + self.reduced
+            + self.muted
+            + self.no_clip
+            + self.too_soon
+            + self.bed
     }
 }
 
@@ -364,6 +383,7 @@ impl SoundPlayer {
             Err(Skipped::Muted) => self.stats.muted += 1,
             Err(Skipped::NoClip) => self.stats.no_clip += 1,
             Err(Skipped::TooSoon) => self.stats.too_soon += 1,
+            Err(Skipped::Bed) => self.stats.bed += 1,
         }
         result
     }
@@ -381,6 +401,11 @@ impl SoundPlayer {
     ) -> Result<Start, Skipped> {
         if !gate.unlocked {
             return Err(Skipped::Locked);
+        }
+        if request.id.is_bed() {
+            // A bed is a loop the ambience plays; as a one-shot it would
+            // end in a click.
+            return Err(Skipped::Bed);
         }
         if !mixer.live.is_focused() {
             return Err(Skipped::Unfocused);
@@ -444,6 +469,57 @@ pub struct Voice {
     pub live: Arc<LiveMix>,
     /// Set to fade the voice out and end it.
     pub stop: Arc<AtomicBool>,
+    /// Play the clip round and round until stopped: its last frame is
+    /// followed by its first with nothing between (a bed, whose file is
+    /// made to wrap: `SoundSpec::looped`).
+    pub looped: bool,
+    /// Seconds over which the voice fades in from silence (0: it starts
+    /// at once, the sound's own attack is its fade-in).
+    pub fade_in: f32,
+    /// Seconds a stopped voice takes to fade out ([`STEAL_FADE`] for a
+    /// stolen one-shot).
+    pub fade_out: f32,
+}
+
+impl Voice {
+    /// One play of `clip` from start to end.
+    pub fn one_shot(
+        clip: SoundClip,
+        bus: Bus,
+        gain: f32,
+        pan: f32,
+        live: Arc<LiveMix>,
+        stop: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            clip,
+            bus,
+            gain,
+            pan,
+            live,
+            stop,
+            looped: false,
+            fade_in: 0.0,
+            fade_out: STEAL_FADE,
+        }
+    }
+
+    /// `clip` round and round on `bus`, fading in over `fade` seconds
+    /// and out over as long once `stop` is set.
+    pub fn bed(
+        clip: SoundClip,
+        bus: Bus,
+        fade: f32,
+        live: Arc<LiveMix>,
+        stop: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            looped: true,
+            fade_in: fade,
+            fade_out: fade,
+            ..Self::one_shot(clip, bus, 1.0, 0.0, live, stop)
+        }
+    }
 }
 
 impl Decodable for Voice {
@@ -471,6 +547,10 @@ pub struct VoiceDecoder {
     /// Frames left of the fade-out once stopped.
     fade_left: Option<usize>,
     fade_frames: usize,
+    looped: bool,
+    /// Frames played so far, counted up to the end of the fade-in.
+    played: usize,
+    fade_in_frames: usize,
 }
 
 impl VoiceDecoder {
@@ -493,7 +573,10 @@ impl VoiceDecoder {
             frame: 0,
             pending: None,
             fade_left: None,
-            fade_frames: ((STEAL_FADE * rate as f32) as usize).max(1),
+            fade_frames: ((voice.fade_out.max(0.0) * rate as f32) as usize).max(1),
+            looped: voice.looped,
+            played: 0,
+            fade_in_frames: (voice.fade_in.max(0.0) * rate as f32) as usize,
         }
     }
 }
@@ -506,7 +589,11 @@ impl Iterator for VoiceDecoder {
             return Some(right);
         }
         if self.frame >= self.clip.frames() {
-            return None;
+            if !self.looped || self.clip.frames() == 0 {
+                return None;
+            }
+            // A loop: the frame after the last is the first.
+            self.frame = 0;
         }
         if self.frame.is_multiple_of(Self::POLL) {
             self.target = self.live.target(self.bus);
@@ -522,6 +609,10 @@ impl Iterator for VoiceDecoder {
             }
             *left -= 1;
             gain *= *left as f32 / self.fade_frames as f32;
+        }
+        if self.played < self.fade_in_frames {
+            gain *= self.played as f32 / self.fade_in_frames as f32;
+            self.played += 1;
         }
         let (l, r) = if self.clip.channels >= 2 {
             let at = self.frame * usize::from(self.clip.channels);
@@ -550,7 +641,7 @@ impl Source for VoiceDecoder {
     }
 
     fn total_duration(&self) -> Option<Duration> {
-        Some(Duration::from_secs_f32(self.clip.seconds()))
+        (!self.looped).then(|| Duration::from_secs_f32(self.clip.seconds()))
     }
 }
 
@@ -634,11 +725,7 @@ pub fn play_sounds_system(
     });
     for request in requests.read() {
         let def = bank.def(request.id);
-        let clip = clips
-            .as_deref()
-            .zip(bank.clip(request.id))
-            .and_then(|(clips, handle)| clips.get(handle))
-            .filter(|clip| clip.is_usable());
+        let clip = bank.usable_clip(request.id, clips.as_deref());
         let seconds = clip.map(SoundClip::seconds);
         let Ok(start) = player.decide(now, request, def, &mixer, *gate, seconds) else {
             continue;
@@ -652,14 +739,14 @@ pub fn play_sounds_system(
         let stop = Arc::new(AtomicBool::new(false));
         let entity = match (clip, voices.as_deref_mut()) {
             (Some(clip), Some(voices)) => {
-                let voice = voices.add(Voice {
-                    clip: clip.clone(),
-                    bus: start.bus,
-                    gain: start.gain,
-                    pan: start.pan,
-                    live: mixer.live.clone(),
-                    stop: stop.clone(),
-                });
+                let voice = voices.add(Voice::one_shot(
+                    clip.clone(),
+                    start.bus,
+                    start.gain,
+                    start.pan,
+                    mixer.live.clone(),
+                    stop.clone(),
+                ));
                 Some(
                     commands
                         .spawn((
@@ -694,14 +781,14 @@ mod tests {
     }
 
     fn voice(clip: SoundClip, live: &Arc<LiveMix>) -> Voice {
-        Voice {
+        Voice::one_shot(
             clip,
-            bus: Bus::Interface,
-            gain: 1.0,
-            pan: 0.0,
-            live: live.clone(),
-            stop: Arc::new(AtomicBool::new(false)),
-        }
+            Bus::Interface,
+            1.0,
+            0.0,
+            live.clone(),
+            Arc::new(AtomicBool::new(false)),
+        )
     }
 
     const OPEN: AudioGate = AudioGate { unlocked: true };
