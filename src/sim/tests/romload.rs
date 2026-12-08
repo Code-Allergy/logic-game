@@ -229,3 +229,89 @@ fn a_cartridge_goes_into_the_running_nes_and_resets_it() {
     assert!(feedback(&app).contains("mapper 1"), "{}", feedback(&app));
     assert_eq!(slot_definition(&mut app), nrom.id);
 }
+
+/// A saved copy of the NES console keeps the cartridge that is not
+/// plugged in. A save writes the definitions the root reaches, and only
+/// the plugged-in cartridge is reached: the other one (the empty MMC3
+/// board of the committed console, or NROM once an MMC3 game is in) was
+/// dropped, and the copy could no longer take a game of that mapper.
+#[test]
+fn a_saved_copy_of_the_nes_keeps_the_cartridge_that_is_not_plugged_in() {
+    use crate::editor::workspace::{read_workspace_in, save_workspace_in};
+    let dir = temp_dir();
+    let mut app = app();
+    app.add_plugins(RomLoadPlugin);
+    let ws = crate::editor::workspace::parse_workspace_text(
+        "nes",
+        include_str!("../../../nes/workspace/manifest.json"),
+    )
+    .unwrap();
+    load(&mut app, ws.clone());
+    let nrom = def_named(&app, "cart_nrom");
+    let mmc3 = def_named(&app, "cart_mmc3");
+    assert_eq!(slot_definition(&mut app), nrom.id);
+
+    // NROM is plugged in: the copy has the empty MMC3 board too, as the
+    // committed file does. (Of the other chips the root does not use, the
+    // test benches and reference models, a save keeps none, as of any
+    // workspace.)
+    let saved = read_back(&mut app);
+    assert_eq!(saved.definitions.get(&mmc3.id), Some(&mmc3));
+    let library = CircuitLibrary {
+        definitions: ws.definitions.clone(),
+    };
+    let mut want = library.reachable_from(&ws.root);
+    assert!(!want.contains_key(&mmc3.id), "MMC3 is not plugged in");
+    want.extend(library.reachable_from(&mmc3));
+    want.insert(mmc3.id, Arc::clone(&mmc3));
+    assert!(want.len() < ws.definitions.len());
+    assert_eq!(
+        saved.definitions, want,
+        "what the root uses, and MMC3 with what it uses"
+    );
+    save_workspace_in(&dir, "nes copy", &saved).unwrap();
+    let copy = read_workspace_in(&dir, "nes copy").unwrap();
+    assert_eq!(copy, saved);
+
+    // The copy, opened in a fresh game, takes an MMC3 game.
+    let mut app = self::app();
+    app.add_plugins(RomLoadPlugin);
+    load(&mut app, copy);
+    hand(
+        &mut app,
+        FileTarget::Cartridge,
+        "big.nes",
+        ines(4, 2, 1, false),
+    );
+    settle(&mut app);
+    assert!(
+        feedback(&app).starts_with("Inserted big.nes: mapper 4 (cart_mmc3)"),
+        "{}",
+        feedback(&app)
+    );
+    assert_eq!(slot_definition(&mut app), mmc3.id);
+
+    // Now NROM is out (emptied): saved again, it is kept, and the copy of
+    // the copy takes an NROM game.
+    let saved = read_back(&mut app);
+    let kept = saved
+        .definitions
+        .get(&nrom.id)
+        .expect("the unplugged NROM board is saved");
+    assert_eq!(kept.name, "cart_nrom");
+    save_workspace_in(&dir, "nes copy", &saved).unwrap();
+    let copy = read_workspace_in(&dir, "nes copy").unwrap();
+    assert_eq!(copy, saved);
+    let mut app = self::app();
+    app.add_plugins(RomLoadPlugin);
+    load(&mut app, copy);
+    hand(&mut app, FileTarget::Dropped, "v.nes", ines(0, 1, 1, true));
+    settle(&mut app);
+    assert!(
+        feedback(&app).starts_with("Inserted v.nes: mapper 0 (cart_nrom)"),
+        "{}",
+        feedback(&app)
+    );
+    assert_eq!(slot_definition(&mut app), nrom.id);
+    std::fs::remove_dir_all(dir).ok();
+}

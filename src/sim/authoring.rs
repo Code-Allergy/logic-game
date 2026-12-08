@@ -534,11 +534,17 @@ impl CircuitReader<'_, '_> {
         doc
     }
 
-    /// The root circuit plus every definition it instances. Edits made in an
+    /// The root circuit plus every definition it instances and, in the NES
+    /// console, the cartridge chips that are not plugged in
+    /// ([`crate::editor::cartridge::spare_cartridges`]). Edits made in an
     /// open view are already in the library.
     pub fn workspace(&self) -> WorkspaceDocument {
         let mut root = self.root_document();
-        let definitions = self.library.reachable_from(&root);
+        let mut definitions = self.library.reachable_from(&root);
+        definitions.extend(crate::editor::cartridge::spare_cartridges(
+            &root,
+            &self.library,
+        ));
         if definitions.contains_key(&root.id) {
             // Cannot happen through the editor (recursion is refused), but
             // keep ids unique if it does.

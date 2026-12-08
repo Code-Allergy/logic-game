@@ -519,13 +519,15 @@ fn finish_save(world: &mut World, inbox: &mut McpInbox) {
 }
 
 /// The names of the session's `chips` that `root` does not reach (and
-/// that no chip it reaches uses), sorted: a save leaves them out.
+/// that no chip it reaches uses), sorted: a save leaves them out (but for
+/// the NES console's spare cartridge, which it keeps).
 pub(crate) fn unplaced(
     library: &CircuitLibrary,
     root: &CircuitDocument,
     chips: &HashSet<Uuid>,
 ) -> Vec<String> {
-    let reached = library.reachable_from(root);
+    let mut reached = library.reachable_from(root);
+    reached.extend(crate::editor::cartridge::spare_cartridges(root, library));
     let mut names: Vec<String> = chips
         .iter()
         .filter(|id| **id != root.id && !reached.contains_key(*id))
@@ -548,6 +550,7 @@ fn read(world: &mut World, chips: &HashSet<Uuid>) -> Result<AppWorkspace, String
                 // that are not placed yet.
                 let root = reader.root_document();
                 let mut definitions = library.reachable_from(&root);
+                definitions.extend(crate::editor::cartridge::spare_cartridges(&root, &library));
                 for id in &chips {
                     if let Some(def) = library.get(*id) {
                         definitions.insert(*id, Arc::clone(def));

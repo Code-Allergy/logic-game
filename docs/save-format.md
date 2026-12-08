@@ -52,7 +52,16 @@ previous file is kept as `manifest.json.bak`.
 | `version` | integer | `5` for this form (version 6 is described below). |
 | `name` | string | Workspace name (informational). |
 | `root` | UUID | Id of the circuit that is opened. |
-| `circuits` | array | The root circuit first, then every subcircuit definition it uses (transitively), each stored once. |
+| `circuits` | array | The root circuit first, then every subcircuit definition it uses (transitively), each stored once; in the NES console also the cartridge chip that is not plugged in, see [Cartridges](#cartridges). |
+| `tests` | object, optional | Stored tests, see [Stored tests](#stored-tests). |
+
+### Cartridges
+
+The NES console (`nes/workspace`, `src/editor/cartridge.rs`) has a
+cartridge slot: a root gate instancing one of the cartridge chips
+`cart_nrom` and `cart_mmc3`. Only the plugged-in one is reached from the
+root, but a saved console keeps both, so the copy can still take a game
+of either mapper (inserting a ROM plugs the other chip in).
 
 ## Circuit
 
