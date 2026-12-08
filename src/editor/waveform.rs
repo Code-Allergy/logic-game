@@ -841,7 +841,7 @@ mod tests {
         let mut v = view(0.0, 1.0);
         v.follow(500, 200.0);
         let x = v.x_of(500.0);
-        assert!(x <= 200.0 && x >= 150.0, "{x}");
+        assert!((150.0..=200.0).contains(&x), "{x}");
         v.follow(10, 200.0);
         assert_eq!(v.start, 0.0, "never before tick 0");
         let mut f = TimeView::default();

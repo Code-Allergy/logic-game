@@ -100,10 +100,7 @@ fn the_recording_is_bounded() {
     let snap = waves(&app);
     let trace = snap.signal(id).unwrap();
     assert_eq!(trace.changes.len(), WAVE_CAPACITY);
-    assert_eq!(
-        trace.changes.last().unwrap().tick,
-        snap.tick - (snap.tick % 1)
-    );
+    assert_eq!(trace.changes.last().unwrap().tick, snap.tick);
 }
 
 #[test]
