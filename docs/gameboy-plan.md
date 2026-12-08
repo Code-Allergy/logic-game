@@ -283,9 +283,16 @@ guarded regions that run only on a pixel's dot). The first version had
    time) is the Yosys mux trees of `sm83`: a control ROM addressed by
    {opcode, M-cycle}, as the NES CPU's, would shrink them. On the idle
    ticks, the sprite slots could become a line buffer. The two compiler
-   gaps found above (write cones of a `Ram2` whose enable is constant 0;
-   `ReduceAnd` of a concatenation with a constant 0 bit) are worth fixing
-   in `logi-sim` rather than working around in each design.
+   gaps found above are fixed in `logi-sim`: a `ReduceAnd` with a bit
+   known to be 0 (a concatenation with a constant 0 bit, in the base
+   program or in a clock-phase variant) folds to 0, and a RAM write
+   whose enable is constant 0 is dropped with its address and data
+   cones (the phase variants already dropped it). The RTL keeps its
+   forms: a `case` would now fold as well between M-cycles, but the one
+   AND-enable per PPU register is no larger and needs no rebuild of the
+   committed workspace; the zeroed write address and data still pay on
+   the tick with `ce`, where the enable is not a constant but 0 on most
+   M-cycles (a `Mux` arm is what the enable guards skip).
 2. **Mode 3 length and STAT timing**: a real fetcher and FIFO, or at
    least mode 3 lengthened by sprites, window and SCX; then mooneye's
    `ppu` group and mealybug-tearoom.
