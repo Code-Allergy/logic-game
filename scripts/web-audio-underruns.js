@@ -1,7 +1,7 @@
 // Underruns and click latency of the web build's audio in headless Chromium.
 //
 //   node scripts/web-audio-underruns.js <dist dir> [--scenario title|editor|nes-worker|nes-main|click]
-//        [--seconds 60] [--early 0..1] [--warm 5] [--viewport 1280x720]
+//        [--seconds 60] [--early 0..1] [--stall ms] [--click x,y] [--warm 5] [--viewport 1280x720]
 //
 // The audio backend (cpal's WebAudio host) fills a buffer from a JS callback
 // and schedules it with `AudioBufferSourceNode.start(when)`. A buffer whose
@@ -38,7 +38,10 @@ const scenario = opt('scenario', 'title');
 const seconds = +opt('seconds', 60);
 const warm = +opt('warm', 5);
 const early = opt('early', '');
+const stall = +opt('stall', 0);
 const [vw, vh] = opt('viewport', '1280x720').split('x').map(Number);
+// Where the title's Theme button is (a 1280x720 page; 320,250 at 640x360).
+const [cx, cy] = opt('click', `${vw / 2},${vh * 0.6}`).split(',').map(Number);
 
 const types = {
   '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm',
@@ -102,6 +105,9 @@ server.listen(0, async () => {
   const page = await browser.newPage({ viewport: { width: vw, height: vh } });
   page.on('pageerror', (e) => console.error('[pageerror]', e.message));
   await page.addInitScript(instrument);
+  // A synthetic stall: the main thread busy for --stall ms once a second, as a
+  // slow frame would be. The title screen is otherwise clean at a small viewport.
+  if (stall > 0) await page.addInitScript(`setInterval(() => { const e = performance.now() + ${stall}; while (performance.now() < e); }, 1000);`);
   if (early !== '') await page.addInitScript(`window.__gqEarly = ${+early};`);
   const bench = scenario === 'editor' || scenario.startsWith('nes');
   const q = bench ? '?bench=nes' + (scenario === 'nes-main' ? '&sim=main' : '') : '';
@@ -121,8 +127,8 @@ server.listen(0, async () => {
   const end = Date.now() + seconds * 1000;
   while (Date.now() < end) {
     if (scenario === 'click') {
-      await page.mouse.move(vw / 2, vh * 0.6);
-      await page.mouse.click(vw / 2, vh * 0.6); // the title's "Theme" button
+      await page.mouse.move(cx, cy);
+      await page.mouse.click(cx, cy); // the title's "Theme" button
     }
     await page.waitForTimeout(scenario === 'click' ? 2000 : 1000);
   }
