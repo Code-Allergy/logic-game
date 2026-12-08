@@ -15,7 +15,9 @@ use super::program::*;
 use super::simplify::simplify;
 use super::words;
 use super::{FastMap, Options};
-use crate::netlist::{NetId, NodeId, NodeKind, ScreenMode, mask};
+use crate::netlist::{
+    NetId, NodeId, NodeKind, SPEAKER_TICK_BITS, SPEAKER_TICK_SHIFT, ScreenMode, SpeakerMode, mask,
+};
 
 const UNASSIGNED: u32 = u32::MAX;
 
@@ -1291,7 +1293,82 @@ fn lower(
             y_bits,
             w,
         } => lower_screen(em, *mode, *x_bits, *y_bits, *w, i, key),
+        K::Speaker { mode, w, ring_bits } => lower_speaker(em, *mode, *w, *ring_bits, i, key),
     }
+}
+
+/// A speaker: a ring of `(tick, value)` events and a count of them in one
+/// memory, and one state word `prev | tick << 16`, built from ordinary
+/// instructions and two `RamWrite` commits (see [`NodeKind::Speaker`]).
+fn lower_speaker(
+    em: &mut Emitter,
+    mode: SpeakerMode,
+    w: u8,
+    rb: u8,
+    i: &dyn Fn(usize) -> u32,
+    key: impl Fn(StateLoc, u8) -> StateKey,
+) {
+    let z = ZERO_SLOT;
+    let tb = SPEAKER_TICK_BITS;
+    let m = em.mem(rb + 1, 64, &[], true);
+    let st = em.temp(16 + tb);
+    let konst = |em: &mut Emitter, width: u8, value: u64| {
+        let s = em.temp(width);
+        em.consts.push((s, value));
+        s
+    };
+    let one = konst(em, 1, 1);
+    let count_at = konst(em, rb + 1, 1u64 << rb);
+    // The tick now (the counter in the state word) and the events so far.
+    let t = em.temp(tb);
+    em.push(Op::Shr, t, st, 16, z, mask(tb));
+    let count = em.temp(32);
+    em.push(Op::MemRead, count, count_at, m, z, 0);
+    let we = em.temp(1);
+    let value = em.temp(w);
+    em.push(Op::Copy, value, i(0), z, z, 0);
+    let prev_next = match mode {
+        SpeakerMode::Level => {
+            let prev = em.temp(w);
+            em.push(Op::Shr, prev, st, 0, z, mask(w));
+            let same = em.temp(1);
+            em.push(Op::Eq, same, value, prev, z, 0);
+            em.push(Op::Not, we, same, z, z, 1);
+            value
+        }
+        SpeakerMode::Strobe => {
+            em.push(Op::Copy, we, i(1), z, z, 0);
+            z
+        }
+    };
+    let t_next = em.temp(tb);
+    em.push(Op::AddSum, t_next, t, z, one, mask(tb));
+    let st_next = em.temp(16 + tb);
+    em.push(Op::Concat, st_next, prev_next, t_next, 16, 0);
+    let slot = em.temp(rb);
+    em.push(Op::Shr, slot, count, 0, z, mask(rb));
+    let event = em.temp(64);
+    em.push(Op::Concat, event, value, t, SPEAKER_TICK_SHIFT, 0);
+    let count_next = em.temp(32);
+    em.push(Op::AddSum, count_next, count, z, we, mask(32));
+    em.commits.push(Commit::Copy {
+        state: st,
+        next: st_next,
+    });
+    em.commits.push(Commit::RamWrite {
+        mem: m,
+        we,
+        addr: slot,
+        data: event,
+    });
+    em.commits.push(Commit::RamWrite {
+        mem: m,
+        we,
+        addr: count_at,
+        data: count_next,
+    });
+    em.state_keys.push(key(StateLoc::Slot(st), 16 + tb));
+    em.state_keys.push(key(StateLoc::Mem(m), 64));
 }
 
 /// A screen: a write-only memory and, for `Scan`, a beam register, built

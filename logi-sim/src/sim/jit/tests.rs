@@ -8,7 +8,9 @@ use crate::compile::{Options, PackMode, compile};
 use crate::netlist::Design;
 use crate::sim::{Sim, SimOptions};
 use crate::testkit::bitblast::bitblast;
-use crate::testkit::diff::{check_batches, check_jit, check_jit_design, standard_configs};
+use crate::testkit::diff::{
+    check_batches, check_jit, check_jit_design, speaker_configs, standard_configs,
+};
 use crate::testkit::{GenConfig, fixtures, generate};
 
 fn program(d: &Design, options: &Options) -> Arc<Program> {
@@ -610,6 +612,46 @@ fn narrow_ops_match_the_interpreter() {
     }
 }
 
+/// A speaker's ring and counters are state like any other: the JIT (and
+/// the fused, phased and superstepped runs of `check_batches`) leave the
+/// same events in its memory as the interpreter, and so does the reference.
+#[cfg_attr(test, test)]
+fn speaker_rings_match_the_interpreter() {
+    use fixtures::{beeper, dac};
+    for (i, (d, _)) in [
+        beeper(8, 4, 8),
+        beeper(5, 2, 5),
+        beeper(3, 1, 4),
+        dac(6),
+        dac(4),
+    ]
+    .iter()
+    .enumerate()
+    {
+        check_jit_design(d, 400, i as u64).unwrap_or_else(|e| panic!("{}: {e}", d.root_def().name));
+    }
+}
+
+/// Random designs with speakers (small rings that overflow, level and
+/// strobe, in instances): the JIT, the fused and superstepped runs and
+/// the interpreter leave the same rings.
+#[cfg_attr(test, test)]
+fn random_designs_with_speakers_match_the_interpreter() {
+    let mut n = 0;
+    for (c, cfg) in speaker_configs().into_iter().enumerate() {
+        for seed in 0..10 {
+            let g = generate(&GenConfig {
+                seed: seed * 104_729 + c as u64,
+                ..cfg.clone()
+            });
+            check_jit_design(&g.design, 150, seed)
+                .unwrap_or_else(|e| panic!("config {c} seed {seed}: {e}"));
+            n += 1;
+        }
+    }
+    assert_eq!(n, 20);
+}
+
 /// The tests of this module, for a runner without `cargo test` (wasm32,
 /// feature `selftest`; see `examples/wasm_selftest.rs`).
 #[cfg(any(test, feature = "selftest"))]
@@ -668,6 +710,14 @@ pub fn all() -> Vec<(&'static str, fn())> {
         (
             "narrow_ops_match_the_interpreter",
             narrow_ops_match_the_interpreter,
+        ),
+        (
+            "speaker_rings_match_the_interpreter",
+            speaker_rings_match_the_interpreter,
+        ),
+        (
+            "random_designs_with_speakers_match_the_interpreter",
+            random_designs_with_speakers_match_the_interpreter,
         ),
     ];
     #[cfg(feature = "counters")]

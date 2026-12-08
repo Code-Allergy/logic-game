@@ -33,6 +33,7 @@ use crate::compile::func::MatchCache;
 use crate::compile::{CompileError, NodePath, Options, Program, compile_cached};
 use crate::netlist::{Design, NetId, NodeId};
 use crate::sim::{Sim, SimOptions, SpecBuilt, SpecRequest, SpecStats};
+use crate::stream::{StreamProbe, StreamRing, StreamState};
 
 /// Tick pacing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -170,6 +171,8 @@ pub struct EngineCore {
     /// build has not come back: the `Sim` asks again after a plan window,
     /// but one plan build (seconds) at a time is all that is wanted.
     plan_inflight: bool,
+    /// The speakers read out after every run (see [`crate::stream`]).
+    streams: StreamState,
 }
 
 /// A specialization build to run off the tick loop: `request` was made by
@@ -227,6 +230,7 @@ impl EngineCore {
             spec_queue: VecDeque::new(),
             spec_inflight: 0,
             plan_inflight: false,
+            streams: StreamState::default(),
         }
     }
 
@@ -266,6 +270,34 @@ impl EngineCore {
         if rate != self.rate {
             self.rate = rate;
             self.anchor = None;
+            self.publish_follow_rate();
+        }
+    }
+
+    /// Speakers (see [`crate::stream`]) to read out after every run, in
+    /// stream order. They are found again in every program installed.
+    pub fn set_stream_probes(&mut self, probes: Vec<StreamProbe>) {
+        self.streams.set_probes(probes, self.sim.as_ref());
+    }
+
+    /// Where the speakers' events go; `None` stops them. The rate the
+    /// simulation is paced at is published in the ring
+    /// ([`StreamRing::follow_hz`]).
+    pub fn set_stream_sink(&mut self, sink: Option<Arc<StreamRing>>) {
+        self.streams.set_sink(sink);
+        self.publish_follow_rate();
+        if let Some(sim) = &self.sim {
+            self.streams.resolve(Some(sim));
+            self.streams.restart(sim);
+        }
+    }
+
+    fn publish_follow_rate(&self) {
+        if let Some(sink) = self.streams.sink() {
+            sink.set_follow_hz(match self.rate {
+                Rate::Hz(hz) => hz,
+                _ => 0.0,
+            });
         }
     }
 
@@ -279,7 +311,10 @@ impl EngineCore {
     /// dropped; the rate is unchanged. No-op before the first load.
     pub fn reset(&mut self) {
         if let Some(sim) = &mut self.sim {
+            // The speakers' last events go out before time restarts.
+            self.streams.drain(sim);
             sim.reset();
+            self.streams.restart(sim);
             self.pending_steps = 0;
             self.anchor = None;
             // Memories went back to their initial contents: publish fresh
@@ -411,6 +446,10 @@ impl EngineCore {
         };
         self.sim = Some(sim);
         self.revision = revision;
+        if let Some(sim) = &self.sim {
+            self.streams.resolve(Some(sim));
+            self.streams.restart(sim);
+        }
         // Builds in flight were for the old program (their results are
         // dropped by revision, and refused by the `Sim` anyway).
         self.spec_queue.clear();
@@ -617,6 +656,10 @@ impl EngineCore {
             let n = self.chunk.min(max - ran);
             let t = clock();
             sim.run(n);
+            // Nothing when there is no speaker: an empty list.
+            if self.streams.active() {
+                self.streams.drain(sim);
+            }
             ran += n;
             let now = clock();
             if n == self.chunk {
@@ -857,6 +900,8 @@ mod threaded {
         Reset,
         SetProbes(Vec<Probe>),
         SetMemProbes(Vec<MemProbe>),
+        SetStreamProbes(Vec<StreamProbe>),
+        SetStreamSink(Option<Arc<StreamRing>>),
         RequestMems,
         Load(Arc<Design>, u64),
         Compiled(u64, Result<Arc<Program>, Vec<CompileError>>),
@@ -1096,6 +1141,18 @@ mod threaded {
         pub fn set_mem_probes(&self, probes: Vec<MemProbe>) {
             let _ = self.tx.send(Msg::SetMemProbes(probes));
         }
+
+        /// Speakers to read out after every run (see
+        /// [`EngineCore::set_stream_probes`]).
+        pub fn set_stream_probes(&self, probes: Vec<StreamProbe>) {
+            let _ = self.tx.send(Msg::SetStreamProbes(probes));
+        }
+
+        /// Where the speakers' events go (see
+        /// [`EngineCore::set_stream_sink`]).
+        pub fn set_stream_sink(&self, sink: Option<Arc<StreamRing>>) {
+            let _ = self.tx.send(Msg::SetStreamSink(sink));
+        }
         /// Ask for fresh copies of the probed memories (once per drawn
         /// frame); they are in a frame published soon after, also while
         /// paused.
@@ -1189,6 +1246,8 @@ mod threaded {
                 Msg::Reset => core.reset(),
                 Msg::SetProbes(p) => core.set_probes(p),
                 Msg::SetMemProbes(p) => core.set_mem_probes(p),
+                Msg::SetStreamProbes(p) => core.set_stream_probes(p),
+                Msg::SetStreamSink(k) => core.set_stream_sink(k),
                 Msg::RequestMems => core.request_mems(),
                 Msg::Load(d, rev) => {
                     let _ = compile_tx.send(Job::Compile(d, rev));

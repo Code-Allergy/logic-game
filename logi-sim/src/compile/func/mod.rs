@@ -128,6 +128,7 @@ fn unsupported(kind: &NodeKind) -> bool {
             | NodeKind::Ram { .. }
             | NodeKind::Ram2 { .. }
             | NodeKind::Screen { .. }
+            | NodeKind::Speaker { .. }
     )
 }
 

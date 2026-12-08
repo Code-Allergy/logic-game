@@ -1,0 +1,627 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::compile::{Options, compile};
+use crate::engine::{EngineCore, Rate};
+use crate::netlist::{Design, NodeId, NodeKind, SpeakerMode};
+use crate::sim::{Sim, SimOptions};
+
+use crate::testkit::fixtures::{beeper, dac};
+
+fn sim_of(d: &Design, options: SimOptions) -> Sim {
+    Sim::with_options(
+        Arc::new(compile(d, &Options::default()).expect("compiles")),
+        options,
+    )
+}
+
+fn cursor(sim: &Sim, spk: NodeId) -> StreamCursor {
+    let mem = sim
+        .mem_index(&NodePath {
+            instances: vec![],
+            node: spk,
+        })
+        .expect("the speaker's memory");
+    StreamCursor::new(sim, mem)
+}
+
+fn events(msgs: &[StreamMsg]) -> Vec<(u64, u32)> {
+    msgs.iter()
+        .filter_map(|m| match *m {
+            StreamMsg::Event { tick, value, .. } => Some((tick, value)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_beeper_logs_every_edge_at_its_tick() {
+    let (d, spk) = beeper(8, 4, 8);
+    let mut sim = sim_of(&d, SimOptions::default());
+    let mut c = cursor(&sim, spk);
+    let mut out = Vec::new();
+    // A reader that looks in between sees the same events as one that
+    // looks at the end.
+    sim.run(21);
+    let first = c.drain(&sim, 0, &mut out);
+    sim.run(80);
+    let second = c.drain(&sim, 0, &mut out);
+    assert_eq!(first.lost + second.lost, 0);
+    // High for ticks 0..4, low 4..8, and so on; the first tick is an event
+    // because the speaker starts at 0 and the clock starts high.
+    let want: Vec<(u64, u32)> = (0..)
+        .map(|k| (k * 4, u32::from(k % 2 == 0)))
+        .take_while(|&(t, _)| t <= 100)
+        .collect();
+    // The tick the simulation is at has not been committed yet.
+    assert_eq!(sim.tick_count(), 101);
+    assert_eq!(events(&out), want);
+    assert_eq!((first.events + second.events) as usize, want.len());
+}
+
+#[test]
+fn a_strobed_speaker_logs_every_strobe() {
+    let (d, spk) = dac(8);
+    let mut sim = sim_of(&d, SimOptions::default());
+    let mut c = cursor(&sim, spk);
+    let mut out = Vec::new();
+    sim.run(40);
+    c.drain(&sim, 0, &mut out);
+    // The strobe is high on even ticks; the counter is at `tick mod 16`.
+    let got = events(&out);
+    assert_eq!(got.len(), 20);
+    for (n, (tick, value)) in got.iter().enumerate() {
+        assert_eq!(*tick, 2 * n as u64);
+        assert_eq!(u64::from(*value), tick % 16, "{tick}");
+    }
+}
+
+#[test]
+fn a_full_ring_loses_the_oldest_events_and_says_so() {
+    // 16 events of ring, an edge on every tick.
+    let (d, spk) = beeper(2, 1, 4);
+    let mut sim = sim_of(&d, SimOptions::default());
+    let mut c = cursor(&sim, spk);
+    let mut out = Vec::new();
+    sim.run(101);
+    let found = c.drain(&sim, 0, &mut out);
+    // The events of ticks 0..=100 were committed (the simulation is at
+    // tick 101): one on every tick. The last 16 are kept.
+    assert_eq!(found.events, 16);
+    assert_eq!(found.lost, 101 - 16);
+    assert!(
+        matches!(out[0], StreamMsg::Gap { tick: 85, .. }),
+        "{:?}",
+        out[0]
+    );
+    let ticks: Vec<u64> = events(&out).iter().map(|e| e.0).collect();
+    assert_eq!(ticks, (85..101).collect::<Vec<u64>>());
+    // Nothing is lost when the reader keeps up.
+    let mut out = Vec::new();
+    for _ in 0..30 {
+        sim.run(8);
+        let f = c.drain(&sim, 0, &mut out);
+        assert_eq!(f.lost, 0);
+    }
+    assert_eq!(events(&out).len(), 8 * 30);
+}
+
+#[test]
+fn the_count_wraps_without_losing_events() {
+    // A 16-word ring whose count passes 2^32 would take too long; the
+    // wrap of the ring index is what runs here, many times.
+    let (d, spk) = beeper(2, 1, 4);
+    let mut sim = sim_of(&d, SimOptions::default());
+    let mut c = cursor(&sim, spk);
+    let mut out = Vec::new();
+    for _ in 0..50 {
+        sim.run(10);
+        assert_eq!(c.drain(&sim, 0, &mut out).lost, 0);
+    }
+    let got = events(&out);
+    assert_eq!(got.len(), 500);
+    for (n, (tick, value)) in got.iter().enumerate() {
+        assert_eq!((*tick, *value), (n as u64, u32::from(n % 2 == 0)));
+    }
+}
+
+#[test]
+fn a_reset_starts_the_stream_again_from_tick_zero() {
+    let (d, spk) = beeper(8, 4, 8);
+    let mut sim = sim_of(&d, SimOptions::default());
+    let mut c = cursor(&sim, spk);
+    let mut out = Vec::new();
+    sim.run(30);
+    c.drain(&sim, 0, &mut out);
+    sim.reset();
+    c.resync(&sim);
+    out.clear();
+    sim.run(10);
+    c.drain(&sim, 0, &mut out);
+    assert_eq!(events(&out), vec![(0, 1), (4, 0), (8, 1)]);
+}
+
+/// The ring of a speaker is the same on every backend and option set: a
+/// plain tick-by-tick interpreter, the fused one, and the JIT (Cranelift
+/// natively, the wasm backend where this suite runs under Node).
+fn rings_match_on_every_backend() {
+    for (d, spk) in [beeper(8, 4, 8), beeper(5, 2, 5), dac(6), dac(4)] {
+        let plain = SimOptions {
+            fuse: false,
+            phases: false,
+            guard: false,
+            jit: false,
+            superstep: false,
+            ..SimOptions::default()
+        };
+        let mut variants = vec![
+            SimOptions {
+                jit: false,
+                ..SimOptions::default()
+            },
+            SimOptions {
+                fuse: false,
+                jit: false,
+                ..SimOptions::default()
+            },
+        ];
+        if cfg!(feature = "jit") {
+            variants.push(SimOptions {
+                jit: true,
+                ..SimOptions::default()
+            });
+        }
+        let mut want = sim_of(&d, plain);
+        let mut sims: Vec<Sim> = variants.into_iter().map(|o| sim_of(&d, o)).collect();
+        let mem = |s: &Sim| {
+            s.mem_index(&NodePath {
+                instances: vec![],
+                node: spk,
+            })
+            .unwrap()
+        };
+        let mut total = 0;
+        for n in [1u64, 2, 3, 7, 64, 200, 1, 333] {
+            for _ in 0..n {
+                want.tick();
+            }
+            for s in &mut sims {
+                s.run(n);
+            }
+            total += n;
+            for (k, s) in sims.iter().enumerate() {
+                assert_eq!(s.tick_count(), total);
+                assert_eq!(
+                    s.mem(mem(s)),
+                    want.mem(mem(&want)),
+                    "variant {k} after {total} ticks"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn rings_match_on_every_variant_test() {
+    rings_match_on_every_backend();
+}
+
+#[test]
+fn the_reference_agrees_on_the_events() {
+    for (d, _) in [beeper(8, 4, 8), beeper(5, 2, 4), dac(6)] {
+        for seed in 0..3 {
+            crate::testkit::diff::check_design(&d, seed, 200, &Options::default())
+                .unwrap_or_else(|e| panic!("{e:?}"));
+        }
+    }
+}
+
+#[test]
+fn a_design_can_have_several_speakers_in_instances() {
+    // Two speakers, one inside an instance: each has its own ring.
+    let mut d = Design::new("top");
+    let child = d.add_definition("child");
+    {
+        let mut b = d.builder(child);
+        let clk = b.clock(6, 3, 0);
+        b.speaker(SpeakerMode::Level, 1, 6, &[Some(clk)]);
+    }
+    let r = d.root;
+    let mut b = d.builder(r);
+    let clk = b.clock(4, 2, 0);
+    let a = b.speaker(SpeakerMode::Level, 1, 6, &[Some(clk)]);
+    b.instance(child, &[]);
+    let inst = d
+        .root_def()
+        .nodes
+        .iter()
+        .find(|(_, n)| matches!(n.kind, NodeKind::Instance(_)))
+        .map(|(id, _)| id)
+        .unwrap();
+    let inner = d.defs[child]
+        .nodes
+        .keys()
+        .find(|k| matches!(d.defs[child].nodes[*k].kind, NodeKind::Speaker { .. }))
+        .unwrap();
+    let mut core = EngineCore::new(Options::default());
+    let ring = StreamRing::new(1024);
+    core.set_stream_sink(Some(ring.clone()));
+    core.set_stream_probes(vec![
+        StreamProbe {
+            path: vec![],
+            node: a,
+        },
+        StreamProbe {
+            path: vec![inst],
+            node: inner,
+        },
+    ]);
+    core.load(&d, 1);
+    core.step(48);
+    let start = Instant::now();
+    core.run(Duration::from_millis(50), &|| start.elapsed());
+    let mut per = [Vec::new(), Vec::new()];
+    let mut marks = Vec::new();
+    while let Some(m) = ring.pop() {
+        match m {
+            StreamMsg::Event {
+                stream,
+                tick,
+                value,
+            } => per[stream as usize].push((tick, value)),
+            StreamMsg::Mark { tick } => marks.push(tick),
+            _ => {}
+        }
+    }
+    assert_eq!(*marks.last().unwrap(), 48);
+    assert!(marks.windows(2).all(|w| w[0] <= w[1]));
+    // Period 4 high 2: edges at 0, 2, 4, ...; period 6 high 3: 0, 3, 6, ...
+    assert_eq!(
+        per[0],
+        (0..47u64)
+            .map(|k| (2 * k, u32::from(k % 2 == 0)))
+            .filter(|e| e.0 < 47)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        per[1],
+        (0..16u64)
+            .map(|k| (3 * k, u32::from(k % 2 == 0)))
+            .filter(|e| e.0 < 47)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn the_ring_passes_messages_between_threads_in_order() {
+    let ring = StreamRing::new(64);
+    let producer = {
+        let ring = ring.clone();
+        std::thread::spawn(move || {
+            let mut sent = 0u64;
+            let mut tick = 0u64;
+            while sent < 200_000 {
+                let batch: Vec<StreamMsg> = (0..5)
+                    .map(|k| StreamMsg::Event {
+                        stream: 3,
+                        tick: tick + k,
+                        value: (tick + k) as u32 & 0xFFFF,
+                    })
+                    .chain([StreamMsg::Mark { tick: tick + 5 }])
+                    .collect();
+                // A full ring drops the batch: the next one has later
+                // ticks, so order is what is checked, not completeness.
+                ring.push_all(&batch);
+                tick += 6;
+                sent += 1;
+            }
+        })
+    };
+    let mut last = None::<u64>;
+    let mut seen = 0u64;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !producer.is_finished() || !ring.is_empty() {
+        assert!(Instant::now() < deadline);
+        match ring.pop() {
+            Some(StreamMsg::Event {
+                stream,
+                tick,
+                value,
+            }) => {
+                assert_eq!(stream, 3);
+                assert_eq!(value, tick as u32 & 0xFFFF);
+                assert!(last.is_none_or(|l| tick > l), "{last:?} then {tick}");
+                last = Some(tick);
+                seen += 1;
+            }
+            Some(StreamMsg::Mark { tick }) => assert!(last.is_none_or(|l| tick > l)),
+            Some(other) => panic!("{other:?}"),
+            None => std::thread::yield_now(),
+        }
+    }
+    producer.join().unwrap();
+    assert!(seen > 0);
+}
+
+#[test]
+fn a_stalled_consumer_never_blocks_the_simulation() {
+    // A ring of 32 records that nobody reads, and a circuit that makes
+    // 100 000 events: the engine finishes at once, drops, and says so.
+    let (d, spk) = beeper(2, 1, 12);
+    let mut core = EngineCore::new(Options::default());
+    let ring = StreamRing::new(32);
+    core.set_stream_sink(Some(ring.clone()));
+    core.set_stream_probes(vec![StreamProbe {
+        path: vec![],
+        node: spk,
+    }]);
+    core.load(&d, 1);
+    core.set_rate(Rate::Unlimited);
+    let start = Instant::now();
+    let mut ran = 0;
+    while ran < 100_000 {
+        ran += core.run(Duration::from_millis(2), &|| start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(20), "it blocked");
+    }
+    assert!(ring.len() <= 32);
+    // What is in the ring is the oldest data, in order, untouched.
+    let mut last = 0;
+    while let Some(m) = ring.pop() {
+        if let StreamMsg::Event { tick, .. } = m {
+            assert!(tick >= last);
+            last = tick;
+        }
+    }
+    // The consumer is back: the next batch begins with the gap marker.
+    core.set_rate(Rate::Paused);
+    core.step(8);
+    core.run(Duration::from_millis(2), &|| start.elapsed());
+    assert!(matches!(ring.pop(), Some(StreamMsg::Lost { .. })));
+}
+
+#[test]
+fn an_engine_without_speakers_sends_nothing_and_a_sink_alone_is_inert() {
+    let (d, _) = beeper(2, 1, 6);
+    let mut core = EngineCore::new(Options::default());
+    let ring = StreamRing::new(64);
+    core.set_stream_sink(Some(ring.clone()));
+    core.load(&d, 1);
+    core.step(100);
+    let start = Instant::now();
+    core.run(Duration::from_millis(5), &|| start.elapsed());
+    assert!(ring.is_empty(), "no speaker registered: nothing is sent");
+    // A paced rate is published for `Follow` clocks.
+    core.set_rate(Rate::Hz(1000.0));
+    assert_eq!(ring.follow_hz(), 1000.0);
+    core.set_rate(Rate::Unlimited);
+    assert_eq!(ring.follow_hz(), 0.0);
+}
+
+#[test]
+fn a_reset_and_a_new_program_are_marked() {
+    let (d, spk) = beeper(8, 4, 8);
+    let mut core = EngineCore::new(Options::default());
+    let ring = StreamRing::new(1024);
+    core.set_stream_sink(Some(ring.clone()));
+    core.set_stream_probes(vec![StreamProbe {
+        path: vec![],
+        node: spk,
+    }]);
+    core.load(&d, 1);
+    let start = Instant::now();
+    let clock = || start.elapsed();
+    core.step(20);
+    core.run(Duration::from_millis(5), &clock);
+    core.reset();
+    core.step(10);
+    core.run(Duration::from_millis(5), &clock);
+    // The same program again (an edit that changed nothing here).
+    core.load(&d, 2);
+    core.step(10);
+    core.run(Duration::from_millis(5), &clock);
+    let mut kinds = Vec::new();
+    let mut after_reset = Vec::new();
+    let mut resets = 0;
+    while let Some(m) = ring.pop() {
+        match m {
+            StreamMsg::Restart { tick } => {
+                kinds.push(("restart", tick));
+                resets += 1;
+            }
+            StreamMsg::Event { tick, value, .. } if resets == 2 => after_reset.push((tick, value)),
+            _ => {}
+        }
+    }
+    // The sink was set before the first program (1: a program loaded),
+    // then the reset (2), then the new program (3).
+    assert_eq!(kinds.iter().filter(|k| k.1 == 0).count(), 2, "{kinds:?}");
+    assert_eq!(kinds.len(), 3, "{kinds:?}");
+    // After the reset the ticks start at 0 again.
+    assert_eq!(after_reset.first(), Some(&(0, 1)));
+}
+
+/// A stream state reading `spk` of `d` into `ring`.
+fn state_of(sim: &Sim, spk: NodeId, ring: &Arc<StreamRing>) -> StreamState {
+    let mut st = StreamState::default();
+    st.set_sink(Some(ring.clone()));
+    st.set_probes(
+        vec![StreamProbe {
+            path: vec![],
+            node: spk,
+        }],
+        Some(sim),
+    );
+    st
+}
+
+#[test]
+fn a_full_ring_drops_the_incoming_batch_and_sends_a_gap_marker_after() {
+    let (d, spk) = beeper(2, 1, 8);
+    let mut sim = sim_of(&d, SimOptions::default());
+    // Room for two batches of three events and a mark.
+    let ring = StreamRing::new(8);
+    let mut st = state_of(&sim, spk, &ring);
+    let batch = |sim: &mut Sim, st: &mut StreamState| {
+        sim.run(3);
+        st.drain(sim);
+    };
+    batch(&mut sim, &mut st);
+    batch(&mut sim, &mut st);
+    assert_eq!(ring.len(), 8);
+    // The third does not fit: it is dropped whole, and what is in the
+    // ring is not touched.
+    batch(&mut sim, &mut st);
+    assert_eq!((ring.len(), st.dropped_batches), (8, 1));
+    batch(&mut sim, &mut st);
+    assert_eq!((ring.len(), st.dropped_batches), (8, 2));
+    let mut got = Vec::new();
+    while let Some(m) = ring.pop() {
+        got.push(m);
+    }
+    let ev = |tick: u64| StreamMsg::Event {
+        stream: 0,
+        tick,
+        value: u32::from(tick % 2 == 0),
+    };
+    assert_eq!(
+        got,
+        vec![
+            ev(0),
+            ev(1),
+            ev(2),
+            StreamMsg::Mark { tick: 3 },
+            ev(3),
+            ev(4),
+            ev(5),
+            StreamMsg::Mark { tick: 6 },
+        ]
+    );
+    // Room again: the gap marker is first, at the first tick that
+    // follows; the dropped batches (ticks 6 to 11) are not sent later.
+    batch(&mut sim, &mut st);
+    let mut got = Vec::new();
+    while let Some(m) = ring.pop() {
+        got.push(m);
+    }
+    assert_eq!(
+        got,
+        vec![
+            StreamMsg::Lost { tick: 12 },
+            ev(12),
+            ev(13),
+            ev(14),
+            StreamMsg::Mark { tick: 15 },
+        ]
+    );
+    // One marker per gap, not one per batch.
+    batch(&mut sim, &mut st);
+    assert_eq!(ring.pop(), Some(ev(15)));
+}
+
+#[test]
+fn a_consumer_that_reads_in_bursts_sees_whole_records_in_order_and_the_gaps_marked() {
+    // The simulation runs flat out on its own thread into a small ring
+    // while this thread reads in bursts with pauses: it must see only
+    // whole, correct records, never out of order, with a marker for each
+    // gap and the circuit not slowed by the reader.
+    let (d, spk) = beeper(2, 1, 10);
+    let ring = StreamRing::new(256);
+    let worker = {
+        let ring = ring.clone();
+        std::thread::spawn(move || {
+            let mut core = EngineCore::new(Options::default());
+            core.set_stream_sink(Some(ring));
+            core.set_stream_probes(vec![StreamProbe {
+                path: vec![],
+                node: spk,
+            }]);
+            core.load(&d, 1);
+            core.set_rate(Rate::Unlimited);
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(400) {
+                core.run(Duration::from_millis(2), &|| start.elapsed());
+            }
+            core.tick_count()
+        })
+    };
+    let (mut events, mut marks, mut losts) = (0u64, 0u64, 0u64);
+    let mut last_tick = 0u64;
+    let mut after_lost = false;
+    let mut round = 0u64;
+    while !worker.is_finished() || !ring.is_empty() {
+        for _ in 0..(round % 7) * 40 {
+            let Some(m) = ring.pop() else { break };
+            match m {
+                StreamMsg::Event {
+                    stream,
+                    tick,
+                    value,
+                } => {
+                    assert_eq!(stream, 0);
+                    assert_eq!(value, u32::from(tick % 2 == 0), "a torn record at {tick}");
+                    assert!(tick >= last_tick, "{tick} after {last_tick}");
+                    last_tick = tick;
+                    events += 1;
+                    after_lost = false;
+                }
+                StreamMsg::Mark { tick } => {
+                    assert!(tick >= last_tick);
+                    last_tick = tick;
+                    marks += 1;
+                }
+                StreamMsg::Lost { tick } => {
+                    assert!(tick > last_tick, "a gap goes forward");
+                    assert!(!after_lost, "one marker per gap");
+                    after_lost = true;
+                    last_tick = tick;
+                    losts += 1;
+                }
+                // The program loads once, at tick 0.
+                StreamMsg::Restart { tick } => assert_eq!(tick, 0),
+                other => panic!("{other:?}"),
+            }
+        }
+        round += 1;
+        if round % 3 == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let ticks = worker.join().unwrap();
+    assert!(
+        ticks > 100_000,
+        "the simulation was not slowed: {ticks} ticks"
+    );
+    assert!(events > 0 && marks > 0, "{events} events, {marks} marks");
+    assert!(losts > 0, "a small ring and a slow reader lose data");
+}
+
+#[test]
+fn random_designs_with_speakers_match_the_reference_under_every_pass() {
+    use crate::testkit::diff;
+    let mut speakers = 0;
+    for (opts, name) in [
+        (Options::default(), "default"),
+        (Options::debug(), "debug"),
+        (Options::unoptimized(), "unoptimized"),
+    ] {
+        let n = diff::sweep(&diff::speaker_configs(), 60, 40, &opts);
+        assert_eq!(n, 120, "{name}");
+    }
+    for cfg in diff::speaker_configs() {
+        for seed in 0..20 {
+            let g = crate::testkit::generate(&crate::testkit::GenConfig {
+                seed,
+                ..cfg.clone()
+            });
+            speakers += g
+                .design
+                .defs
+                .values()
+                .flat_map(|d| d.nodes.values())
+                .filter(|n| matches!(n.kind, NodeKind::Speaker { .. }))
+                .count();
+        }
+    }
+    assert!(speakers > 40, "{speakers} speakers drawn");
+}
