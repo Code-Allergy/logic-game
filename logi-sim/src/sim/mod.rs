@@ -2194,6 +2194,11 @@ impl Sim {
         }
         let off = build_layout(&self.program, &self.options, false);
         debug_assert!(off.period == self.period && !off.folded && !off.spec.hooked);
+        // The watched nets' bodies are built again for the layout that
+        // runs; leaving them in the stash would pile up a set per reset.
+        if let Some(w) = self.watch.take() {
+            self.runs.truncate(w.base);
+        }
         self.stash = Some(Box::new(Stash {
             runs: std::mem::replace(&mut self.runs, off.runs),
             full: std::mem::replace(&mut self.full, off.full),

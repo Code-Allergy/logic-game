@@ -1537,6 +1537,37 @@ fn reset_restores_the_known_bits_folds() {
     }
 }
 
+/// An observed run, a ROM write and a reset, over and over: the bodies
+/// that settle the watched nets are built again each time, not piled up
+/// beside the ones a reset puts back.
+#[test]
+fn rom_writes_while_watching_do_not_pile_up_bodies() {
+    // Logic past the registers that the commits do not read, so the
+    // watched register's bodies leave some out.
+    let mut d = rom_flag();
+    let mut b = d.builder(d.root);
+    let x = b.input("y", 8);
+    let t = b.not(x);
+    b.output("t", t);
+    let p = Arc::new(compile(&d, &Options::default()).unwrap());
+    let rom = (0..p.mems.len() as u32)
+        .find(|&m| !p.mems[m as usize].writable)
+        .unwrap();
+    let root = p.ports.outputs[0].slot;
+    let mut sim = Sim::with_options(Arc::clone(&p), SimOptions::default());
+    let mut sizes = Vec::new();
+    for _ in 0..4 {
+        sim.run_observed(5, &[root], |_| {});
+        assert!(sim.watch.is_some() && sim.folded, "watched, folded");
+        sizes.push(sim.runs.len());
+        let w = sim.mem(rom)[0];
+        sim.set_mem_word(rom, 0, w ^ 1);
+        sim.run_observed(5, &[root], |_| {});
+        sim.reset();
+    }
+    assert!(sizes.windows(2).all(|w| w[0] == w[1]), "{sizes:?}");
+}
+
 /// A ROM write, then `install_jit(None)`, then a reset: the folded bodies
 /// come back and the `Sim` stays interpreted, as the caller chose.
 #[cfg(feature = "jit")]
