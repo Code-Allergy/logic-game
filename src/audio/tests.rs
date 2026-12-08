@@ -139,8 +139,11 @@ fn the_game_audio_boots_and_plays_without_a_device() {
     let loaded = |app: &App| {
         let bank = app.world().resource::<SoundBank>();
         let clips = app.world().resource::<Assets<SoundClip>>();
+        // Every file but the beds' (generated live; their files are
+        // previews the game does not load).
         SoundId::ALL
             .into_iter()
+            .filter(|id| !id.is_bed())
             .all(|id| bank.clip(id).is_some_and(|h| clips.get(h).is_some()))
     };
     while !loaded(&app) && Instant::now() < deadline {
@@ -164,6 +167,15 @@ fn the_game_audio_boots_and_plays_without_a_device() {
         return;
     }
     assert!(loaded(&app), "the sound files load");
+    {
+        let bank = app.world().resource::<SoundBank>();
+        assert!(
+            SoundId::ALL
+                .into_iter()
+                .all(|id| bank.clip(id).is_some() != id.is_bed()),
+            "every file but the beds' is asked for"
+        );
+    }
     let clip_seconds = {
         let bank = app.world().resource::<SoundBank>();
         let clips = app.world().resource::<Assets<SoundClip>>();
@@ -620,9 +632,11 @@ fn undo_and_redo_ask_for_their_sounds() {
     assert_eq!(send(&mut app, HistoryCommand::Redo), [SoundId::UndoEmpty]);
 }
 
-/// The bed of the screen plays as one looping voice, changes with the
+/// The bed of the screen plays as one generated voice, changes with the
 /// screen (the old one is stopped, the new one started) and goes under
-/// "Reduce sound". On a machine with no audio device, like the rest.
+/// "Reduce sound". On a machine with no audio device, like the rest. The
+/// beds need no file (they are generated), so this runs the same in a
+/// checkout without the LFS files.
 #[test]
 fn the_ambience_follows_the_screen() {
     use bevy::state::app::StatesPlugin;
@@ -635,21 +649,8 @@ fn the_ambience_follows_the_screen() {
         GameAudioPlugin,
     ))
     .init_state::<crate::GameState>();
-    let beds = [SoundId::TitleAmbience, SoundId::EditorRoomTone];
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let loaded = |app: &App| {
-        let bank = app.world().resource::<SoundBank>();
-        let clips = app.world().resource::<Assets<SoundClip>>();
-        beds.into_iter()
-            .all(|id| bank.clip(id).is_some_and(|h| clips.get(h).is_some()))
-    };
-    while !loaded(&app) && Instant::now() < deadline {
-        app.update();
-        std::thread::sleep(Duration::from_millis(5));
-    }
     let playing = |app: &App| app.world().resource::<Ambience>().playing();
-    // The looping voices (the title's arrival is a voice too, for a
-    // moment).
+    // The bed voices (the title's arrival is a voice too, for a moment).
     let voices = |app: &mut App| {
         let handles: Vec<_> = app
             .world_mut()
@@ -660,32 +661,18 @@ fn the_ambience_follows_the_screen() {
         let assets = app.world().resource::<Assets<Voice>>();
         handles
             .iter()
-            .filter(|h| assets.get(*h).is_some_and(|v| v.looped))
+            .filter(|h| assets.get(*h).is_some_and(Voice::is_bed))
             .count()
     };
-    let files_are_audio = beds
-        .into_iter()
-        .all(|id| asset_state(id, &id.def(), &assets_dir()) == AssetState::InSync);
-    if !files_are_audio {
-        eprintln!(
-            "note: the beds are Git LFS pointers (or missing) here: checking only that no \
-             bed starts and nothing panics"
-        );
-        for _ in 0..5 {
-            app.update();
-        }
-        assert_eq!(playing(&app), None);
-        assert_eq!(voices(&mut app), 0);
-        return;
-    }
     app.update();
-    // The title screen: its bed, one voice, looping.
+    // The title screen: its bed, one voice, generated (not a clip).
     assert_eq!(playing(&app), Some(SoundId::TitleAmbience));
     assert_eq!(voices(&mut app), 1);
     {
         let assets = app.world().resource::<Assets<Voice>>();
-        let (_, voice) = assets.iter().find(|(_, v)| v.looped).unwrap();
+        let (_, voice) = assets.iter().find(|(_, v)| v.is_bed()).unwrap();
         assert_eq!(voice.bus, Bus::Ambient);
+        assert!(!voice.looped, "not a looped clip");
         assert_eq!((voice.fade_in, voice.fade_out), (1.0, 1.0));
     }
     // It stays one voice.
@@ -700,7 +687,7 @@ fn the_ambience_follows_the_screen() {
         let assets = app.world().resource::<Assets<Voice>>();
         assets
             .iter()
-            .find(|(_, v)| v.looped)
+            .find(|(_, v)| v.is_bed())
             .unwrap()
             .1
             .stop
@@ -739,4 +726,107 @@ fn the_ambience_follows_the_screen() {
     app.update();
     assert_eq!(playing(&app), Some(SoundId::EditorRoomTone));
     assert_eq!(voices(&mut app), 1);
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// The clock: ticks of the running circuit.
+// ─────────────────────────────────────────────────────────────────────────
+
+/// The clock's voice follows the simulation: silent until it runs at a
+/// low rate, silent again when paused, with the toggle off or under
+/// "Reduce sound", and above the range.
+#[test]
+fn the_clock_follows_the_running_simulation_and_the_settings() {
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        SimulationRuntimePlugin {
+            runtime: SimRuntime::Threadless,
+        },
+        AssetPlugin::default(),
+        bevy_audio(),
+        GameAudioPlugin,
+    ));
+    app.update();
+    fn bridge(app: &mut App) -> Mut<'_, crate::sim::SimBridge> {
+        app.world_mut().resource_mut::<crate::sim::SimBridge>()
+    }
+    let rate = |app: &App| app.world().resource::<clock::Clock>().rate();
+    let voices = |app: &mut App| {
+        let handles: Vec<_> = app
+            .world_mut()
+            .query::<&AudioPlayer<Voice>>()
+            .iter(app.world())
+            .map(|player| player.0.clone())
+            .collect();
+        let assets = app.world().resource::<Assets<Voice>>();
+        handles
+            .iter()
+            .filter(|h| assets.get(*h).is_some_and(Voice::is_clock))
+            .count()
+    };
+    // Paused: silent, and no voice yet.
+    bridge(&mut app).pause();
+    bridge(&mut app).set_tick_rate(Some(10.0));
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(rate(&app), 0.0);
+    assert_eq!(voices(&mut app), 0);
+    // Running at 10 Hz: the rate is published, one voice (on the Circuit bus).
+    bridge(&mut app).resume();
+    app.update();
+    app.update();
+    assert_eq!(rate(&app), 10.0);
+    assert_eq!(voices(&mut app), 1);
+    {
+        let assets = app.world().resource::<Assets<Voice>>();
+        let (_, voice) = assets.iter().find(|(_, v)| v.is_clock()).unwrap();
+        assert_eq!(voice.bus, Bus::Circuit);
+    }
+    // A change of rate follows; the voice is the same one.
+    bridge(&mut app).set_tick_rate(Some(40.0));
+    app.update();
+    assert_eq!(rate(&app), 40.0);
+    // Above the range, and unlimited: silent.
+    bridge(&mut app).set_tick_rate(Some(5_000.0));
+    app.update();
+    assert_eq!(rate(&app), 0.0);
+    bridge(&mut app).set_tick_rate(None);
+    app.update();
+    assert_eq!(rate(&app), 0.0);
+    bridge(&mut app).set_tick_rate(Some(8.0));
+    app.update();
+    assert_eq!(rate(&app), 8.0);
+    // Paused again (a step has its own sound).
+    bridge(&mut app).pause();
+    app.update();
+    assert_eq!(rate(&app), 0.0);
+    bridge(&mut app).resume();
+    app.update();
+    assert_eq!(rate(&app), 8.0);
+    // The toggle.
+    app.world_mut()
+        .resource_mut::<AudioMixer>()
+        .settings
+        .clock_ticks = false;
+    app.update();
+    assert_eq!(rate(&app), 0.0);
+    app.world_mut()
+        .resource_mut::<AudioMixer>()
+        .settings
+        .clock_ticks = true;
+    app.update();
+    assert_eq!(rate(&app), 8.0);
+    // "Reduce sound".
+    app.world_mut().resource_mut::<AudioMixer>().settings.reduce = true;
+    app.update();
+    assert_eq!(rate(&app), 0.0);
+    app.world_mut().resource_mut::<AudioMixer>().settings.reduce = false;
+    app.update();
+    assert_eq!(rate(&app), 8.0);
+    // Never a request, never more than one voice, started once.
+    assert_eq!(voices(&mut app), 1);
+    assert_eq!(app.world().resource::<clock::Clock>().started, 1);
+    assert_eq!(stats(&app).played + stats(&app).skipped(), 0);
 }

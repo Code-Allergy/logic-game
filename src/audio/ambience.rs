@@ -1,4 +1,4 @@
-//! The background beds: one looping voice at a time on the Ambient bus,
+//! The background beds: one endless voice at a time on the Ambient bus,
 //! chosen by where the player is, crossfaded when that changes.
 //!
 //! A bed is not a request ([`PlaySound`](super::PlaySound) refuses one):
@@ -6,9 +6,10 @@
 //! should be playing ([`wanted_bed`]) and, when it is not the one that
 //! is, tells the playing one to stop (it fades out over [`BED_FADE`]
 //! seconds and ends) and starts the wanted one (fading in over as long):
-//! a crossfade. The voice is the player's [`Voice`] with its loop flag
-//! set, so it follows the Ambient bus's volume and mute and the window's
-//! focus live, like any other voice.
+//! a crossfade. The voice is the player's [`Voice`] with the bed's
+//! generator as its source ([`Voice::bed`], `bed::BedGen`: generated
+//! live, never a loop), so it follows the Ambient bus's volume and mute
+//! and the window's focus live, like any other voice.
 //!
 //! No bed plays under "Reduce sound", nor before the browser has allowed
 //! sound (it starts, fading in, once the player has clicked or pressed a
@@ -21,14 +22,14 @@ use bevy::audio::{AudioPlayer, PlaybackSettings};
 use bevy::prelude::*;
 
 use super::mix::AudioSettings;
-use super::player::{AudioGate, AudioMixer, DESPAWN_GRACE, SoundBank, SoundClip, Voice};
+use super::player::{AudioGate, AudioMixer, DESPAWN_GRACE, SoundBank, Voice};
 use super::sounds::SoundId;
 use crate::GameState;
 
 /// Seconds a bed takes to fade in, and to fade out once it is stopped.
 pub const BED_FADE: f32 = 1.0;
 
-/// The bed of a screen: the title's hum on the title screen and on the
+/// The bed of a screen: the title's drone on the title screen and on the
 /// demo map (a menu like it), the room tone in the editor, none
 /// elsewhere.
 pub fn bed_of(state: &GameState) -> Option<SoundId> {
@@ -105,7 +106,6 @@ pub fn ambience_system(
     mixer: Res<AudioMixer>,
     gate: Res<AudioGate>,
     mut ambience: ResMut<Ambience>,
-    clips: Option<Res<Assets<SoundClip>>>,
     mut voices: Option<ResMut<Assets<Voice>>>,
     mut commands: Commands,
 ) {
@@ -127,16 +127,14 @@ pub fn ambience_system(
     let Some(id) = ambience.change(now, wanted) else {
         return;
     };
-    // Its file may still be loading: it starts when it is there.
-    let (Some(clip), Some(voices)) = (
-        bank.usable_clip(id, clips.as_deref()),
-        voices.as_deref_mut(),
-    ) else {
+    // Nothing to play it on (no audio plugin), or not a bed after all:
+    // asked again next frame.
+    let (Some(recipe), Some(voices)) = (bank.def(id).bed(), voices.as_deref_mut()) else {
         return;
     };
     let stop = Arc::new(AtomicBool::new(false));
     let voice = voices.add(Voice::bed(
-        clip.clone(),
+        recipe.clone(),
         bank.def(id).bus,
         BED_FADE,
         mixer.live().clone(),

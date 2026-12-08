@@ -1126,6 +1126,12 @@ impl SimBridge {
         self.running
     }
 
+    /// The tick rate the simulation is asked to run at while running, in
+    /// Hz; `None` for unlimited.
+    pub fn tick_rate(&self) -> Option<f64> {
+        self.tick_rate
+    }
+
     pub fn set_running(&mut self, running: bool) {
         self.running = running;
         self.apply_rate();

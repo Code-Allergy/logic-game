@@ -3,7 +3,8 @@
 //! that turn requests into voices.
 //!
 //! A voice is a Bevy audio entity (`AudioPlayer<Voice>`). Its samples
-//! come from [`VoiceDecoder`], which reads the shared clip and applies
+//! come from [`VoiceDecoder`], which reads the shared clip (or, for a
+//! bed, runs its generator, [`BedGen`]) and applies
 //! the play's own gain and pan, then the live gain of its bus and the
 //! focus ([`LiveMix`]), smoothed per sample: volume changes, mutes and
 //! losing the focus reach a voice that is already playing, without a
@@ -18,6 +19,8 @@ use bevy::asset::{AssetLoader, LoadContext, io::Reader};
 use bevy::audio::{AudioPlayer, Decodable, PlaybackSettings, Source};
 use bevy::prelude::*;
 
+use super::bed::{BedGen, BedRecipe};
+use super::clock::{ClockGen, ClockKit};
 use super::mix::{AudioSettings, GainSmoother, LiveMix, pan_gains};
 use super::policy::{Decision, VoiceId, VoicePolicy, vary};
 use super::sounds::{Bus, SoundDef, SoundId};
@@ -168,7 +171,9 @@ impl AssetLoader for SoundClipLoader {
 #[derive(Resource)]
 pub struct SoundBank {
     defs: Vec<SoundDef>,
-    clips: Vec<Handle<SoundClip>>,
+    /// By [`SoundId::index`]; `None` for a bed (generated, no file to
+    /// load).
+    clips: Vec<Option<Handle<SoundClip>>>,
 }
 
 impl Default for SoundBank {
@@ -192,9 +197,9 @@ impl SoundBank {
     }
 
     /// The handle of the sound's file, once [`load_sounds_system`] has
-    /// run.
+    /// run; never for a bed (whose file is only a preview).
     pub fn clip(&self, id: SoundId) -> Option<&Handle<SoundClip>> {
-        self.clips.get(id.index())
+        self.clips.get(id.index())?.as_ref()
     }
 
     /// The sound's samples, once its file is loaded and if it is audio.
@@ -208,11 +213,13 @@ impl SoundBank {
 }
 
 /// Ask the asset server for every sound's file (at start-up; each file
-/// is read once and its samples shared by every play).
+/// is read once and its samples shared by every play). Not the beds':
+/// they are generated live, and their files are previews for the report
+/// (on the web, two fewer files to download).
 pub fn load_sounds_system(mut bank: ResMut<SoundBank>, assets: Res<AssetServer>) {
     bank.clips = SoundId::ALL
         .into_iter()
-        .map(|id| assets.load(id.asset_path()))
+        .map(|id| (!id.is_bed()).then(|| assets.load(id.asset_path())))
         .collect();
 }
 
@@ -458,10 +465,24 @@ impl SoundPlayer {
 /// How long a stolen voice takes to fade out, in seconds.
 pub const STEAL_FADE: f32 = 0.005;
 
-/// One play of a clip: what Bevy's audio plays.
+/// Where a voice's samples come from.
+#[derive(Clone)]
+pub enum VoiceSource {
+    /// A loaded file (a one-shot; round and round when the voice is
+    /// `looped`).
+    Clip(SoundClip),
+    /// A bed, generated live from its recipe at [`SAMPLE_RATE`]: it has
+    /// no end and never repeats ([`BedGen`]).
+    Bed(BedRecipe),
+    /// The simulation's clock: clicks and chatter made live at the rate
+    /// the game publishes ([`ClockGen`]); silent while it is 0.
+    Clock(ClockKit),
+}
+
+/// One play of a sound: what Bevy's audio plays.
 #[derive(Asset, TypePath, Clone)]
 pub struct Voice {
-    pub clip: SoundClip,
+    pub source: VoiceSource,
     pub bus: Bus,
     /// The play's own gain.
     pub gain: f32,
@@ -469,9 +490,10 @@ pub struct Voice {
     pub live: Arc<LiveMix>,
     /// Set to fade the voice out and end it.
     pub stop: Arc<AtomicBool>,
-    /// Play the clip round and round until stopped: its last frame is
-    /// followed by its first with nothing between (a bed, whose file is
-    /// made to wrap: `SoundSpec::looped`).
+    /// Play a clip round and round until stopped: its last frame is
+    /// followed by its first with nothing between. No sound of the game
+    /// uses it now (the beds are generated, [`VoiceSource::Bed`]); a
+    /// generated source has no end anyway.
     pub looped: bool,
     /// Seconds over which the voice fades in from silence (0: it starts
     /// at once, the sound's own attack is its fade-in).
@@ -492,7 +514,7 @@ impl Voice {
         stop: Arc<AtomicBool>,
     ) -> Self {
         Self {
-            clip,
+            source: VoiceSource::Clip(clip),
             bus,
             gain,
             pan,
@@ -504,21 +526,47 @@ impl Voice {
         }
     }
 
-    /// `clip` round and round on `bus`, fading in over `fade` seconds
-    /// and out over as long once `stop` is set.
+    /// The bed of `recipe`, generated live on `bus`, fading in over
+    /// `fade` seconds and out over as long once `stop` is set.
     pub fn bed(
-        clip: SoundClip,
+        recipe: BedRecipe,
         bus: Bus,
         fade: f32,
         live: Arc<LiveMix>,
         stop: Arc<AtomicBool>,
     ) -> Self {
         Self {
-            looped: true,
+            source: VoiceSource::Bed(recipe),
             fade_in: fade,
             fade_out: fade,
-            ..Self::one_shot(clip, bus, 1.0, 0.0, live, stop)
+            ..Self::one_shot(SoundClip::silent(), bus, 1.0, 0.0, live, stop)
         }
+    }
+
+    /// The clock's voice: endless like a bed, and silent until the game
+    /// gives it a rate ([`ClockControl`](super::clock::ClockControl)).
+    pub fn clock(kit: ClockKit, bus: Bus, live: Arc<LiveMix>) -> Self {
+        Self {
+            source: VoiceSource::Clock(kit),
+            ..Self::one_shot(
+                SoundClip::silent(),
+                bus,
+                1.0,
+                0.0,
+                live,
+                Arc::new(AtomicBool::new(false)),
+            )
+        }
+    }
+
+    /// Whether it is the clock's.
+    pub fn is_clock(&self) -> bool {
+        matches!(self.source, VoiceSource::Clock(_))
+    }
+
+    /// Whether it is a bed (generated, endless).
+    pub fn is_bed(&self) -> bool {
+        matches!(self.source, VoiceSource::Bed(_))
     }
 }
 
@@ -530,9 +578,69 @@ impl Decodable for Voice {
     }
 }
 
-/// The samples of a [`Voice`]: stereo, at the clip's rate.
+/// Where a decoder's frames come from.
+enum Frames {
+    Clip {
+        clip: SoundClip,
+        /// The next frame of the clip.
+        at: usize,
+        looped: bool,
+    },
+    Bed(Box<BedGen>),
+    Clock(Box<ClockGen>),
+}
+
+impl Frames {
+    /// The next stereo frame of the source, or `None` at its end.
+    #[inline]
+    fn next(&mut self) -> Option<(f32, f32)> {
+        match self {
+            Frames::Clip { clip, at, looped } => {
+                let frames = clip.frames();
+                if *at >= frames {
+                    if !*looped || frames == 0 {
+                        return None;
+                    }
+                    // A loop: the frame after the last is the first.
+                    *at = 0;
+                }
+                let frame = if clip.channels >= 2 {
+                    let i = *at * usize::from(clip.channels);
+                    (clip.samples[i], clip.samples[i + 1])
+                } else {
+                    let s = clip.samples[*at];
+                    (s, s)
+                };
+                *at += 1;
+                Some(frame)
+            }
+            Frames::Bed(generator) => Some(generator.next_frame()),
+            Frames::Clock(generator) => Some(generator.next_frame()),
+        }
+    }
+
+    fn sample_rate(&self) -> u32 {
+        match self {
+            Frames::Clip { clip, .. } => clip.sample_rate,
+            Frames::Bed(generator) => generator.sample_rate(),
+            Frames::Clock(generator) => generator.sample_rate(),
+        }
+    }
+
+    /// How long it plays, `None` for ever.
+    fn duration(&self) -> Option<Duration> {
+        match self {
+            Frames::Clip { clip, looped, .. } => {
+                (!*looped).then(|| Duration::from_secs_f32(clip.seconds()))
+            }
+            Frames::Bed(_) | Frames::Clock(_) => None,
+        }
+    }
+}
+
+/// The samples of a [`Voice`]: stereo, at the source's rate.
 pub struct VoiceDecoder {
-    clip: SoundClip,
+    frames: Frames,
     bus: Bus,
     live: Arc<LiveMix>,
     stop: Arc<AtomicBool>,
@@ -541,13 +649,15 @@ pub struct VoiceDecoder {
     smoother: GainSmoother,
     /// The live gain's target, read every [`Self::POLL`] frames.
     target: f32,
-    frame: usize,
+    /// Frames played so far (for the poll).
+    tick: usize,
     /// The right sample of the current frame, waiting to go out.
     pending: Option<f32>,
     /// Frames left of the fade-out once stopped.
     fade_left: Option<usize>,
     fade_frames: usize,
-    looped: bool,
+    /// The voice has ended: nothing more comes.
+    ended: bool,
     /// Frames played so far, counted up to the end of the fade-in.
     played: usize,
     fade_in_frames: usize,
@@ -560,9 +670,18 @@ impl VoiceDecoder {
     pub fn new(voice: &Voice) -> Self {
         let (left, right) = pan_gains(voice.pan);
         let target = voice.live.target(voice.bus);
-        let rate = voice.clip.sample_rate.max(1);
+        let frames = match &voice.source {
+            VoiceSource::Clip(clip) => Frames::Clip {
+                clip: clip.clone(),
+                at: 0,
+                looped: voice.looped,
+            },
+            VoiceSource::Bed(recipe) => Frames::Bed(Box::new(recipe.generator())),
+            VoiceSource::Clock(kit) => Frames::Clock(Box::new(ClockGen::new(kit))),
+        };
+        let rate = frames.sample_rate().max(1);
         Self {
-            clip: voice.clip.clone(),
+            frames,
             bus: voice.bus,
             live: voice.live.clone(),
             stop: voice.stop.clone(),
@@ -570,11 +689,11 @@ impl VoiceDecoder {
             right: right * voice.gain,
             smoother: GainSmoother::new(target, rate),
             target,
-            frame: 0,
+            tick: 0,
             pending: None,
             fade_left: None,
             fade_frames: ((voice.fade_out.max(0.0) * rate as f32) as usize).max(1),
-            looped: voice.looped,
+            ended: false,
             played: 0,
             fade_in_frames: (voice.fade_in.max(0.0) * rate as f32) as usize,
         }
@@ -588,23 +707,24 @@ impl Iterator for VoiceDecoder {
         if let Some(right) = self.pending.take() {
             return Some(right);
         }
-        if self.frame >= self.clip.frames() {
-            if !self.looped || self.clip.frames() == 0 {
-                return None;
-            }
-            // A loop: the frame after the last is the first.
-            self.frame = 0;
+        if self.ended {
+            return None;
         }
-        if self.frame.is_multiple_of(Self::POLL) {
+        let Some((l, r)) = self.frames.next() else {
+            self.ended = true;
+            return None;
+        };
+        if self.tick.is_multiple_of(Self::POLL) {
             self.target = self.live.target(self.bus);
             if self.fade_left.is_none() && self.stop.load(Ordering::Relaxed) {
                 self.fade_left = Some(self.fade_frames);
             }
         }
+        self.tick += 1;
         let mut gain = self.smoother.next(self.target);
         if let Some(left) = &mut self.fade_left {
             if *left == 0 {
-                self.frame = self.clip.frames();
+                self.ended = true;
                 return None;
             }
             *left -= 1;
@@ -614,14 +734,6 @@ impl Iterator for VoiceDecoder {
             gain *= self.played as f32 / self.fade_in_frames as f32;
             self.played += 1;
         }
-        let (l, r) = if self.clip.channels >= 2 {
-            let at = self.frame * usize::from(self.clip.channels);
-            (self.clip.samples[at], self.clip.samples[at + 1])
-        } else {
-            let s = self.clip.samples[self.frame];
-            (s, s)
-        };
-        self.frame += 1;
         self.pending = Some((r * self.right * gain).clamp(-1.0, 1.0));
         Some((l * self.left * gain).clamp(-1.0, 1.0))
     }
@@ -637,11 +749,11 @@ impl Source for VoiceDecoder {
     }
 
     fn sample_rate(&self) -> NonZero<u32> {
-        NonZero::new(self.clip.sample_rate).unwrap_or(NonZero::<u32>::MIN)
+        NonZero::new(self.frames.sample_rate()).unwrap_or(NonZero::<u32>::MIN)
     }
 
     fn total_duration(&self) -> Option<Duration> {
-        (!self.looped).then(|| Duration::from_secs_f32(self.clip.seconds()))
+        self.frames.duration()
     }
 }
 
@@ -950,12 +1062,32 @@ mod tests {
         assert_eq!(empty.decoder().next(), None);
     }
 
+    /// `clip` round and round on the Ambient bus, fading in over `fade`
+    /// seconds and out over as long once `stop` is set (what a bed was
+    /// when beds were files: the fades are the decoder's, whatever the
+    /// source).
+    fn faded_loop(
+        clip: SoundClip,
+        fade: f32,
+        live: &Arc<LiveMix>,
+        stop: &Arc<AtomicBool>,
+    ) -> Voice {
+        Voice {
+            bus: Bus::Ambient,
+            looped: true,
+            fade_in: fade,
+            fade_out: fade,
+            stop: stop.clone(),
+            ..voice(clip, live)
+        }
+    }
+
     #[test]
-    fn a_bed_fades_in_and_out_and_ends_when_stopped() {
+    fn a_looped_voice_fades_in_and_out_and_ends_when_stopped() {
         let live = LiveMix::shared();
         let stop = Arc::new(AtomicBool::new(false));
         // A one-second clip of a constant 0.5, faded over half a second.
-        let bed = Voice::bed(clip(44_100), Bus::Ambient, 0.5, live.clone(), stop.clone());
+        let bed = faded_loop(clip(44_100), 0.5, &live, &stop);
         assert!(bed.looped);
         let mut decoder = bed.decoder();
         let rise = lefts(&mut decoder, 22_050);
@@ -983,8 +1115,7 @@ mod tests {
         assert!(fall.last().unwrap().abs() < 1e-4, "to silence");
         // Stopped while still fading in: down from where it was.
         let stop = Arc::new(AtomicBool::new(false));
-        let mut decoder =
-            Voice::bed(clip(44_100), Bus::Ambient, 0.5, live.clone(), stop.clone()).decoder();
+        let mut decoder = faded_loop(clip(44_100), 0.5, &live, &stop).decoder();
         let rise = lefts(&mut decoder, 4096);
         stop.store(true, Ordering::Relaxed);
         let fall: Vec<f32> = decoder.step_by(2).collect();
@@ -995,15 +1126,93 @@ mod tests {
             volume: [1.0, 1.0, 1.0, 0.5, 1.0],
             ..AudioSettings::default()
         });
-        let mut quiet = Voice::bed(
-            clip(44_100),
+        let mut quiet =
+            faded_loop(clip(44_100), 0.0, &live, &Arc::new(AtomicBool::new(false))).decoder();
+        assert!((lefts(&mut quiet, 100)[99] - 0.125).abs() < 1e-6);
+    }
+
+    /// A bed's voice is its generator, sample for sample, under the
+    /// fades: up from silence over the fade, then the generator as it
+    /// is, for as long as it plays; once stopped, down to silence over
+    /// the fade and the end. Both sides, each its own.
+    #[test]
+    fn a_generated_bed_fades_in_plays_on_and_stops_on_the_flag() {
+        let recipe = SoundId::EditorRoomTone.def().bed().unwrap().clone();
+        let live = LiveMix::shared();
+        live.apply(&AudioSettings {
+            volume: [1.0; Bus::COUNT],
+            ..AudioSettings::default()
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let bed = Voice::bed(
+            recipe.clone(),
+            Bus::Ambient,
+            0.5,
+            live.clone(),
+            stop.clone(),
+        );
+        assert!(bed.is_bed());
+        let mut decoder = bed.decoder();
+        assert_eq!(decoder.channels().get(), 2);
+        assert_eq!(decoder.sample_rate().get(), SAMPLE_RATE);
+        assert_eq!(decoder.total_duration(), None, "it has no end");
+        let mut reference = recipe.generator();
+        let fade = 22_050;
+        // Ten seconds: the fade-in, then the bed at full level.
+        let mut sides_differ = false;
+        for i in 0..441_000 {
+            let (l, r) = reference.next_frame();
+            let ramp = (i as f32 / fade as f32).min(1.0);
+            let (got_l, got_r) = (decoder.next().unwrap(), decoder.next().unwrap());
+            assert!(
+                (got_l - l * ramp).abs() < 1e-6,
+                "frame {i}: {got_l} for {}",
+                l * ramp
+            );
+            assert!((got_r - r * ramp).abs() < 1e-6, "frame {i}");
+            sides_differ |= (l - r).abs() > 1e-3;
+        }
+        assert!(sides_differ, "left and right are not one signal");
+        // Stopped: it fades to silence over the same half second (from
+        // the next poll on) and ends.
+        stop.store(true, Ordering::Relaxed);
+        let rest: Vec<f32> = decoder.collect();
+        let frames = rest.len() / 2;
+        assert!(
+            (fade..=fade + VoiceDecoder::POLL).contains(&frames),
+            "{frames}"
+        );
+        let mut envelope_was = 1.0f32;
+        for (i, pair) in rest.as_chunks::<2>().0.iter().enumerate() {
+            let (l, r) = reference.next_frame();
+            // The fade's level at this frame, read back from the output.
+            if l.abs() > 1e-2 {
+                let level = pair[0] / l;
+                assert!(
+                    level <= envelope_was + 1e-3 && level >= -1e-3,
+                    "frame {i}: {level}"
+                );
+                envelope_was = level;
+            }
+            assert!(pair[1].abs() <= r.abs() + 1e-6, "frame {i}");
+        }
+        assert!(rest[rest.len() - 2].abs() < 1e-3 && rest[rest.len() - 1].abs() < 1e-3);
+        // Its bus's gain reaches it live, like any voice.
+        let live = LiveMix::shared();
+        live.set_focused(false);
+        let mut muted = Voice::bed(
+            recipe,
             Bus::Ambient,
             0.0,
-            live.clone(),
+            live,
             Arc::new(AtomicBool::new(false)),
         )
         .decoder();
-        assert!((lefts(&mut quiet, 100)[99] - 0.125).abs() < 1e-6);
+        let late: Vec<f32> = (0..20_000)
+            .filter_map(|_| muted.next())
+            .skip(10_000)
+            .collect();
+        assert!(late.iter().all(|s| s.abs() < 1e-4), "unfocused: silent");
     }
 
     #[test]

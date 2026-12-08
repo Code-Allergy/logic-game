@@ -1,6 +1,6 @@
 //! Candidates for the interface and the title screen: buttons, panels,
-//! toasts, the menu, sliders, toggles, the title's arrival and the two
-//! looping beds. Each sound has a clean electronic variant (sines, small
+//! toasts, the menu, sliders, toggles and the title's arrival (the beds
+//! are in `beds`). Each sound has a clean electronic variant (sines, small
 //! intervals) and a tactile one (filtered noise, soft knocks).
 //!
 //! The key is A (A3 220, E4 330, A4 440, C#5 554, E5 659, A5 880), so the
@@ -67,49 +67,9 @@ fn spec(gain: f32, layers: Vec<Layer>) -> SoundSpec {
     SoundSpec::new(layers).gain(gain)
 }
 
-/// A steady bed layer for a loop: full level all the way (no attack or
-/// release), so the loop crossfade joins like with like.
-fn bed_noise(seed: u32, cutoff: f32, len: f32, gain: f32) -> Layer {
-    Layer::new(
-        Wave::Noise { seed },
-        Sweep::fixed(1.0),
-        Envelope::Adsr {
-            attack: 0.0,
-            decay: 0.0,
-            sustain: 1.0,
-            release: 0.0,
-        },
-        len,
-    )
-    .gain(gain)
-    .filter(Filter::LowPass(cutoff))
-}
-
-fn bed_tone(hz: f32, len: f32, gain: f32) -> Layer {
-    Layer::new(
-        Wave::Sine,
-        Sweep::fixed(hz),
-        Envelope::Adsr {
-            attack: 0.0,
-            decay: 0.0,
-            sustain: 1.0,
-            release: 0.0,
-        },
-        len,
-    )
-    .gain(gain)
-}
-
-/// Beds: `KEEP` seconds of loop, plus `OVERLAP` that is folded onto the
-/// start. Every tone is a whole number of cycles in `KEEP`.
-const KEEP: f32 = 6.0;
-const OVERLAP: f32 = 0.5;
-const BED: f32 = KEEP + OVERLAP;
-
 pub fn candidates() -> Vec<Candidate> {
     use SoundClass::*;
-    let c =
-        |name: &'static str, class: SoundClass, spec: SoundSpec| Candidate { name, class, spec };
+    let c = Candidate::spec;
     vec![
         // ---- buttons ----
         c(
@@ -541,123 +501,5 @@ pub fn candidates() -> Vec<Candidate> {
                 ],
             ),
         ),
-        // ---- beds ----
-        c(
-            "title_ambience.air",
-            Ambient,
-            spec(
-                0.127,
-                vec![
-                    bed_noise(91, 500.0, BED, 1.0),
-                    bed_noise(92, 2500.0, BED, 0.25),
-                ],
-            )
-            .looped(OVERLAP),
-        ),
-        c(
-            "title_ambience.hum",
-            Ambient,
-            spec(
-                0.132,
-                vec![
-                    bed_noise(93, 300.0, BED, 0.5),
-                    bed_tone(100.0, BED, 0.8),
-                    bed_tone(150.0, BED, 0.4),
-                    bed_tone(200.0, BED, 0.15),
-                ],
-            )
-            .looped(OVERLAP),
-        ),
-        c(
-            "title_ambience.drift",
-            Ambient,
-            spec(
-                0.129,
-                vec![
-                    bed_noise(94, 400.0, BED, 0.5),
-                    bed_tone(110.0, BED, 0.8),
-                    bed_tone(110.5, BED, 0.3),
-                    bed_tone(165.0, BED, 0.3),
-                    bed_tone(165.5, BED, 0.1),
-                ],
-            )
-            .looped(OVERLAP),
-        ),
-        c(
-            "editor_room_tone.fan",
-            Ambient,
-            spec(
-                0.117,
-                vec![
-                    bed_noise(95, 700.0, BED, 1.0),
-                    bed_noise(96, 150.0, BED, 1.0),
-                ],
-            )
-            .looped(OVERLAP),
-        ),
-        c(
-            "editor_room_tone.hum",
-            Ambient,
-            spec(
-                0.112,
-                vec![
-                    bed_noise(97, 250.0, BED, 0.3),
-                    bed_tone(120.0, BED, 0.8),
-                    bed_tone(240.0, BED, 0.25),
-                    bed_tone(360.0, BED, 0.08),
-                ],
-            )
-            .looped(OVERLAP),
-        ),
-        c(
-            "editor_room_tone.air",
-            Ambient,
-            spec(
-                0.101,
-                vec![
-                    bed_noise(98, 1500.0, BED, 0.7),
-                    bed_noise(99, 200.0, BED, 0.8),
-                    bed_tone(100.0, BED, 0.08),
-                ],
-            )
-            .looped(OVERLAP),
-        ),
     ]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::audio::synth::{SAMPLE_RATE, render};
-
-    #[test]
-    fn beds_loop_without_a_seam() {
-        for cand in candidates()
-            .into_iter()
-            .filter(|c| c.class == SoundClass::Ambient)
-        {
-            let x = render(&cand.spec, SAMPLE_RATE);
-            let seconds = x.len() as f32 / SAMPLE_RATE as f32;
-            assert!((4.0..=8.0).contains(&seconds), "{}: {seconds}s", cand.name);
-            // The step from the last sample to the first (the seam) is
-            // no bigger than the steps inside the bed.
-            let steps: Vec<f32> = x.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
-            let biggest = steps.iter().cloned().fold(0.0, f32::max);
-            let seam = (x[0] - x[x.len() - 1]).abs();
-            assert!(
-                seam <= biggest,
-                "{}: seam {seam}, biggest step {biggest}",
-                cand.name
-            );
-            // And the level just before the seam is that just after it.
-            let rms = |s: &[f32]| (s.iter().map(|v| v * v).sum::<f32>() / s.len() as f32).sqrt();
-            let k = SAMPLE_RATE as usize / 4;
-            let (end, start) = (rms(&x[x.len() - k..]), rms(&x[..k]));
-            assert!(
-                (end / start).ln().abs() < 0.2,
-                "{}: level before the seam {end}, after {start}",
-                cand.name
-            );
-        }
-    }
 }

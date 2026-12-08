@@ -2,7 +2,8 @@
 
 The game's sounds and the plumbing they go through: 40 sounds picked from
 the candidates and wired to what the player does (see
-[The sounds](#the-sounds)), two looping beds, and the volume preview.
+[The sounds](#the-sounds)), two background beds generated live (never a
+loop), and the volume preview.
 Three placeholders from before (`UiClick`, `Confirm`, `Error`) are still
 registered and nothing in the game plays them.
 
@@ -38,7 +39,8 @@ any system:  PlaySound { id, bus, gain, pitch, pan }
 | `src/audio/candidates/` | Every variant of every sound as a named spec (`<sound>.<label>`); a sound of the game is one of them, picked. |
 | `src/audio/cues.rs` | How the game asks: `Sfx` (the system parameter), the capped cascade of a delete of many parts, the title's cues. |
 | `src/audio/ui_sounds.rs` | The egui interface's clicks, hovers, toggles and slider ticks, from the shared widgets and egui's output events. |
-| `src/audio/ambience.rs` | The looping bed of the screen, crossfaded. |
+| `src/audio/ambience.rs` | The bed of the screen, crossfaded. |
+| `src/audio/bed.rs` | The beds' generator: `BedRecipe` (noise bands and tones, with slow drift), `BedGen` (endless stereo samples), the preview render. |
 | `src/audio/wav.rs` | The WAV writer (16-bit PCM) and reader, and Git LFS pointer detection. |
 | `src/audio/mix.rs` | `AudioSettings`, the bus gain math, the live gains the voices read (`LiveMix`), gain smoothing, pan. |
 | `src/audio/policy.rs` | The anti-fatigue policy (`VoicePolicy`) and the random variation. |
@@ -84,13 +86,19 @@ The size of the web build is in the pull request that added this.
 
 The game plays `assets/audio/<class>/<name>.wav`
 (`SoundId::asset_path`): 16-bit PCM, mono, 44.1 kHz. The files are in Git
-LFS (`.gitattributes` tracks `*.wav`).
+LFS (`.gitattributes` tracks `*.wav`). The two beds are the exception:
+they are generated while they play (see [Beds](#beds)), and their files
+are 20-second stereo previews of the generator, for the report and the
+audition page. The game does not load them.
 
-A registered sound is one of two things (`SoundSource`):
+A registered sound is one of three things (`SoundSource`):
 
 * `Spec(SoundSpec)`: its file is **baked** from the spec. The spec is the
   source; the file is a build product that is committed so the game (and
   the web build) need no synthesis at run time.
+* `Bed(BedRecipe)`: a bed. It plays from its recipe; its file is baked
+  from the recipe too (`bed::render_preview`: the first 20 s, faded in
+  and out over 1 s), so the same test keeps it in step.
 * `File`: a recorded or hand-made file with no spec. The reader takes 8,
   16, 24 and 32-bit PCM and 32-bit float WAV, mono or stereo, at any
   sample rate.
@@ -160,6 +168,10 @@ target). `ui_confirm` and `error` sounds are kept by "Reduce sound".
 | `menu_hover` | The pointer comes onto a title-menu button | `title::main_menu_hover_sound` | Interface | ui_tick |
 | `menu_click` | The title's Theme button | `title::main_menu_activate` | Interface | ui_tick |
 | `menu_back` | The title's Exit; the demo map's Back (and `Esc` there) | `title::main_menu_activate`; `demo_map_system` | Interface | ui_tick |
+| `clock_tick`, `clock_tock` | The simulation running at up to 15 ticks a second: one click a tick, tick and tock alternating (see [The clock](#the-clock)) | `clock::clock_system` | Circuit | circuit |
+| `relay_chatter` | One grain of the chatter heard from 15 to 100 ticks a second | same | Circuit | circuit |
+| `check_pass` | The player pressed **Check** on a challenge and it passed | `challenge::record_check` | Interface | reward |
+| `check_fail` | The player pressed **Check** and it did not pass (gentle, not the error toast) | same | Interface | reward |
 | `title_ambience` | Bed of the title screen and the demo map | `ambience` | Ambient | ambient |
 | `editor_room_tone` | Bed of the editor | `ambience` | Ambient | ambient |
 | `preview` | A volume slider is let go (on that slider's bus) | the Sound section | Interface | ui_confirm |
@@ -212,18 +224,129 @@ a cascade of `min(n, 5)` hits of `part_delete_many`, 55 ms apart, each 1.5
 semitones lower and a little quieter (`cues::delete_cascade`). 500 parts
 make 5 hits. A new cascade replaces one still playing out.
 
+### The clock
+
+`clock.rs`. A simulation running at a low rate ticks like a clock; this is
+heard only while it runs (a step while paused has `sim_step`).
+
+| Tick rate | Heard |
+| --- | --- |
+| up to 15 Hz | one click a tick; tick and tock alternate (the tock duller and lower) |
+| 15 to 45 Hz | clicks fade into relay chatter, equal power |
+| 45 to 60 Hz | chatter alone, about one grain per tick |
+| 60 to 100 Hz | the chatter fades out |
+| 100 Hz and up, unlimited | silence |
+
+There is no whir above the range: a steady tone under the room tone is
+what the ear tires of first, and at those rates the player watches values,
+not ticks.
+
+Nothing runs per tick. Once a frame `clock_system` turns `SimActivity`
+(`running`, and the new `tick_rate`, the configured rate) and the settings
+into one rate in Hz (`clock_rate`; 0 when paused, unlimited, above range,
+"Clock ticks" off, "Reduce sound" on, or the browser still locked) and
+stores it in a shared atomic. One live voice (`ClockGen`, a `Voice` like a
+bed, made the first time the rate is not 0) makes the clicks on the audio
+thread: a `Metronome` starts each one on its own sample,
+`sample_rate / rate` frames apart to within a frame, so 10 clicks a second
+are evenly spread however the game's frames fall. Each click varies a
+little in gain (down to 1.5 dB), pitch (0.4 semitone) and pan; its time
+does not vary. The rising and falling halves of a clock are not told apart
+by `SimActivity`, hence tick/tock rather than rising/falling. The voice is
+on the Circuit bus; its loudness is within 8 dB of the room tone in context
+(a test), about 4 dB louder at 10 Hz by the report's A-weighted figure.
+
+The three click timbres are candidates (`clock_tick.relay`, `.clock`,
+`.wood`, with matching `clock_tock.*`; chatter grains `relay_chatter.relay`,
+`.dry`); `relay` is picked. Swap by [the usual route](#swapping-a-variant).
+The toggle is **Clock ticks** in the Sound section
+(`"clock_ticks"` in the settings file; absent means on).
+
+### Check results
+
+`check_pass` and `check_fail` (class `reward`, so off under "Reduce
+sound") play when the player presses **Check** on a challenge
+(`challenge::record_check`, the only place), never on a load or a tool.
+Candidates: pass `chime`, `rise`, `fifth`; fail `settle`, `hum`.
+
 ### Beds
 
-`ambience_system` keeps one looping voice playing: the bed of the screen
+`ambience_system` keeps one bed playing: the bed of the screen
 (`ambience::bed_of`). When the wanted bed changes, the playing one is told
 to stop and fades out over 1 s (`BED_FADE`) while the new one fades in: a
-crossfade. The voice is the ordinary `Voice` with `looped` set: its last
-frame is followed by its first (the files are rendered to wrap,
-`SoundSpec::looped`), and it follows the Ambient bus's volume and mute and
-the window's focus live. No bed plays under "Reduce sound" (it fades out
-when that is switched on) or before the browser has allowed sound (it
-fades in after the first click or key). A muted Ambient bus does not stop
-the bed: it plays on at gain 0. `PlaySound` refuses a bed (`Skipped::Bed`).
+crossfade. The voice is the ordinary `Voice` with the bed's generator as
+its source (`Voice::bed`, `VoiceSource::Bed`), so it follows the Ambient
+bus's volume and mute and the window's focus live, and fades and stops
+like any voice. No bed plays under "Reduce sound" (it fades out when that
+is switched on) or before the browser has allowed sound (it fades in
+after the first click or key). A muted Ambient bus does not stop the bed:
+it plays on at gain 0. `PlaySound` refuses a bed (`Skipped::Bed`).
+
+**Why generated.** The beds used to be 6-second files played round and
+round. A few seconds of noise on a loop is "frozen noise": the ear learns
+its grain in a few turns and hears the loop, and a one-pole low-pass left
+enough above 2 kHz (about a fifth of the room tone's energy) to read as
+hiss. Now `bed::BedGen` makes the samples as they are played, from a
+`BedRecipe`:
+
+* **Noise bands.** White noise through a three-pole low-pass (18 dB per
+  octave, a state-variable filter and one more pole) and a two-pole
+  high-pass (no rumble, no DC). Each side has its own noise, so a band is
+  wide and soft rather than a point in the middle. The noise generator's
+  period is longer than a day.
+* **Tones.** Plain sines, the same on both sides.
+* **Drift.** Each band's level and cutoff, and each tone's level and
+  pitch, wander at random (`Drift { depth, seconds }`): a new target every
+  `seconds` or so (between half and one and a half times that), reached
+  through two smoothing stages, so there is never a step. Depth is in dB
+  for a level and a fraction for a cutoff or pitch. Nothing in a bed is
+  periodic.
+
+The same recipe (and seed) always gives the same samples. It costs about
+1 ms of one core per second of audio in a native release build (a
+handful of filters and one complex multiplication per tone each frame;
+the slow controls every 64 frames); nothing is allocated while it plays.
+
+The recipes are in `src/audio/candidates/beds.rs`, two or three variants
+per bed (`title_ambience.drone`, `.warm`, `.air`;
+`editor_room_tone.hvac`, `.distant`, `.hum`), picked like any other
+sound in `SoundId::pick`.
+
+**Tweaking a recipe.** Each layer is a line:
+
+```rust
+BedRecipe::new(
+    0x5051,                                  // seed: another seed, another (equally good) bed
+    0.0455,                                  // gain of the whole bed: sets the loudness
+    vec![
+        NoiseBand::new(60.0, 240.0, 1.0)     // high-pass Hz, low-pass Hz, level
+            .level_drift(2.5, 9.0)           // +-2.5 dB, a new target every ~9 s
+            .cutoff_drift(0.15, 13.0),       // low-pass +-15%, every ~13 s
+    ],
+    vec![Tone::new(110.0, 0.06)              // Hz, level (peak)
+        .level_drift(3.0, 12.0)
+        .pitch_drift(0.0025, 10.0)],         // +-0.25%
+)
+```
+
+Lower `low_pass` for darker, raise a band's `high_pass` to thin the
+bottom, give the tones more level for more drone and less wash. Keep
+drift periods at several seconds (shorter reads as a wobble) and pitch
+drift to a fraction of a percent. Then run the report
+(`--candidates --only title_ambience.drone`, say), set the recipe's `gain`
+so the loudness reads the Ambient target (-38 dB; loudness scales with
+the gain, so a reading 3 dB high wants the gain times 0.71), check it
+raises no warning (below 60 Hz is the usual one: raise the high-pass),
+and bake. The tests in `src/audio/bed.rs` hold every bed recipe to: the
+same seed gives the same samples; no repetition (the autocorrelation of a
+minute of its noise has nothing above 0.05 at any lag from 0.5 to 30 s;
+a 2 s loop reads above 0.9); a level that wanders but stays within its
+drift and a bound; no clicks; decorrelated sides; less than 0.2% of the
+energy above 2 kHz.
+
+`Voice::looped` (a clip played round and round) is still in the decoder
+and tested, but no sound of the game uses it now, and no candidate is a
+looped clip any more.
 
 ### Swapping a variant
 
@@ -378,7 +501,7 @@ whether "Reduce sound" keeps it:
 | `error` | something was refused | -22 dB | 450 ms | yes |
 | `reward` | a level solved | -20 dB | 1500 ms | no |
 | `circuit` | the circuit at work | -32 dB | 250 ms | no |
-| `ambient` | background beds | -38 dB | 10 s | no |
+| `ambient` | background beds | -38 dB | 30 s (a bed's preview file) | no |
 
 Loudness is the report's A-weighted figure, of the file itself (before any
 bus volume), with a tolerance of 3 dB either way. The numbers are a
@@ -409,7 +532,7 @@ saved with the rest: a file natively, localStorage on the web.
 
 ```json
 "audio": { "master": 80, "interface": 100, "circuit": 80, "ambient": 60,
-           "muted": ["ambient"], "reduce_sound": false }
+           "muted": ["ambient"], "reduce_sound": false, "clock_ticks": true }
 ```
 
 Volumes are whole percentages. The format version did not change: a file
@@ -435,6 +558,7 @@ frame:
 | `ticks` | Ticks advanced since the previous frame (0 on the frame the counter went back). |
 | `tick_count` | The engine's tick counter as of this frame. |
 | `restarted` | The counter went back this frame: a reset or a new circuit. |
+| `tick_rate` | The configured tick rate in Hz while running; `None` when unlimited (the clock follows it). |
 | `signals_changed` | **Placeholder, always 0.** Later work fills it. |
 
 The contract:
@@ -656,8 +780,10 @@ stolen-voice fade), the FFT, the metrics on synthetic tones, the PNG
 encoder (signature, CRCs, dimensions, and the pixels inflated back), the
 report end to end, the plugin headless with no device, the files against
 their specs, `SimActivity`, the looping voice (wraps without a gap, fades
-in and out, ends when stopped), the ambience (follows the screen, one
-voice, off under "Reduce sound"), the capped cascade, the title's cues,
+in and out, ends when stopped), the bed generator (deterministic, never
+repeats, bounded, dark, wide, no clicks) and the bed's voice (fades in,
+plays the generator, fades out and ends on its flag), the ambience
+(follows the screen, one voice, crossfade, off under "Reduce sound"), the capped cascade, the title's cues,
 the click hold, and the hooks: a 500-part load asks for nothing, and
 placing, wiring, deleting, undo and redo ask for their sounds
 (`src/audio/tests.rs`). The pointer's sounds are tested in
@@ -676,9 +802,11 @@ test are in `src/settings.rs`; the panel's layout test is in
   own tests and by Bevy accepting the source.
 * The web unlock was checked in Chromium only. Safari and Firefox follow
   the same rule and the same code path, but were not run.
-* `signals_changed` is always 0, and nothing plays sounds of the circuit
-  at work yet (signals, clocks): the Circuit bus carries the editing
-  sounds.
+* `signals_changed` is always 0: only the clock sounds the circuit at work.
+  The clock follows the configured rate, not the engine's measured one: an
+  engine that cannot keep up still clicks at the configured rate.
+* The clock's gain, the click and chatter timbres and the reward sounds
+  were picked by numbers, never heard.
 * An interface sound asked for while egui draws starts in that frame or
   the next (egui's pass is not ordered against the player), and a
   fallback click one frame after that.
@@ -694,7 +822,18 @@ test are in `src/settings.rs`; the panel's layout test is in
   delayed.
 * On the web the mixer keeps running in a hidden tab (muted). It is not
   suspended.
-* Sounds are loaded at start-up, all of them; with many long files that
-  will want loading on demand.
+* Sounds are loaded at start-up, all of them but the beds (generated);
+  with many long files that will want loading on demand.
+* The beds' previews are committed under `assets/` (so the Pages deploy,
+  which copies `assets/`, carries them) although the game never fetches
+  them.
+* A bed with tones is, like any steady hum, similar to itself a moment
+  later (autocorrelation up to about 0.35 at 0.5 s, falling to about 0.1
+  after 5 s for `title_ambience.drone`); that is the tones being tones,
+  not a loop. Its noise never repeats.
+* The bed generator uses `tan`, `exp`, `powf` and `sin_cos` for its slow
+  controls; another platform's last-bit differences could move a sample
+  of the preview file by more than one 16-bit step over 20 s (the check
+  runs on Linux in CI, where the files were baked).
 * The report's loudness is an estimate for comparing these sounds with
   each other, not a broadcast measure.
