@@ -128,6 +128,37 @@ fn a_script_sets_runs_expects_and_reads() {
     );
 }
 
+/// A script that is refused leaves the session's signal names as they
+/// were: its `signals` used to be kept, so a later script read another
+/// signal under a name it had given.
+#[test]
+fn a_refused_script_keeps_the_names_of_the_session() {
+    let ws = machine();
+    let mut state = RunState::new(Rig::build(&ws, Place::Root).unwrap());
+    let run = |state: &mut RunState, script: Value| run::run(state, &object(script));
+    let out = run(
+        &mut state,
+        json!({"signals": {"n": "Count"}, "steps": [{"set": {"Go": 1}}, {"ticks": 3}]}),
+    )
+    .unwrap();
+    assert!(!out.failed, "{}", out.text);
+    // Refused at a step, after its names were read; and refused at a name.
+    for bad in [
+        json!({"signals": {"n": "Data", "m": "Count"}, "steps": [{"read": ["missing"]}]}),
+        json!({"signals": {"n": "Data", "not a name": "Count"}, "steps": []}),
+    ] {
+        run(&mut state, bad).unwrap_err();
+    }
+    let out = run(&mut state, json!({"steps": [{"expect": {"n": 2}}]})).unwrap();
+    assert!(!out.failed, "`n` is still Count: {}", out.text);
+    let e = run(&mut state, json!({"steps": [{"read": ["m"]}]})).unwrap_err();
+    assert!(e.contains("\"m\""), "`m` was never given: {e}");
+    // A script that is read keeps its names, as before.
+    run(&mut state, json!({"signals": {"n": "Data"}, "steps": []})).unwrap();
+    let out = run(&mut state, json!({"steps": [{"expect": {"n": 2}}]})).unwrap();
+    assert!(out.failed, "`n` is Data now: {}", out.text);
+}
+
 #[test]
 fn a_misspelt_script_runs_nothing_and_says_where() {
     let ws = machine();

@@ -1152,10 +1152,14 @@ impl Runner<'_> {
     }
 }
 
-/// Run `script` on `state`. `Err` is a script that could not be read or
-/// run (nothing was simulated if it could not be read); a failed
-/// `expect`, `until` or `compare` is an [`Outcome`] with `failed`.
-pub fn run(state: &mut RunState, script: &Map<String, Value>) -> Result<Outcome, String> {
+/// Read `script` against `state`, running nothing: its steps, its trace
+/// file and its tick budget, with every signal it reads made readable.
+/// The script's `signals` are in `state.aliases` afterwards (the steps are
+/// read with them); the caller takes them back out if this fails.
+fn preflight(
+    state: &mut RunState,
+    script: &Map<String, Value>,
+) -> Result<(Vec<Step>, Option<PathBuf>, u64), String> {
     let mut map = script.clone();
     if let Some(v) = map.shift_remove("signals") {
         let Value::Object(names) = v else {
@@ -1205,6 +1209,23 @@ pub fn run(state: &mut RunState, script: &Map<String, Value>) -> Result<Outcome,
     }
     let watched = std::mem::take(&mut reader.watched);
     state.rig.watch(&watched)?;
+    Ok((read, trace_path, budget))
+}
+
+/// Run `script` on `state`. `Err` is a script that could not be read or
+/// run (nothing was simulated if it could not be read); a failed
+/// `expect`, `until` or `compare` is an [`Outcome`] with `failed`.
+pub fn run(state: &mut RunState, script: &Map<String, Value>) -> Result<Outcome, String> {
+    // The names this script gives are kept for the session's later
+    // scripts only if it could be read: a refused script changes nothing.
+    let aliases = state.aliases.clone();
+    let (steps, trace_path, budget) = match preflight(state, script) {
+        Ok(read) => read,
+        Err(e) => {
+            state.aliases = aliases;
+            return Err(e);
+        }
+    };
 
     let mut runner = Runner {
         state,
@@ -1215,7 +1236,7 @@ pub fn run(state: &mut RunState, script: &Map<String, Value>) -> Result<Outcome,
         ran: 0,
     };
     let mut failure = None;
-    for (i, step) in read.into_iter().enumerate() {
+    for (i, step) in steps.into_iter().enumerate() {
         match runner.step(step).map_err(|e| format!("steps[{i}]: {e}"))? {
             Ok(()) => {}
             Err(f) => {
