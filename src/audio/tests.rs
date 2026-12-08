@@ -768,8 +768,13 @@ fn the_ambience_follows_the_screen() {
     assert!(title_stop.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(app.world().resource::<Ambience>().fading_out(), 1);
     assert_eq!(voices(&mut app), 2);
+    // An audio output despawns the faded voice as soon as it ends; the
+    // bookkeeping lets the bed go a grace period after the fade (when it
+    // despawns it itself, without an output): wait for both.
     let deadline = Instant::now() + Duration::from_secs(8);
-    while voices(&mut app) > 1 && Instant::now() < deadline {
+    while (voices(&mut app) > 1 || app.world().resource::<Ambience>().fading_out() > 0)
+        && Instant::now() < deadline
+    {
         app.update();
         std::thread::sleep(Duration::from_millis(10));
     }
