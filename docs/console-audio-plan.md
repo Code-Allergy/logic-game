@@ -461,6 +461,22 @@ and the final judgement is yours, with a short listening list.
   high-pass corners, the bus default) are set by measurement first and
   by your ear afterwards.
 
+## Decisions (answered 2026-12-08)
+
+1. **Slower than real time:** tape with a floor. Pitch and tempo drop
+   together; below 50% of real time the speaker goes quiet and offers
+   Record. The floor is adjustable in the Sound section.
+2. **NES APU:** not asked separately; the recommendation stands
+   (hand-written Verilog imported like the PPU).
+3. **Order:** Speaker, beeper and music box; then the RISC-V speaker
+   (milestone 4b); then NES stages A, B, C; then the Game Boy.
+4. **Bus:** a new "Speakers" bus with its own slider and mute, default 60%.
+5. **Web:** move the web simulation into a Web Worker so it gets a whole
+   core. This is its own project, planned separately; until it lands the
+   web build uses the same tape and Record as native.
+
+The questions as they were asked follow.
+
 ## 7. Questions for you
 
 1. **When the simulation is slower than the clock, what should live
