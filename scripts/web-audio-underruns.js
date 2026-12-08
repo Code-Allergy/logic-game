@@ -1,7 +1,7 @@
 // Underruns and click latency of the web build's audio in headless Chromium.
 //
 //   node scripts/web-audio-underruns.js <dist dir> [--scenario title|editor|nes-worker|nes-main|click]
-//        [--seconds 60] [--warm 5] [--viewport 1280x720]
+//        [--seconds 60] [--early 0..1] [--warm 5] [--viewport 1280x720]
 //
 // The audio backend (cpal's WebAudio host) fills a buffer from a JS callback
 // and schedules it with `AudioBufferSourceNode.start(when)`. A buffer whose
@@ -37,6 +37,7 @@ const opt = (name, dflt) => {
 const scenario = opt('scenario', 'title');
 const seconds = +opt('seconds', 60);
 const warm = +opt('warm', 5);
+const early = opt('early', '');
 const [vw, vh] = opt('viewport', '1280x720').split('x').map(Number);
 
 const types = {
@@ -101,6 +102,7 @@ server.listen(0, async () => {
   const page = await browser.newPage({ viewport: { width: vw, height: vh } });
   page.on('pageerror', (e) => console.error('[pageerror]', e.message));
   await page.addInitScript(instrument);
+  if (early !== '') await page.addInitScript(`window.__gqEarly = ${+early};`);
   const bench = scenario === 'editor' || scenario.startsWith('nes');
   const q = bench ? '?bench=nes' + (scenario === 'nes-main' ? '&sim=main' : '') : '';
   await page.goto(`http://127.0.0.1:${port}/${q}`);
@@ -119,8 +121,8 @@ server.listen(0, async () => {
   const end = Date.now() + seconds * 1000;
   while (Date.now() < end) {
     if (scenario === 'click') {
-      await page.mouse.move(vw / 2, vh / 2);
-      await page.mouse.click(vw / 2, vh / 2);
+      await page.mouse.move(vw / 2, vh * 0.6);
+      await page.mouse.click(vw / 2, vh * 0.6); // the title's "Theme" button
     }
     await page.waitForTimeout(scenario === 'click' ? 2000 : 1000);
   }
