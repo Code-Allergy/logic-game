@@ -34,9 +34,9 @@ for s in "$src/isa/$set_name"/*.S; do
   cat > "$out/$set_name-$t.json" <<EOF
 {
   "kind": "klaus",
-  "signals": {"ready": "program.ready"},
+  "signals": {"ready": "program.ready", "busy": "cpu/mul_div.busy"},
   "registers": {"pc": "cpu/pc"},
-  "boundary": "ready",
+  "boundary": "ready == 1 && busy == 0",
   "timing": {"ticks_per_cycle": 1, "sample": 0},
   "pc": "pc",
   "success": 8,

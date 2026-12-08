@@ -29,6 +29,12 @@ kind watches the PC at every finished instruction (`boundary`:
 `program.ready`) and passes when it stays at 8. On a failure, register
 `gp` (x3, `cpu/registers/x@3`) holds the number of the failing case.
 
+`rv32um` (`riscv/tests/build.sh rv32um`, built for `rv32im`) tests the
+eight M instructions the same way, including division by zero and the
+signed overflow. A multiply or divide holds the CPU for 34 ticks with the
+PC unchanged, so the runner's boundary is `ready == 1 && busy == 0` (the
+program ROM's `ready` and the M unit's `busy`), not `ready` alone.
+
 Two programs of the set are not built, because they test what this
 machine does not claim: `fence_i` (code that rewrites itself; the program
 is in a ROM) and `ma_data` (loads and stores across word boundaries).
@@ -52,5 +58,5 @@ last; it needs only Python and the built programs.
 
 ## Results
 
-40 of 40 `rv32ui` programs and the 3 traces pass, with the simulator's
+40 of 40 `rv32ui` programs, 8 of 8 `rv32um` programs and the 5 traces pass, with the simulator's
 optimising passes on and off, and both game checks pass.
