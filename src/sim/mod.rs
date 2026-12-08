@@ -79,7 +79,7 @@ pub use view::{
     CircuitView, CloseView, InstanceViewItem, OpenDefinitionView, OpenInstanceView, ViewFrame,
 };
 pub use visuals::{EntityWorkCounter, LoopHighlight, ON_TOP_Z, OnTop, SimulationVisualsPlugin};
-pub use waves::{MAX_WATCHES, WatchRequest, WatchedSignal, WorkspaceWatches};
+pub use waves::{MAX_WATCHES, ResolvedWatch, WatchRequest, WatchedSignal, WorkspaceWatches};
 
 use bevy::prelude::*;
 use bevy::reflect::Reflect;

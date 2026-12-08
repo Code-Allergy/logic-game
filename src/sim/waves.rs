@@ -23,6 +23,11 @@ pub struct WatchedSignal {
     pub path: Vec<Uuid>,
     pub gate: Uuid,
     pub pin: u8,
+    /// For a pin of a subcircuit instance: the document id of the port
+    /// node of the definition behind it. Ports are ordered by label, so
+    /// `pin` moves when the interface changes; the port does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<Uuid>,
     /// The net feeding input pin `pin` (a sink's value), not output `pin`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub input: bool,
@@ -41,8 +46,11 @@ impl WatchedSignal {
     pub fn same_pin(&self, other: &Self) -> bool {
         self.path == other.path
             && self.gate == other.gate
-            && self.pin == other.pin
             && self.input == other.input
+            && match (self.port, other.port) {
+                (Some(a), Some(b)) => a == b,
+                _ => self.pin == other.pin,
+            }
     }
 }
 
@@ -109,11 +117,58 @@ impl WorkspaceWatches {
 }
 
 /// What the bridge needs to resolve a watch (see
-/// [`SimBridge::set_watches`](super::SimBridge::set_watches)).
+/// [`SimBridge::set_watches`](super::SimBridge::set_watches)): which pin,
+/// not how it is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchRequest {
     pub id: u64,
-    pub signal: WatchedSignal,
+    pub path: Vec<Uuid>,
+    pub gate: Uuid,
+    pub pin: u8,
+    pub port: Option<Uuid>,
+    pub input: bool,
+}
+
+impl WatchRequest {
+    pub fn of(id: u64, s: &WatchedSignal) -> Self {
+        Self {
+            id,
+            path: s.path.clone(),
+            gate: s.gate,
+            pin: s.pin,
+            port: s.port,
+            input: s.input,
+        }
+    }
+}
+
+/// What a watch resolved to at the last probe rebuild: the pin it is on
+/// now and the width of its net.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedWatch {
+    pub id: u64,
+    pub pin: u8,
+    pub width: u8,
+}
+
+impl WorkspaceWatches {
+    /// Follow what the watches resolved to (an interface that changed
+    /// moved a pin; a part's width changed). Returns whether anything
+    /// differed. Not a change that wakes the bridge: the request is the
+    /// same pin.
+    pub fn apply_resolved(&mut self, resolved: &[ResolvedWatch]) -> bool {
+        let mut changed = false;
+        for r in resolved {
+            if let Some((_, s)) = self.signals.iter_mut().find(|(id, _)| *id == r.id)
+                && (s.pin != r.pin || s.width != r.width)
+            {
+                s.pin = r.pin;
+                s.width = r.width;
+                changed = true;
+            }
+        }
+        changed
+    }
 }
 
 #[cfg(test)]
@@ -125,6 +180,7 @@ mod tests {
             path: vec![],
             gate: Uuid::from_u128(1),
             pin,
+            port: None,
             input: false,
             label: format!("q{pin}"),
             width: 1,

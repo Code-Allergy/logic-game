@@ -1396,6 +1396,14 @@ pub fn ui_for_selected_gate(
                 path: view.instance_path().unwrap_or_default(),
                 gate: identity.uuid,
                 pin: i as u8,
+                port: match ty.kind {
+                    GateKind::SubCircuit { definition } => library.get(definition).and_then(|d| {
+                        let (ins, outs) = d.interface();
+                        let ports = if trace_input { ins } else { outs };
+                        ports.get(i).map(|n| n.id)
+                    }),
+                    _ => None,
+                },
                 input: trace_input,
                 label: if names.len() == 1 {
                     base.clone()
