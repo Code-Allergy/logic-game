@@ -136,6 +136,11 @@ impl WaveRecorder {
         }
     }
 
+    /// The slots of the watched nets that resolve.
+    pub fn slots(&self) -> Vec<u32> {
+        self.rings.iter().filter_map(|r| r.slot).collect()
+    }
+
     /// Drop every recorded change (the run went back to power-on).
     pub fn clear(&mut self) {
         for r in &mut self.rings {

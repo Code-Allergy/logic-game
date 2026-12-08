@@ -143,6 +143,8 @@ pub struct EngineCore {
     probe_slots: Vec<Option<u32>>,
     /// Value-change recording of the watched nets.
     waves: WaveRecorder,
+    /// The slots of the watched nets (for [`Sim::run_observed`]).
+    wave_roots: Vec<u32>,
     wave_snapshot: Arc<WaveSnapshot>,
     mem_probes: Vec<MemProbe>,
     /// Memory index of each mem probe in the running program.
@@ -225,6 +227,7 @@ impl EngineCore {
             probes: Vec::new(),
             probe_slots: Vec::new(),
             waves: WaveRecorder::default(),
+            wave_roots: Vec::new(),
             wave_snapshot: Arc::new(WaveSnapshot::default()),
             mem_probes: Vec::new(),
             mem_index: Vec::new(),
@@ -382,6 +385,7 @@ impl EngineCore {
             }
             None => self.waves.resolve(|_| None),
         }
+        self.wave_roots = self.waves.slots();
         self.probe_slots = match &self.sim {
             Some(sim) => {
                 let dbg = &sim.program().debug;
@@ -663,12 +667,12 @@ impl EngineCore {
             let n = self.chunk.min(max - ran);
             let t = clock();
             if self.waves.active() {
-                // Watched nets: one tick at a time, read after each.
-                for _ in 0..n {
-                    sim.run(1);
-                    let waves = &mut self.waves;
-                    waves.sample(sim.tick_count(), |s| sim.read(s));
-                }
+                // Watched nets: read after every tick, in bodies that settle
+                // their cone besides the commits' (`Sim::run_observed`).
+                let waves = &mut self.waves;
+                sim.run_observed(n, &self.wave_roots, |s| {
+                    waves.sample(s.tick_count(), |slot| s.read(slot));
+                });
             } else {
                 sim.run(n);
             }

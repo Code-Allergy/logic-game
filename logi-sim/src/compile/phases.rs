@@ -453,6 +453,13 @@ fn same(a: Opnd, b: Opnd) -> bool {
 /// nothing but the commit that follows it, so its settle only needs the
 /// commits' cone. `None` when that saves nothing, or for a packed body.
 pub fn prune(p: &Program, body: &Body) -> Option<Body> {
+    prune_with(p, body, &[])
+}
+
+/// [`prune`] that also keeps what the slots in `extra` read: the cone of
+/// the commits and of those slots (a watched net's value is right after
+/// the settle).
+pub fn prune_with(p: &Program, body: &Body, extra: &[u32]) -> Option<Body> {
     if body.blocks.iter().any(|b| b.packed) {
         return None;
     }
@@ -469,6 +476,7 @@ pub fn prune(p: &Program, body: &Body) -> Option<Body> {
     }
     let mut live = vec![false; body.instrs.len()];
     let mut work: Vec<u32> = body.commits.iter().flat_map(|c| c.reads()).collect();
+    work.extend_from_slice(extra);
     while let Some(s) = work.pop() {
         let w = writer[s as usize];
         if w == NONE || live[w as usize] {

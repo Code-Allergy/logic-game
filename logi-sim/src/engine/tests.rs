@@ -1410,3 +1410,89 @@ fn a_reset_clears_the_trace_and_an_edit_keeps_it() {
     assert_eq!(s.changes.len(), 1);
     assert_eq!((s.changes[0].tick, s.changes[0].value), (0, 0));
 }
+
+// ── Observed runs: cone-limited fused ticks read the same values ─────────
+
+/// Every root net of `design`, as slots.
+fn root_slots(program: &crate::compile::Program, design: &Design) -> Vec<u32> {
+    let root = design.root_def();
+    root.nets
+        .keys()
+        .filter_map(|n| program.debug.slot(&[], n))
+        .collect()
+}
+
+#[test]
+fn observed_ticks_read_what_single_ticks_read() {
+    use crate::compile::compile;
+    use crate::sim::Sim;
+    for extra in [false, true] {
+        let (d, en, _, _) = counter_design(extra);
+        let program = Arc::new(compile(&d, &Options::debug()).expect("compiles"));
+        let slots = root_slots(&program, &d);
+        let port = program.ports.input_by_node(en).expect("en");
+        let mut reference = Sim::new(Arc::clone(&program));
+        let mut fast = Sim::new(Arc::clone(&program));
+        reference.set_input(port, 1);
+        fast.set_input(port, 1);
+        let mut want: Vec<Vec<u64>> = Vec::new();
+        let mut got: Vec<Vec<u64>> = Vec::new();
+        for batch in [1u64, 2, 7, 40, 3] {
+            for _ in 0..batch {
+                reference.run(1);
+                want.push(slots.iter().map(|&s| reference.read(s)).collect());
+            }
+            fast.run_observed(batch, &slots, |s| {
+                got.push(slots.iter().map(|&k| s.read(k)).collect());
+            });
+        }
+        assert_eq!(got.len(), want.len());
+        assert_eq!(got, want, "extra={extra}");
+        assert_eq!(fast.tick_count(), reference.tick_count());
+        // The ticks after an observed run are the same as after a plain one.
+        reference.run(9);
+        fast.run(9);
+        assert_eq!(
+            slots.iter().map(|&s| fast.read(s)).collect::<Vec<_>>(),
+            slots.iter().map(|&s| reference.read(s)).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn observed_ticks_follow_clocks_and_a_changing_watch_list() {
+    use crate::compile::compile;
+    use crate::sim::Sim;
+    let mut d = Design::new("top");
+    let r = d.root;
+    let mut b = d.builder(r);
+    let clk = b.clock(4, 2, 0);
+    let (reg, q) = b.state_placeholder(NodeKind::Register { w: 8 });
+    let one = b.one();
+    let next = b.inc(q);
+    b.connect(one, (reg, 0));
+    b.connect(next, (reg, 1));
+    let nclk = b.not(clk);
+    let both = b.and(clk, nclk);
+    b.output("q", q);
+    b.output("both", both);
+    let program = Arc::new(compile(&d, &Options::debug()).expect("compiles"));
+    let all = root_slots(&program, &d);
+    let mut reference = Sim::new(Arc::clone(&program));
+    let mut fast = Sim::new(Arc::clone(&program));
+    for (i, roots) in [all.clone(), all[..1].to_vec(), all.clone()]
+        .iter()
+        .enumerate()
+    {
+        let mut want = Vec::new();
+        let mut got = Vec::new();
+        for _ in 0..50 {
+            reference.run(1);
+            want.push(roots.iter().map(|&s| reference.read(s)).collect::<Vec<_>>());
+        }
+        fast.run_observed(50, roots, |s| {
+            got.push(roots.iter().map(|&k| s.read(k)).collect::<Vec<_>>());
+        });
+        assert_eq!(got, want, "list {i}");
+    }
+}

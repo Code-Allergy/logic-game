@@ -443,6 +443,15 @@ enum Compiled {
     Pending(jit::PendingJit),
 }
 
+/// Fused bodies per clock phase that settle `roots` besides what the
+/// commits read (see [`Sim::run_observed`]).
+struct WatchBodies {
+    /// Runs before these bodies were added.
+    base: usize,
+    roots: Vec<u32>,
+    fused: Vec<u16>,
+}
+
 /// What a ROM write sets aside (see [`Sim::rom_changed`]).
 struct Stash {
     runs: Vec<Run>,
@@ -640,6 +649,8 @@ pub struct Sim {
     /// (a known-bits body may not compute what the full body's commits
     /// read). Between calls it is the full body of the tick.
     last: u16,
+    /// Fused bodies that also settle the watched nets ([`Sim::run_observed`]).
+    watch: Option<WatchBodies>,
     /// The folded layout and its native code, set aside by a ROM write
     /// until [`Sim::reset`].
     stash: Option<Box<Stash>>,
@@ -761,6 +772,7 @@ impl Sim {
                 .and_then(|s| s.fallback.as_ref())
                 .map(|f| Box::new(spec::Fallback::new(f))),
             last: 0,
+            watch: None,
             stash: None,
             options,
             pool,
@@ -1276,6 +1288,112 @@ impl Sim {
         if self.options.spec.as_ref().is_some_and(|s| s.inline_build) && self.spec.has_work() {
             self.spec_build_inline();
         }
+    }
+
+    /// Run `ticks` ticks like [`Sim::run`], calling `seen` after every
+    /// tick with the `Sim` as that tick left it: what a waveform recorder
+    /// reads. The nets behind `roots` (slots to be read in `seen`) are
+    /// right after every tick, not only after the last: the ticks in
+    /// between settle the commits' cone and the roots' cone, not the whole
+    /// program, so this costs less than `ticks` calls of `run(1)`. A `Sim`
+    /// that runs native code, specialized bodies or a pool, or a packed
+    /// program, runs the ticks one by one with `run(1)`.
+    pub fn run_observed(&mut self, ticks: u64, roots: &[u32], mut seen: impl FnMut(&Sim)) {
+        if ticks == 0 {
+            return;
+        }
+        if !self.watch_usable() {
+            for _ in 0..ticks {
+                self.run(1);
+                seen(self);
+            }
+            return;
+        }
+        if self.watch.as_ref().is_none_or(|w| w.roots != roots) {
+            self.build_watch(roots);
+        }
+        for _ in 1..ticks {
+            self.commit(self.last);
+            self.tick += 1;
+            let k = (self.tick % self.period) as usize;
+            let run = self.watch.as_ref().expect("built above").fused[k];
+            self.settle(run);
+            seen(self);
+        }
+        self.tick();
+        seen(self);
+    }
+
+    /// Whether the interpreter's plain bodies run (see
+    /// [`Sim::run_observed`]).
+    fn watch_usable(&self) -> bool {
+        #[cfg(feature = "jit")]
+        if self.jit.is_some() {
+            return false;
+        }
+        self.options.fuse
+            && self.pool.is_none()
+            && !self.spec.hooked
+            && self.options.spec.is_none()
+            && self.program.packs.is_empty()
+    }
+
+    /// The slots a read of `slot` depends on (the word holding it, or the
+    /// inputs and state of its shadow).
+    fn watch_roots(&self, slot: u32, out: &mut Vec<u32>) {
+        match self.program.resolve(slot) {
+            Some((s, ..)) => out.push(s),
+            None => {
+                if let Some((shadow, _)) = self.program.shadow(slot) {
+                    for &s in shadow.inputs.iter().chain(&shadow.states) {
+                        self.watch_roots(s, out);
+                    }
+                }
+            }
+        }
+    }
+
+    fn build_watch(&mut self, roots: &[u32]) {
+        use crate::compile::phases;
+        let mut slots = Vec::new();
+        for &r in roots {
+            self.watch_roots(r, &mut slots);
+        }
+        slots.sort_unstable();
+        slots.dedup();
+        let program = Arc::clone(&self.program);
+        let own = || Body {
+            blocks: program.blocks.clone(),
+            instrs: program.instrs.clone(),
+            imms: program.imms.clone(),
+            commits: program.commits.clone(),
+            guards: Vec::new(),
+        };
+        let variants: Vec<Body> = match program.phases.as_deref() {
+            Some(ph) if self.options.phases => ph.variants.to_vec(),
+            _ => vec![own()],
+        };
+        // A new root list replaces the bodies of the old one.
+        if let Some(old) = self.watch.take() {
+            self.runs.truncate(old.base);
+        }
+        let base = self.runs.len();
+        let mut fused = Vec::new();
+        for (k, v) in variants.iter().enumerate() {
+            fused.push(match phases::prune_with(&program, v, &slots) {
+                Some(body) => {
+                    self.runs
+                        .push(Run::new(&program, Some(body), self.options.stream));
+                    u16::try_from(self.runs.len()).expect("run index fits u16")
+                }
+                None => self.full[k.min(self.full.len() - 1)],
+            });
+        }
+        self.watch = Some(WatchBodies {
+            base,
+            roots: roots.to_vec(),
+            fused,
+        });
     }
 
     /// One tick of a `run` that is not the last: commit, then settle only
@@ -2081,6 +2199,7 @@ impl Sim {
             jit: self.jit.take(),
         }));
         self.folded = false;
+        self.watch = None;
         // Between calls the slots are those of a full settle.
         self.last = self.full_run();
         self.spec_new_generation();
@@ -2108,6 +2227,7 @@ impl Sim {
         self.fused = fused;
         self.spec = spec;
         self.folded = true;
+        self.watch = None;
         self.last = self.full_run();
         self.spec_new_generation();
         #[cfg(feature = "jit")]
