@@ -49,16 +49,16 @@ done
 # (riscv/sw/build.sh builds them), which the circuit must follow
 # instruction for instruction.
 if [ "$set_name" = rv32ui ]; then
-  for p in selftest hello hello_rs; do
+  for p in selftest hello hello_rs mtest primes; do
     [ -e "$here/../sw/build/$p.bin" ] || continue
     cp "$here/../sw/build/$p.bin" "$out/cosim-$p.bin"
     python3 "$here/../model/rv32.py" "$out/cosim-$p.bin" --trace "$out/cosim-$p.log" > /dev/null
     cat > "$out/cosim-$p.json" <<EOF
 {
   "kind": "nestest",
-  "signals": {"ready": "program.ready"},
+  "signals": {"ready": "program.ready", "busy": "cpu/mul_div.busy"},
   "registers": {"pc": "cpu/pc"},
-  "boundary": "ready",
+  "boundary": "ready == 1 && busy == 0",
   "timing": {"ticks_per_cycle": 1, "sample": 0},
   "log": "cosim-$p.log",
   "record": ["pc"],

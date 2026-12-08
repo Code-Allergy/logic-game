@@ -79,7 +79,7 @@ def build():
         (8, 4, part("div_lo", "Merge", widths=[1, 31])),
         (9, 0, part("run_hi", "Mux", 32)), (9, 1, part("run_lo", "Mux", 32)),
         (10, 0, part("next_hi", "Switch", 32)), (10, 1, part("next_lo", "Mux", 32)),
-        (11, 0, part("hi", "Register", 32)), (11, 1, part("lo", "Register", 32)),
+        (11, 0, part("hi", "Register", 32)), (11, 3, part("lo", "Register", 32)),
         # Signs fixed after.
         (6, 10, part("product_sign", "Xor")), (7, 10, part("b_nonzero", "ReduceOr", 32)),
         (8, 10, part("quotient_sign", "And")), (9, 10, part("negate", "Mux")),
