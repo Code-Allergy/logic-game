@@ -1531,6 +1531,14 @@ pub fn sound_settings(
         out.commit = true;
         out.clicked = true;
     }
+    if toggle_chip(ui, palette, "Clock ticks", audio.clock_ticks)
+        .on_hover_text("Soft clicks while the simulation runs slowly")
+        .clicked()
+    {
+        audio.clock_ticks = !audio.clock_ticks;
+        out.commit = true;
+        out.clicked = true;
+    }
     ui.label(
         egui::RichText::new(if audio.reduce {
             "Only confirmations and errors make a sound."
@@ -1727,6 +1735,7 @@ mod tests {
                     volume: [1.0, 0.0, 0.5, 0.07, 0.6],
                     muted: [false, true, false, true, false],
                     reduce,
+                    clock_ticks: !reduce,
                 };
                 let mut audio = before;
                 let mut response = None;
@@ -1735,8 +1744,8 @@ mod tests {
                     response = Some(sound_settings(ui, &theme.palette, &mut audio));
                 });
                 assert!(rect.width() <= room + 0.5, "{} at {w}x{h}", rect.width());
-                // Five bus rows and the "Reduce sound" switch.
-                assert!(rect.height() < 250.0, "{} at {w}x{h}", rect.height());
+                // Five bus rows and the "Reduce sound" and "Clock ticks" switches.
+                assert!(rect.height() < 290.0, "{} at {w}x{h}", rect.height());
                 assert_eq!(audio, before, "drawing changes nothing");
                 assert_eq!(response, Some(SoundSettingsResponse::default()));
             }

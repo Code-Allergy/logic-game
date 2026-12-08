@@ -23,6 +23,10 @@ pub struct AudioSettings {
     /// "Reduce sound": only the essential classes play
     /// ([`super::sounds::SoundClass::essential`]).
     pub reduce: bool,
+    /// "Clock ticks": the clicks and chatter of the running circuit
+    /// ([`super::clock`]). On by default; "Reduce sound" silences them
+    /// whatever this says.
+    pub clock_ticks: bool,
 }
 
 impl Default for AudioSettings {
@@ -32,6 +36,7 @@ impl Default for AudioSettings {
             volume: [0.8, 1.0, 0.8, 0.6, 0.6],
             muted: [false; Bus::COUNT],
             reduce: false,
+            clock_ticks: true,
         }
     }
 }
@@ -185,6 +190,7 @@ mod tests {
             volume: [0.5, 1.0, 0.5, 0.0, 1.0],
             muted: [false; Bus::COUNT],
             reduce: false,
+            clock_ticks: true,
         };
         assert_eq!(s.bus_gain(Bus::Master), 0.25);
         assert_eq!(s.bus_gain(Bus::Interface), 0.25);

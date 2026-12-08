@@ -20,6 +20,7 @@ use bevy::audio::{AudioPlayer, Decodable, PlaybackSettings, Source};
 use bevy::prelude::*;
 
 use super::bed::{BedGen, BedRecipe};
+use super::clock::{ClockGen, ClockKit};
 use super::mix::{AudioSettings, GainSmoother, LiveMix, pan_gains};
 use super::policy::{Decision, VoiceId, VoicePolicy, vary};
 use super::sounds::{Bus, SoundDef, SoundId};
@@ -473,6 +474,9 @@ pub enum VoiceSource {
     /// A bed, generated live from its recipe at [`SAMPLE_RATE`]: it has
     /// no end and never repeats ([`BedGen`]).
     Bed(BedRecipe),
+    /// The simulation's clock: clicks and chatter made live at the rate
+    /// the game publishes ([`ClockGen`]); silent while it is 0.
+    Clock(ClockKit),
 }
 
 /// One play of a sound: what Bevy's audio plays.
@@ -539,6 +543,27 @@ impl Voice {
         }
     }
 
+    /// The clock's voice: endless like a bed, and silent until the game
+    /// gives it a rate ([`ClockControl`](super::clock::ClockControl)).
+    pub fn clock(kit: ClockKit, bus: Bus, live: Arc<LiveMix>) -> Self {
+        Self {
+            source: VoiceSource::Clock(kit),
+            ..Self::one_shot(
+                SoundClip::silent(),
+                bus,
+                1.0,
+                0.0,
+                live,
+                Arc::new(AtomicBool::new(false)),
+            )
+        }
+    }
+
+    /// Whether it is the clock's.
+    pub fn is_clock(&self) -> bool {
+        matches!(self.source, VoiceSource::Clock(_))
+    }
+
     /// Whether it is a bed (generated, endless).
     pub fn is_bed(&self) -> bool {
         matches!(self.source, VoiceSource::Bed(_))
@@ -562,6 +587,7 @@ enum Frames {
         looped: bool,
     },
     Bed(Box<BedGen>),
+    Clock(Box<ClockGen>),
 }
 
 impl Frames {
@@ -589,6 +615,7 @@ impl Frames {
                 Some(frame)
             }
             Frames::Bed(generator) => Some(generator.next_frame()),
+            Frames::Clock(generator) => Some(generator.next_frame()),
         }
     }
 
@@ -596,6 +623,7 @@ impl Frames {
         match self {
             Frames::Clip { clip, .. } => clip.sample_rate,
             Frames::Bed(generator) => generator.sample_rate(),
+            Frames::Clock(generator) => generator.sample_rate(),
         }
     }
 
@@ -605,7 +633,7 @@ impl Frames {
             Frames::Clip { clip, looped, .. } => {
                 (!*looped).then(|| Duration::from_secs_f32(clip.seconds()))
             }
-            Frames::Bed(_) => None,
+            Frames::Bed(_) | Frames::Clock(_) => None,
         }
     }
 }
@@ -649,6 +677,7 @@ impl VoiceDecoder {
                 looped: voice.looped,
             },
             VoiceSource::Bed(recipe) => Frames::Bed(Box::new(recipe.generator())),
+            VoiceSource::Clock(kit) => Frames::Clock(Box::new(ClockGen::new(kit))),
         };
         let rate = frames.sample_rate().max(1);
         Self {
