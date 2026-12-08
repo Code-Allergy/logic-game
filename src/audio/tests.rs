@@ -220,8 +220,12 @@ fn lfs_pointers_and_missing_files_leave_the_game_silent() {
     for _ in 0..5 {
         app.update();
     }
+    // Every sound but the two beds, which `PlaySound` does not take.
     let s = stats(&app);
-    assert_eq!((s.played, s.no_clip), (0, 4));
+    assert_eq!(
+        (s.played, s.no_clip, s.bed),
+        (0, SoundId::COUNT as u64 - 2, 2)
+    );
     let voices = app
         .world_mut()
         .query::<&AudioPlayer<Voice>>()
@@ -334,4 +338,372 @@ fn sim_activity_summarizes_the_frame() {
     bridge(&mut app).resume();
     app.update();
     assert!(app.world().resource::<SimActivity>().running);
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// The hooks: what the player does makes its sound, what the program does
+// makes none.
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Every sound asked for so far, in order.
+#[derive(Resource, Default)]
+struct Heard(Vec<PlaySound>);
+
+impl Heard {
+    fn ids(&self) -> Vec<SoundId> {
+        self.0.iter().map(|r| r.id).collect()
+    }
+}
+
+fn listen(mut requests: MessageReader<PlaySound>, mut heard: ResMut<Heard>) {
+    heard.0.extend(requests.read().copied());
+}
+
+/// The simulation and the audio, headless, with every request recorded.
+fn editing_app() -> App {
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        SimulationRuntimePlugin {
+            runtime: SimRuntime::Threadless,
+        },
+        GameAudioPlugin,
+    ))
+    .init_resource::<Heard>()
+    .add_systems(Last, listen);
+    app.update();
+    app
+}
+
+/// What was asked for since the last call.
+fn heard(app: &mut App) -> Vec<SoundId> {
+    let ids = app.world().resource::<Heard>().ids();
+    app.world_mut().resource_mut::<Heard>().0.clear();
+    ids
+}
+
+fn gate_entities(app: &mut App) -> Vec<(Entity, uuid::Uuid, crate::sim::GateKind)> {
+    let mut q = app
+        .world_mut()
+        .query::<(Entity, &crate::sim::GateIdentity, &crate::sim::GateType)>();
+    q.iter(app.world())
+        .map(|(e, id, ty)| (e, id.uuid, ty.kind.clone()))
+        .collect()
+}
+
+fn place(app: &mut App, kind: crate::sim::GateKind, x: f32) {
+    app.world_mut().write_message(crate::sim::CreateGate {
+        kind,
+        position: Vec2::new(x, 0.0),
+        label: None,
+    });
+}
+
+/// Loading a circuit of hundreds of parts, and replacing it by another,
+/// asks for no sound at all: only the player's own edits do.
+#[test]
+fn loading_a_big_circuit_is_silent() {
+    use crate::sim::{CircuitDocument, DocNode, DocWire, GateKind, WorkspaceDocument};
+    let mut app = editing_app();
+    let mut root = CircuitDocument::new("big");
+    let mut last = None;
+    for i in 0..500 {
+        let node = DocNode::new(GateKind::Not { w: 1 }, Vec2::new(i as f32 * 80.0, 0.0));
+        let id = node.id;
+        root.add(node);
+        if let Some(from) = last {
+            root.wires.push(DocWire::new(from, 0, id, 0));
+        }
+        last = Some(id);
+    }
+    let workspace = std::sync::Arc::new(WorkspaceDocument::new(root));
+    for name in ["big", "big again"] {
+        app.world_mut()
+            .write_message(crate::sim::LoadWorkspaceEvent {
+                name: name.into(),
+                workspace: workspace.clone(),
+                read_only: false,
+                unsaved: false,
+            });
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(gate_entities(&mut app).len(), 500);
+        assert_eq!(heard(&mut app), [], "loading {name}");
+    }
+    assert_eq!(stats(&app), AudioStats::default());
+    // A demo, as the game opens them.
+    let catalog = crate::sim::demos::catalog().expect("the demos load");
+    let demo = catalog.get("counter").expect("the counter demo");
+    app.world_mut()
+        .write_message(crate::sim::LoadWorkspaceEvent {
+            name: demo.title.clone(),
+            workspace: demo.workspace.clone(),
+            read_only: true,
+            unsaved: false,
+        });
+    for _ in 0..5 {
+        app.update();
+    }
+    assert_eq!(heard(&mut app), []);
+}
+
+/// Placing, wiring and deleting through the authoring commands (what the
+/// editor sends when the player acts) each ask for their sound, once.
+#[test]
+fn the_players_edits_ask_for_their_sounds() {
+    use crate::sim::{CreateWire, DeleteGate, DeleteWire, FeedbackTone, GateKind};
+    let mut app = editing_app();
+    place(&mut app, GateKind::Not { w: 1 }, 0.0);
+    app.update();
+    assert_eq!(heard(&mut app), [SoundId::PartPlace]);
+    // Several parts placed in one frame: one sound.
+    place(&mut app, GateKind::Not { w: 1 }, 200.0);
+    place(&mut app, GateKind::And { w: 8 }, 400.0);
+    app.update();
+    assert_eq!(heard(&mut app), [SoundId::PartPlace]);
+    app.update();
+    assert_eq!(heard(&mut app), [], "and nothing after");
+
+    let gates = gate_entities(&mut app);
+    let nots: Vec<_> = gates
+        .iter()
+        .filter(|(.., kind)| matches!(kind, GateKind::Not { .. }))
+        .collect();
+    let wide = gates
+        .iter()
+        .find(|(.., kind)| matches!(kind, GateKind::And { .. }))
+        .unwrap();
+    // A wire that fits: the snap.
+    app.world_mut().write_message(CreateWire {
+        source_gate: nots[0].1,
+        source_pin: 0,
+        sink_gate: nots[1].1,
+        sink_pin: 0,
+    });
+    app.update();
+    assert_eq!(heard(&mut app), [SoundId::WireSnap]);
+    // One that does not (1 bit into 8): no snap; the refusal is marked
+    // as a wire's, for the toast to sound it.
+    app.world_mut().write_message(CreateWire {
+        source_gate: nots[0].1,
+        source_pin: 0,
+        sink_gate: wide.1,
+        sink_pin: 0,
+    });
+    app.update();
+    assert_eq!(heard(&mut app), []);
+    let mut feedback = app
+        .world_mut()
+        .resource_mut::<crate::sim::AuthoringFeedback>();
+    assert!(feedback.message.is_some());
+    assert_eq!(feedback.take_tone(), FeedbackTone::WireRefused);
+    assert_eq!(feedback.take_tone(), FeedbackTone::Notice, "read once");
+
+    // The wire deleted alone.
+    let wire = app
+        .world_mut()
+        .query_filtered::<Entity, With<crate::sim::WireIdentity>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut().write_message(DeleteWire { entity: wire });
+    app.update();
+    assert_eq!(heard(&mut app), [SoundId::WireDelete]);
+    // One part deleted.
+    app.world_mut()
+        .write_message(DeleteGate { entity: nots[0].0 });
+    app.update();
+    assert_eq!(heard(&mut app), [SoundId::PartDelete]);
+    // A part that is not there: nothing.
+    app.world_mut()
+        .write_message(DeleteGate { entity: nots[0].0 });
+    app.update();
+    assert_eq!(heard(&mut app), []);
+}
+
+/// Deleting many parts at once is a handful of hits, never one a part,
+/// and not the single delete's sound either.
+#[test]
+fn a_delete_of_many_parts_is_capped() {
+    use crate::audio::cues::{CASCADE_INTERVAL, CASCADE_MAX_HITS, Cascades};
+    use crate::sim::{DeleteGate, GateKind};
+    for count in [2usize, 3, 40, 300] {
+        let mut app = editing_app();
+        for i in 0..count {
+            place(&mut app, GateKind::Not { w: 1 }, i as f32 * 80.0);
+        }
+        app.update();
+        assert_eq!(heard(&mut app), [SoundId::PartPlace]);
+        let gates = gate_entities(&mut app);
+        assert_eq!(gates.len(), count);
+        for (entity, ..) in &gates {
+            app.world_mut()
+                .write_message(DeleteGate { entity: *entity });
+        }
+        // Long enough for the whole cascade to play out.
+        let deadline = Instant::now() + Duration::from_secs_f32(CASCADE_INTERVAL * 5.0 + 0.5);
+        let mut all = Vec::new();
+        while Instant::now() < deadline {
+            app.update();
+            all.extend(app.world().resource::<Heard>().0.iter().copied());
+            app.world_mut().resource_mut::<Heard>().0.clear();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(gate_entities(&mut app).is_empty());
+        let hits = count.min(CASCADE_MAX_HITS);
+        assert_eq!(all.len(), hits, "{count} parts");
+        assert!(all.len() <= 5);
+        assert!(all.iter().all(|r| r.id == SoundId::PartDeleteMany));
+        for pair in all.windows(2) {
+            assert!(pair[1].pitch < pair[0].pitch, "falling");
+        }
+        assert_eq!(app.world().resource::<Cascades>().waiting(), 0);
+    }
+}
+
+/// Undo and redo sound when they take a step, and differently when there
+/// is none to take.
+#[test]
+fn undo_and_redo_ask_for_their_sounds() {
+    use crate::sim::{GateKind, HistoryCommand};
+    let mut app = editing_app();
+    let send = |app: &mut App, command: HistoryCommand| {
+        app.world_mut().write_message(command);
+        app.update();
+        heard(app)
+    };
+    assert_eq!(send(&mut app, HistoryCommand::Undo), [SoundId::UndoEmpty]);
+    assert_eq!(send(&mut app, HistoryCommand::Redo), [SoundId::UndoEmpty]);
+    place(&mut app, GateKind::Not { w: 1 }, 0.0);
+    app.update();
+    app.update();
+    assert_eq!(heard(&mut app), [SoundId::PartPlace]);
+    // The restore of the undo itself (a part removed, then put back) is
+    // the program's doing: only the undo and redo sounds.
+    assert_eq!(send(&mut app, HistoryCommand::Undo), [SoundId::Undo]);
+    assert!(gate_entities(&mut app).is_empty());
+    assert_eq!(send(&mut app, HistoryCommand::Redo), [SoundId::Redo]);
+    assert_eq!(gate_entities(&mut app).len(), 1);
+    assert_eq!(send(&mut app, HistoryCommand::Redo), [SoundId::UndoEmpty]);
+}
+
+/// The bed of the screen plays as one looping voice, changes with the
+/// screen (the old one is stopped, the new one started) and goes under
+/// "Reduce sound". On a machine with no audio device, like the rest.
+#[test]
+fn the_ambience_follows_the_screen() {
+    use bevy::state::app::StatesPlugin;
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        StatesPlugin,
+        AssetPlugin::default(),
+        AudioPlugin::default(),
+        GameAudioPlugin,
+    ))
+    .init_state::<crate::GameState>();
+    let beds = [SoundId::TitleAmbience, SoundId::EditorRoomTone];
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let loaded = |app: &App| {
+        let bank = app.world().resource::<SoundBank>();
+        let clips = app.world().resource::<Assets<SoundClip>>();
+        beds.into_iter()
+            .all(|id| bank.clip(id).is_some_and(|h| clips.get(h).is_some()))
+    };
+    while !loaded(&app) && Instant::now() < deadline {
+        app.update();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let playing = |app: &App| app.world().resource::<Ambience>().playing();
+    // The looping voices (the title's arrival is a voice too, for a
+    // moment).
+    let voices = |app: &mut App| {
+        let handles: Vec<_> = app
+            .world_mut()
+            .query::<&AudioPlayer<Voice>>()
+            .iter(app.world())
+            .map(|player| player.0.clone())
+            .collect();
+        let assets = app.world().resource::<Assets<Voice>>();
+        handles
+            .iter()
+            .filter(|h| assets.get(*h).is_some_and(|v| v.looped))
+            .count()
+    };
+    let files_are_audio = beds
+        .into_iter()
+        .all(|id| asset_state(id, &id.def(), &assets_dir()) == AssetState::InSync);
+    if !files_are_audio {
+        eprintln!(
+            "note: the beds are Git LFS pointers (or missing) here: checking only that no \
+             bed starts and nothing panics"
+        );
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(playing(&app), None);
+        assert_eq!(voices(&mut app), 0);
+        return;
+    }
+    app.update();
+    // The title screen: its bed, one voice, looping.
+    assert_eq!(playing(&app), Some(SoundId::TitleAmbience));
+    assert_eq!(voices(&mut app), 1);
+    {
+        let assets = app.world().resource::<Assets<Voice>>();
+        let (_, voice) = assets.iter().find(|(_, v)| v.looped).unwrap();
+        assert_eq!(voice.bus, Bus::Ambient);
+        assert_eq!((voice.fade_in, voice.fade_out), (1.0, 1.0));
+    }
+    // It stays one voice.
+    for _ in 0..10 {
+        app.update();
+    }
+    assert_eq!(voices(&mut app), 1);
+    assert_eq!(app.world().resource::<Ambience>().started, 1);
+    // Beds are not requests: none was made for one.
+    assert_eq!(stats(&app).bed, 0);
+    let title_stop = {
+        let assets = app.world().resource::<Assets<Voice>>();
+        assets
+            .iter()
+            .find(|(_, v)| v.looped)
+            .unwrap()
+            .1
+            .stop
+            .clone()
+    };
+    // Into the editor: the title's bed is told to stop (it fades out),
+    // the room tone starts: two voices for the crossfade, then one.
+    app.world_mut()
+        .resource_mut::<NextState<crate::GameState>>()
+        .set(crate::GameState::Simulating);
+    app.update();
+    app.update();
+    assert_eq!(playing(&app), Some(SoundId::EditorRoomTone));
+    assert!(title_stop.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(app.world().resource::<Ambience>().fading_out(), 1);
+    assert_eq!(voices(&mut app), 2);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while voices(&mut app) > 1 && Instant::now() < deadline {
+        app.update();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(voices(&mut app), 1, "the old bed is gone after its fade");
+    assert_eq!(app.world().resource::<Ambience>().fading_out(), 0);
+    // "Reduce sound": the bed stops and none starts.
+    app.world_mut().resource_mut::<AudioMixer>().settings.reduce = true;
+    app.update();
+    assert_eq!(playing(&app), None);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while voices(&mut app) > 0 && Instant::now() < deadline {
+        app.update();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(voices(&mut app), 0, "silent under Reduce sound");
+    // Off again: the bed is back.
+    app.world_mut().resource_mut::<AudioMixer>().settings.reduce = false;
+    app.update();
+    assert_eq!(playing(&app), Some(SoundId::EditorRoomTone));
+    assert_eq!(voices(&mut app), 1);
 }

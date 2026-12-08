@@ -1618,6 +1618,52 @@ mod tests {
         assert!(ids.contains(&"cpu_fibonacci"));
     }
 
+    /// A toast sounds once, as it comes up, by its kind.
+    #[test]
+    fn a_toast_sounds_once_as_it_comes_up_by_its_kind() {
+        use crate::audio::SoundId;
+        assert_eq!(toast_sound(FeedbackTone::Refused), SoundId::ToastError);
+        assert_eq!(toast_sound(FeedbackTone::Notice), SoundId::ToastWarning);
+        assert_eq!(toast_sound(FeedbackTone::Saved), SoundId::SaveOk);
+        assert_eq!(toast_sound(FeedbackTone::WireRefused), SoundId::WireRefused);
+        let message = "Cannot load".to_string();
+        let mut slot = ToastSlot::default();
+        slot.tick(None, false, 0.1);
+        assert!(!slot.came_up(), "nothing to say");
+        slot.tick(Some(&message), false, 0.1);
+        assert!(slot.came_up());
+        for _ in 0..1000 {
+            slot.tick(Some(&message), false, 0.1);
+            assert!(!slot.came_up(), "not while it stays, nor when it expires");
+        }
+        // Sent again, or another message: again.
+        slot.tick(Some(&message), true, 0.1);
+        assert!(slot.came_up());
+        let other = "Saved".to_string();
+        slot.tick(Some(&other), false, 0.1);
+        assert!(slot.came_up());
+        // Dismissed: silent.
+        slot.tick(None, false, 0.1);
+        assert!(!slot.came_up());
+        // The kinds: a refusal, a refused wire and a save say so; a
+        // message written without a kind is a notice, and a kind is read
+        // once.
+        let mut feedback = AuthoringFeedback::default();
+        feedback.refuse("no".into());
+        assert_eq!(feedback.take_tone(), FeedbackTone::Refused);
+        feedback.message = Some("Replaced the wire".into());
+        assert_eq!(feedback.take_tone(), FeedbackTone::Notice);
+        feedback.refuse_wire("no".into());
+        assert_eq!(feedback.take_tone(), FeedbackTone::WireRefused);
+        feedback.saved("Saved".into());
+        assert_eq!(feedback.take_tone(), FeedbackTone::Saved);
+        let mut state = EditorState::default();
+        state.fail("Cannot import".into());
+        assert_eq!(state.status.as_deref(), Some("Cannot import"));
+        assert!(state.take_status_failed());
+        assert!(!state.take_status_failed());
+    }
+
     #[test]
     fn toasts_expire_and_come_back_only_for_a_new_message() {
         let saved = "Saved \"adder\"".to_string();

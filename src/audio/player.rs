@@ -897,6 +897,135 @@ mod tests {
         }
     }
 
+    /// A clip whose samples say where they are: frame `i` is `i / frames`.
+    fn ramp(frames: usize) -> SoundClip {
+        SoundClip {
+            channels: 1,
+            sample_rate: 44_100,
+            samples: (0..frames).map(|i| i as f32 / frames as f32).collect(),
+        }
+    }
+
+    /// The left samples of the next `n` frames; panics if the voice ends.
+    fn lefts(decoder: &mut VoiceDecoder, n: usize) -> Vec<f32> {
+        (0..n)
+            .map(|_| {
+                let l = decoder.next().expect("the voice plays on");
+                decoder.next().unwrap();
+                l
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_looped_voice_wraps_without_a_gap() {
+        let live = LiveMix::shared();
+        let frames = 1000;
+        let bed = Voice {
+            looped: true,
+            ..voice(ramp(frames), &live)
+        };
+        let mut decoder = bed.decoder();
+        assert_eq!(decoder.total_duration(), None, "it has no end");
+        // Three and a half times round: every frame is the clip's frame
+        // at that place, the first following the last with nothing
+        // between (no silence, no repeated or skipped frame).
+        let out = lefts(&mut decoder, frames * 3 + 500);
+        for (i, s) in out.iter().enumerate() {
+            let want = (i % frames) as f32 / frames as f32;
+            assert!((s - want).abs() < 1e-6, "frame {i}: {s} for {want}");
+        }
+        // It still follows its bus, live.
+        live.set_focused(false);
+        assert!(lefts(&mut decoder, 4410)[4409].abs() < 0.001);
+        // A one-shot of the same clip ends where the clip does.
+        let mut once = voice(ramp(frames), &LiveMix::shared()).decoder();
+        assert_eq!(lefts(&mut once, frames).len(), frames);
+        assert_eq!(once.next(), None);
+        // An empty clip does not spin for ever.
+        let empty = Voice {
+            looped: true,
+            ..voice(SoundClip::silent(), &live)
+        };
+        assert_eq!(empty.decoder().next(), None);
+    }
+
+    #[test]
+    fn a_bed_fades_in_and_out_and_ends_when_stopped() {
+        let live = LiveMix::shared();
+        let stop = Arc::new(AtomicBool::new(false));
+        // A one-second clip of a constant 0.5, faded over half a second.
+        let bed = Voice::bed(clip(44_100), Bus::Ambient, 0.5, live.clone(), stop.clone());
+        assert!(bed.looped);
+        let mut decoder = bed.decoder();
+        let rise = lefts(&mut decoder, 22_050);
+        assert_eq!(rise[0], 0.0, "from silence");
+        for pair in rise.windows(2) {
+            assert!(pair[1] >= pair[0] && pair[1] - pair[0] < 1e-4, "a ramp");
+        }
+        assert!((rise[11_025] - 0.25).abs() < 0.001, "half way at half");
+        // Full from then on, round the loop.
+        let full = lefts(&mut decoder, 60_000);
+        assert!(full.iter().all(|s| (s - 0.5).abs() < 1e-6));
+        // Stopped (the bed changed): down to silence over the same half
+        // second, without a step, and then it ends.
+        stop.store(true, Ordering::Relaxed);
+        let rest: Vec<f32> = decoder.collect();
+        let fall: Vec<f32> = rest.iter().step_by(2).copied().collect();
+        assert!(
+            (22_000..=22_050 + VoiceDecoder::POLL).contains(&fall.len()),
+            "{}",
+            fall.len()
+        );
+        for pair in fall.windows(2) {
+            assert!(pair[1] <= pair[0] + 1e-6 && pair[0] - pair[1] < 1e-4);
+        }
+        assert!(fall.last().unwrap().abs() < 1e-4, "to silence");
+        // Stopped while still fading in: down from where it was.
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut decoder =
+            Voice::bed(clip(44_100), Bus::Ambient, 0.5, live.clone(), stop.clone()).decoder();
+        let rise = lefts(&mut decoder, 4096);
+        stop.store(true, Ordering::Relaxed);
+        let fall: Vec<f32> = decoder.step_by(2).collect();
+        assert!((fall[0] - rise[4095]).abs() < 1e-3, "no jump");
+        assert!(fall.last().unwrap().abs() < 1e-4);
+        // The Ambient bus's gain reaches a bed like any voice.
+        live.apply(&AudioSettings {
+            volume: [1.0, 1.0, 1.0, 0.5, 1.0],
+            ..AudioSettings::default()
+        });
+        let mut quiet = Voice::bed(
+            clip(44_100),
+            Bus::Ambient,
+            0.0,
+            live.clone(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .decoder();
+        assert!((lefts(&mut quiet, 100)[99] - 0.125).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_bed_is_not_a_request() {
+        let mut player = SoundPlayer::default();
+        for id in [SoundId::TitleAmbience, SoundId::EditorRoomTone] {
+            assert_eq!(
+                player.decide(
+                    0.0,
+                    &PlaySound::new(id),
+                    &id.def(),
+                    &mixer(),
+                    OPEN,
+                    Some(6.0)
+                ),
+                Err(Skipped::Bed)
+            );
+        }
+        assert_eq!(player.stats.bed, 2);
+        assert_eq!(player.stats.skipped(), 2);
+    }
+
     fn mixer() -> AudioMixer {
         AudioMixer::new(AudioSettings::default())
     }
