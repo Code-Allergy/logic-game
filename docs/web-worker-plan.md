@@ -724,3 +724,70 @@ few days but not a redesign.
 3. Whole `Design` snapshot per edit.
 4. Keep simulating when the tab is hidden (existing debt cap).
 5. Keep the in-frame engine as a fallback, with a `?sim=main` switch.
+
+## 13. What was built, and what was measured
+
+Milestones M0 to M5 are implemented on `claude/web-worker-plan`; this
+section records where the build departs from the plan above, and the
+measurements.
+
+### Deviations
+
+* **No separate `logi-sim-host` crate.** The protocol, `SimHost` (the
+  worker's side), `Client` and `FrameReceiver` (the page's side) are
+  `logi_sim::wire`, behind the `wire` feature of `logi-sim` (serde,
+  postcard; off by default, so native builds are unchanged).
+* **The worker's loop is Rust, as planned**, in `sim-worker/src/worker.rs`;
+  the page side is `sim-worker/src/client.rs` (a `lib` the game links on
+  wasm32), and `sim-worker-probe` is a page that drives the worker alone
+  (`sim-worker/spike`).
+* **The page waits for the worker's `Ready` before posting anything.** A
+  module worker instantiates its wasm asynchronously, so its `onmessage`
+  is not set when the page's first messages arrive, and they are dropped.
+  `Client::take_outgoing` returns nothing until `Ready` has been
+  received. (Found in the browser, not in the native tests.)
+* **Frames are acknowledged when the page takes them** (once per
+  frame, in `drive_local_engine_system`), not when `project_probes_system`
+  uses them; the effect is the same, one frame in flight.
+* **trunk's `wasm-opt` is off for both links** (`data-wasm-opt="0"`): the
+  version trunk 0.22.2 downloads rejects what the toolchain emits unless a
+  feature list is passed, and the deploy workflow already runs its own
+  `wasm-opt` over `dist/`. It now uses `-O3` for the worker and `-Os` for
+  the game. Without this change the main link's own trunk `wasm-opt` step
+  fails in a local release build.
+* **Trunk gives the worker unhashed names** (`sim-worker_loader.js`,
+  `sim-worker.js`, `sim-worker_bg.wasm`), the game hashed ones. A browser
+  or the Pages CDN may therefore serve a stale worker after a deploy; if
+  that shows up, add a version to the worker URL (the page knows its own
+  hash).
+* **A `?bench=<workspace>` hook and `window.__gq`** (`src/sim/webbench.rs`,
+  wasm only) open a built-in workspace running unlimited and publish the
+  tick counter, for `scripts/web-throughput.js`. They do nothing without
+  the query parameter.
+
+### Measurements
+
+Headless Chromium (no GPU: the page renders in software), nestest in the
+built-in `nes` workspace, running unlimited, release build, after the
+deploy workflow's `wasm-opt`; `scripts/web-throughput.js`, median of the
+per-second samples, 10 to 15 s after a warm-up. "Of real time" is against
+the NES clock (5,369,318 Hz). Same binary and machine; `?sim=main` is the
+in-frame engine of before this work.
+
+| Viewport | Mode | Page frame rate | Ticks per second | Of real time |
+| --- | --- | --- | --- | --- |
+| 256 x 160 | in the page (`?sim=main`) | 19.6 and 19.7 fps | 0.40 M and 0.44 M | 7.5% and 8.2% |
+| 256 x 160 | worker | 23.8 and 25.0 fps | 2.96 M and 3.04 M | 55% and 57% |
+| 1280 x 720 | in the page | 3.4 fps | 0.067 to 0.072 M | 1.2 to 1.3% |
+| 1280 x 720 | worker | 3.5 to 3.6 fps | 2.4 to 2.8 M | 45 to 52% |
+
+Reading it: the in-frame engine's rate follows the page's frame rate (8 ms
+of every frame: 19.6 fps gives about 16% duty and 8% of real time, which
+extrapolates to about 24% at 60 fps, in line with the 20 to 35% measured on
+real machines), and the worker's does not (about 55% of real time at any
+frame rate here). At a steady 60 fps the model of section 7 predicts about
+2.3x (55% against about 24%), and in these software-rendered runs the
+ratio is 7x to 40x because the page is slow. Frame rates did not get
+worse with the worker (24 to 25 fps against 20 fps: the page no longer
+burns 8 ms a frame). A run on a machine with a GPU is still to be done and
+is the number to quote.
