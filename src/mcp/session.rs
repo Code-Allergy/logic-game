@@ -577,6 +577,11 @@ impl Session {
             return Err(format!("ticks is from 1 to {}", run::MAX_TICKS));
         }
         let rec = rig.record_speakers(&sites, ticks);
+        let ticks = if rec.truncated {
+            rec.end - rec.start
+        } else {
+            ticks
+        };
         let frames = record::render(&sites, &clocks, &rec, ticks);
         let bytes = wav::encode_pcm16(&frames, 2, crate::audio::synth::SAMPLE_RATE);
         if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -601,6 +606,12 @@ impl Session {
                 site.params.w,
                 if site.params.w == 1 { "" } else { "s" },
                 clocks[k],
+            ));
+        }
+        if rec.truncated {
+            text.push_str(&format!(
+                "  warning: stopped after {:.2} s: the recording kept as many events as it may\n",
+                ticks as f64 / clocks[0]
             ));
         }
         if rec.lost > 0 {

@@ -88,6 +88,9 @@ pub const MAX_FILL_FACTOR: f64 = 4.0;
 /// simulation's time.
 pub const MAX_MARK_JUMP: f64 = RATE;
 
+/// The slowest clock a tape takes, in Hz (a tick of 100 s).
+pub const MIN_CLOCK_HZ: f64 = 0.01;
+
 /// How far above the floor the speed must come back to sound again.
 pub const FLOOR_HYSTERESIS: f64 = 0.05;
 
@@ -323,7 +326,7 @@ impl Tape {
     pub fn new(cfg: StreamConfig, clock_hz: f64, origin: u64) -> Self {
         let mut t = Self {
             cfg,
-            per_tick: RATE / clock_hz.max(1.0),
+            per_tick: RATE / clock_hz.max(MIN_CLOCK_HZ),
             origin,
             delta: vec![0.0; DELTA_LEN],
             done: 0,
@@ -372,7 +375,7 @@ impl Tape {
     /// Change the clock (the next ticks are `1 / clock_hz` seconds); the
     /// caller restarts the tape.
     pub fn set_clock(&mut self, clock_hz: f64) {
-        self.per_tick = RATE / clock_hz.max(1.0);
+        self.per_tick = RATE / clock_hz.max(MIN_CLOCK_HZ);
     }
 
     pub fn per_tick(&self) -> f64 {
@@ -675,7 +678,7 @@ impl Channel {
                 self.mark_tick = tick;
                 self.meter.mark(frames, tick);
                 if self.mode != Mode::Floored {
-                    if self.tape.ahead(tick) > MAX_MARK_JUMP {
+                    if self.tape.ahead(tick) > MAX_MARK_JUMP.max(4.0 * self.tape.per_tick()) {
                         // Far more simulated time than a queue holds (a
                         // channel that missed the start, a slow clock
                         // under an unlimited run): play from there, do
@@ -703,7 +706,7 @@ impl Channel {
 
     /// The speed as a fraction of the clock, if it is known.
     fn speed(&self, frames: u64, clock_hz: f64) -> Option<f64> {
-        Some(self.meter.tick_rate(frames)? / clock_hz.max(1.0))
+        Some(self.meter.tick_rate(frames)? / clock_hz.max(MIN_CLOCK_HZ))
     }
 
     /// Decisions that need the speed; every few dozen frames.
@@ -726,7 +729,8 @@ impl Channel {
         }
         // Far too much queued: play from now on, not from long ago.
         if matches!(self.mode, Mode::Buffering | Mode::Playing)
-            && self.tape.fill() > MAX_FILL_FACTOR * self.target_fill
+            // (a tick of a very slow clock is itself more than the queue)
+            && self.tape.fill() > (MAX_FILL_FACTOR * self.target_fill).max(4.0 * self.tape.per_tick())
         {
             self.fade_to(Then::Restart(self.mark_tick));
         }

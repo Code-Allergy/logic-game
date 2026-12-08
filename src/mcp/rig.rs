@@ -474,6 +474,12 @@ impl Rig {
                 }
             }
             rec.reached = self.sim.tick_count().min(rec.end);
+            if rec.events.len() >= logi_sim::stream::MAX_RECORDED_EVENTS {
+                // As many events as a recording keeps: it ends here.
+                rec.end = rec.reached;
+                rec.truncated = true;
+                break;
+            }
         }
         rec.done = true;
         rec

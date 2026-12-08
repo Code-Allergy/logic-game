@@ -683,3 +683,38 @@ fn an_unpaced_follow_speaker_takes_the_rate_the_simulation_runs_at() {
     assert!((r - 1.0).abs() < 0.02, "{r}");
     assert!(rig.mix.fill_seconds(0).unwrap() < 0.2);
 }
+
+#[test]
+fn a_follow_speaker_paced_below_one_hertz_still_clicks() {
+    // A 0.5 Hz transport: a tick is two seconds, and a mark jumps 88 200
+    // samples, more than a second of them.
+    let ring = StreamRing::new(1 << 12);
+    ring.set_follow_hz(0.5);
+    let feed = SpeakerFeed::new(ring.clone());
+    feed.set_configs(vec![StreamConfig {
+        clock: SpeakerClock::Follow,
+        ..StreamConfig::default()
+    }]);
+    let mut mix = SpeakerMix::new(feed);
+    let mut peak = 0.0f32;
+    let mut tick = 0u64;
+    for block in 0..400 {
+        // A tick every two seconds (20 blocks of 4410 frames).
+        if block % 20 == 0 {
+            ring.push_all(&[
+                StreamMsg::Event {
+                    stream: 0,
+                    tick,
+                    value: (tick % 2) as u32,
+                },
+                StreamMsg::Mark { tick: tick + 1 },
+            ]);
+            tick += 1;
+        }
+        let mut out = vec![0.0f32; 2 * 4410];
+        mix.render(&mut out);
+        peak = peak.max(out.iter().fold(0.0, |a, s| a.max(s.abs())));
+        assert!(mix.fill_seconds(0).unwrap() < 5.0);
+    }
+    assert!(peak > 0.05, "a 0.5 Hz beeper is silent: {peak}");
+}

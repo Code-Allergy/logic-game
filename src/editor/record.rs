@@ -72,7 +72,7 @@ pub fn clock_of(site: &SpeakerSite, tick_rate: f64) -> f64 {
     if site.params.clock_hz > 0 {
         f64::from(site.params.clock_hz)
     } else {
-        tick_rate.max(1.0)
+        tick_rate.max(crate::audio::speaker::MIN_CLOCK_HZ)
     }
 }
 
@@ -228,7 +228,13 @@ pub fn record_audio_system(
         editor.fail("The recording was cut short: the circuit was reset or changed.".into());
         return;
     }
-    let frames = render(&active.sites, &active.clocks, &rec, active.ticks);
+    // A recording that kept as many events as it may ended short.
+    let ticks = if rec.truncated {
+        rec.end - rec.start
+    } else {
+        active.ticks
+    };
+    let frames = render(&active.sites, &active.clocks, &rec, ticks);
     let bytes = wav::encode_pcm16(&frames, 2, crate::audio::synth::SAMPLE_RATE);
     let saved = save(&bytes, state.dir.as_deref());
     // Play it once, on the Speakers bus.
@@ -250,6 +256,14 @@ pub fn record_audio_system(
         ));
         commands.spawn((AudioPlayer(voice), PlaybackSettings::DESPAWN));
     }
+    let short = if rec.truncated {
+        format!(
+            " (stopped after {:.1} s: that is as many events as a recording keeps)",
+            ticks as f64 / active.clocks.first().copied().unwrap_or(1.0)
+        )
+    } else {
+        String::new()
+    };
     let lost = if rec.lost > 0 {
         format!(" ({} events were lost)", rec.lost)
     } else {
@@ -257,7 +271,7 @@ pub fn record_audio_system(
     };
     match saved {
         Ok(place) => {
-            editor.status = Some(format!("Recorded and {place}{lost}."));
+            editor.status = Some(format!("Recorded and {place}{short}{lost}."));
             state.last_saved = Some(place);
         }
         Err(e) => editor.fail(format!("Recorded, but it could not be saved: {e}")),
@@ -290,7 +304,15 @@ mod tests {
     fn a_speakers_clock_is_its_own_or_the_transports() {
         assert_eq!(clock_of(&site(5_369_318, 0), 1000.0), 5_369_318.0);
         assert_eq!(clock_of(&site(0, 0), 2500.0), 2500.0);
-        assert_eq!(clock_of(&site(0, 0), 0.0), 1.0);
+        assert_eq!(
+            clock_of(&site(0, 0), 0.0),
+            crate::audio::speaker::MIN_CLOCK_HZ
+        );
+        assert_eq!(
+            clock_of(&site(0, 0), 0.5),
+            0.5,
+            "a transport below 1 Hz is itself"
+        );
     }
 
     #[test]

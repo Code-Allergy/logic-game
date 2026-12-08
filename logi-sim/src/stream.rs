@@ -210,9 +210,14 @@ pub struct StreamCursor {
     /// its time can be put on the simulation's: a speaker made while the
     /// simulation runs starts counting at 0, not at the tick it was made.
     key: Option<usize>,
-    /// Simulation tick minus the speaker's own, as of the last
-    /// [`Self::resync`].
-    offset: u64,
+}
+
+/// The simulation tick of an event the speaker stamped `t` (40 bits, by
+/// its own counter, which reads `own_now`): how long ago it was, modulo
+/// 2^40, taken from the simulation's tick now. Right across the wrap of
+/// the speaker's counter, and for a speaker that began counting late.
+pub fn expand_tick(sim_now: u64, own_now: u64, t: u64) -> u64 {
+    sim_now.wrapping_sub(own_now.wrapping_sub(t) & mask(SPEAKER_TICK_BITS))
 }
 
 /// What a drain found besides events.
@@ -242,7 +247,6 @@ impl StreamCursor {
             ring_bits,
             seen: 0,
             key,
-            offset: 0,
         };
         c.resync(sim);
         c
@@ -267,7 +271,6 @@ impl StreamCursor {
     /// Skip what is in the ring now.
     pub fn resync(&mut self, sim: &Sim) {
         self.seen = self.written(sim);
-        self.offset = sim.tick_count().wrapping_sub(self.own_tick(sim));
     }
 
     /// Append the events written since the last call to `out` as
@@ -279,7 +282,7 @@ impl StreamCursor {
         let ring = 1u32 << self.ring_bits;
         let written = mem[ring as usize] as u32;
         let now = self.own_tick(sim);
-        let offset = self.offset;
+        let sim_now = sim.tick_count();
         let new = written.wrapping_sub(self.seen);
         let mut found = Drained::default();
         let mut first = self.seen;
@@ -288,9 +291,11 @@ impl StreamCursor {
             first = written.wrapping_sub(ring);
         }
         let expand = |word: u64| {
-            let t = word >> SPEAKER_TICK_SHIFT & mask(SPEAKER_TICK_BITS);
-            now.wrapping_sub(now.wrapping_sub(t) & mask(SPEAKER_TICK_BITS))
-                .wrapping_add(offset)
+            expand_tick(
+                sim_now,
+                now,
+                word >> SPEAKER_TICK_SHIFT & mask(SPEAKER_TICK_BITS),
+            )
         };
         let mut n = first;
         if found.lost > 0 {
@@ -335,7 +340,18 @@ pub struct Recording {
     pub broken: bool,
     /// Events that a ring overflowed on before they were read.
     pub lost: u64,
+    /// The most events to keep (0: [`MAX_RECORDED_EVENTS`]); a recording
+    /// that reaches it ends there, short, and says so.
+    pub max_events: usize,
+    /// It ended short because it kept as many events as it may: `end` is
+    /// where it stopped.
+    pub truncated: bool,
 }
+
+/// The most events a recording keeps by default: 8 million (128 MB). A
+/// speaker of a console can change every tick; two minutes of that is
+/// hundreds of millions of events.
+pub const MAX_RECORDED_EVENTS: usize = 8_000_000;
 
 /// A [`Recording`] shared between the engine's thread and its owner.
 pub type SharedRecording = Arc<Mutex<Recording>>;
@@ -371,6 +387,7 @@ impl StreamState {
                     start,
                     end: start.saturating_add(ticks),
                     reached: start,
+                    max_events: r.max_events,
                     ..Recording::default()
                 };
             }
@@ -395,6 +412,12 @@ impl StreamState {
     pub fn set_probes(&mut self, probes: Vec<StreamProbe>, sim: Option<&Sim>) {
         self.probes = probes;
         self.resolve(sim);
+        // The streams are numbered by the list: a stream that was another
+        // speaker is another speaker now. The listener starts them afresh
+        // (a recording of the old list is over).
+        if let Some(sim) = sim {
+            self.restart(sim);
+        }
         // Nothing left to record: the recording is over, and broken.
         if self.probes.is_empty() {
             self.break_recording();
@@ -482,8 +505,23 @@ impl StreamState {
             && let Ok(mut r) = rec.lock()
             && !r.done
         {
+            let cap = if r.max_events == 0 {
+                MAX_RECORDED_EVENTS
+            } else {
+                r.max_events
+            };
             for m in &self.buf {
                 match *m {
+                    StreamMsg::Event { tick, .. }
+                        if r.events.len() >= cap && tick >= r.start && tick < r.end =>
+                    {
+                        // Full: it ends here, at this tick, short.
+                        r.end = tick;
+                        r.reached = tick;
+                        r.truncated = true;
+                        r.done = true;
+                        break;
+                    }
                     StreamMsg::Event {
                         stream,
                         tick,

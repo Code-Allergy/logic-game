@@ -453,6 +453,8 @@ fn state_of(sim: &Sim, spk: NodeId, ring: &Arc<StreamRing>) -> StreamState {
         }],
         Some(sim),
     );
+    // The new list came with a restart; this test is about what follows.
+    while ring.pop().is_some() {}
     st
 }
 
@@ -775,4 +777,61 @@ fn a_flat_out_run_never_outruns_a_speakers_ring() {
             }
         }
     }
+}
+
+#[test]
+fn a_recording_stops_short_at_its_event_cap_instead_of_growing_without_end() {
+    let (d, spk) = beeper(2, 1, 12);
+    let mut core = EngineCore::new(Options::default());
+    core.set_stream_probes(vec![StreamProbe {
+        path: vec![],
+        node: spk,
+    }]);
+    core.load(&d, 1);
+    let rec = SharedRecording::default();
+    rec.lock().unwrap().max_events = 1000;
+    core.set_stream_recorder(Some((rec.clone(), 10_000_000)));
+    core.set_rate(Rate::Unlimited);
+    let start = Instant::now();
+    while !rec.lock().unwrap().done {
+        core.run(Duration::from_millis(2), &|| start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+    let r = rec.lock().unwrap().clone();
+    assert!(r.truncated && !r.broken);
+    assert_eq!(r.events.len(), 1000);
+    // An edge a tick: it ended at the tick of the first event it had no room for.
+    assert_eq!(r.end, r.start + 1000);
+    assert!(r.events.iter().all(|e| e.1 < r.end));
+}
+
+#[test]
+fn an_event_tick_is_taken_from_the_simulations_across_the_speakers_wrap() {
+    let wrap = 1u64 << 40;
+    // Not wrapped: the speaker counts from where the simulation does.
+    assert_eq!(expand_tick(1000, 1000, 990), 990);
+    // A speaker that began counting at 0 when the simulation was at 5000.
+    assert_eq!(expand_tick(5010, 10, 7), 5007);
+    // The speaker's counter wrapped three ticks after an event stamped
+    // 2^40 - 2, and the simulation is far past 2^40.
+    assert_eq!(expand_tick(wrap + 9, 3, wrap - 2), wrap + 4);
+    assert_eq!(expand_tick(3 * wrap + 9, 3, wrap - 2), 3 * wrap + 4);
+}
+
+#[test]
+fn a_change_of_the_probe_list_restarts_the_streams() {
+    let (d, a) = beeper(8, 4, 8);
+    let mut core = EngineCore::new(Options::default());
+    let ring = StreamRing::new(1024);
+    core.set_stream_sink(Some(ring.clone()));
+    let probe = StreamProbe {
+        path: vec![],
+        node: a,
+    };
+    core.set_stream_probes(vec![probe.clone(), probe.clone()]);
+    core.load(&d, 1);
+    while ring.pop().is_some() {}
+    // A speaker went: stream 1 is no longer what it was.
+    core.set_stream_probes(vec![probe]);
+    assert!(matches!(ring.pop(), Some(StreamMsg::Restart { .. })));
 }
