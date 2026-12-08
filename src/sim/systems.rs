@@ -2141,6 +2141,33 @@ mod tests {
     }
 
     #[test]
+    fn transport_more_card_with_speakers_fits_its_room() {
+        // The Real speed and Record rows are in it when a design has
+        // speakers, with a recording under way.
+        let theme = Theme::day();
+        let ctx = crate::ui_style::test_ui::ctx(&theme);
+        for progress in [None, Some(0.4)] {
+            let mut config = SimulationConfig {
+                speakers: 2,
+                speaker_clock: Some(5_369_318.0),
+                record_progress: progress,
+                ..Default::default()
+            };
+            let rect = crate::ui_style::test_ui::measure(&ctx, |ui| {
+                transport_more_card(ui, &theme.palette, &mut config, "9.99 MHz", Some(12_345));
+            });
+            let max = crate::ui_style::TRANSPORT_MORE_SIZE;
+            assert!(
+                rect.width() <= max.x + 0.5 && rect.height() <= max.y,
+                "{:?} with progress {progress:?}",
+                rect.size()
+            );
+            // Drawing alone asks for nothing.
+            assert!(!config.record_request && !config.real_speed);
+        }
+    }
+
+    #[test]
     fn ticks_group_by_thousands() {
         assert_eq!(format_tick(0), "0");
         assert_eq!(format_tick(999), "999");

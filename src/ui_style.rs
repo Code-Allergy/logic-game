@@ -586,7 +586,7 @@ pub const UNDO_CARD: Vec2 = Vec2::new(
     34.0 + BUTTON_EDGE + 2.0 * (8.0 + 2.5),
 );
 /// The exact-rate popover under the transport card.
-pub const TRANSPORT_MORE_SIZE: Vec2 = Vec2::new(280.0, 232.0);
+pub const TRANSPORT_MORE_SIZE: Vec2 = Vec2::new(280.0, 244.0);
 
 /// Where the floating HUD cards sit for a window size (logical pixels,
 /// y down): the canvas fills the window and the cards float over it,

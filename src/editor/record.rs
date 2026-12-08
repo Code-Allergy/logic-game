@@ -48,6 +48,8 @@ pub struct RecordState {
     active: Option<Active>,
     /// Where the last recording was saved (native), for the status line.
     pub last_saved: Option<String>,
+    /// Save recordings here instead of [`recordings_dir`] (tests).
+    pub dir: Option<PathBuf>,
 }
 
 impl RecordState {
@@ -110,13 +112,14 @@ pub fn recordings_dir() -> PathBuf {
 
 /// Save a finished recording: a file natively, a download in the browser.
 /// The place it went, for the status line.
-pub fn save(bytes: &[u8]) -> Result<String, String> {
+pub fn save(bytes: &[u8], dir: Option<&Path>) -> Result<String, String> {
     let name = file_name();
     if file_io::AVAILABLE {
         file_io::download(&name, "audio/wav", bytes)?;
         Ok(format!("downloaded as {name}"))
     } else {
-        save_in(&recordings_dir(), &name, bytes).map(|p| format!("saved to {}", p.display()))
+        let dir = dir.map_or_else(recordings_dir, Path::to_path_buf);
+        save_in(&dir, &name, bytes).map(|p| format!("saved to {}", p.display()))
     }
 }
 
@@ -183,7 +186,7 @@ pub fn record_audio_system(
     }
     let frames = render(&active.sites, &active.clocks, &rec, active.ticks);
     let bytes = wav::encode_pcm16(&frames, 2, crate::audio::synth::SAMPLE_RATE);
-    let saved = save(&bytes);
+    let saved = save(&bytes, state.dir.as_deref());
     // Play it once, on the Speakers bus.
     if let (Some(mixer), Some(gate), Some(voices)) = (&mixer, &gate, voices.as_deref_mut())
         && gate.unlocked
@@ -214,5 +217,211 @@ pub fn record_audio_system(
             state.last_saved = Some(place);
         }
         Err(e) => editor.fail(format!("Recorded, but it could not be saved: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::speaker::{SpeakerMode, SpeakerParams};
+    use crate::sim::{CreateGate, CreateWire, GateKind, SimRuntime, SimulationRuntimePlugin};
+    use std::time::{Duration, Instant};
+
+    fn site(clock_hz: u32, pan: i8) -> SpeakerSite {
+        SpeakerSite {
+            path: vec![],
+            node: Default::default(),
+            params: SpeakerParams {
+                mode: SpeakerMode::Level,
+                w: 1,
+                signed: false,
+                clock_hz,
+                volume: 100,
+                pan,
+            },
+        }
+    }
+
+    #[test]
+    fn a_speakers_clock_is_its_own_or_the_transports() {
+        assert_eq!(clock_of(&site(5_369_318, 0), 1000.0), 5_369_318.0);
+        assert_eq!(clock_of(&site(0, 0), 2500.0), 2500.0);
+        assert_eq!(clock_of(&site(0, 0), 0.0), 1.0);
+    }
+
+    #[test]
+    fn a_recording_is_rendered_panned_and_at_real_speed() {
+        // Two speakers at 1 kHz, one hard left toggling every 10 ticks, one
+        // hard right toggling every 20: 50 Hz and 25 Hz tones for 2 s.
+        let rec = Recording {
+            start: 100,
+            end: 2100,
+            events: (0..200u64)
+                .map(|k| (0u16, 100 + k * 10, u32::from(k % 2 == 0)))
+                .chain((0..100u64).map(|k| (1u16, 100 + k * 20, u32::from(k % 2 == 0))))
+                .collect(),
+            reached: 2100,
+            done: true,
+            ..Recording::default()
+        };
+        let sites = [site(1000, -100), site(1000, 100)];
+        let frames = render(&sites, &[1000.0, 1000.0], &rec, 2000);
+        assert_eq!(frames.len(), 2 * 2 * 44_100, "two seconds of stereo frames");
+        let side = |ch: usize| -> f32 {
+            frames[44_100..]
+                .iter()
+                .skip(ch)
+                .step_by(2)
+                .fold(0.0, |a, s| a.max(s.abs()))
+        };
+        // Each speaker is on its own side only.
+        assert!(side(0) > 0.3 && side(1) > 0.3);
+        let (l, r): (Vec<f32>, Vec<f32>) =
+            frames.chunks(2).skip(44_100).map(|f| (f[0], f[1])).unzip();
+        let crossings = |v: &[f32]| v.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        // 1 s of 50 Hz and of 25 Hz.
+        assert!((crossings(&l) as i64 - 50).abs() <= 1, "{}", crossings(&l));
+        assert!((crossings(&r) as i64 - 25).abs() <= 1, "{}", crossings(&r));
+        // Nothing recorded is silence of the right length.
+        let silent = render(&sites, &[1000.0, 1000.0], &Recording::default(), 500);
+        assert_eq!(silent.len(), 2 * 22_050);
+        assert!(silent.iter().all(|s| *s == 0.0));
+    }
+
+    #[test]
+    fn a_recording_is_saved_as_a_wav_that_reads_back() {
+        let dir = std::env::temp_dir().join(format!("gq-rec-{}", uuid::Uuid::new_v4()));
+        let frames: Vec<f32> = (0..4410).flat_map(|i| [i as f32 / 8820.0, -0.25]).collect();
+        let bytes = wav::encode_pcm16(&frames, 2, 44_100);
+        let place = save(&bytes, Some(&dir)).unwrap();
+        assert!(place.starts_with("saved to "), "{place}");
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(files.len(), 1);
+        let path = files[0].as_ref().unwrap().path();
+        assert!(path.extension().is_some_and(|e| e == "wav"));
+        let pcm = wav::decode(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            (pcm.channels, pcm.sample_rate, pcm.frames()),
+            (2, 44_100, 4410)
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The whole flow in a headless app: the transport asks, the circuit
+    /// runs flat out, the card shows progress, and the WAV is written.
+    #[test]
+    fn the_record_button_records_and_saves_a_wav() {
+        let dir = std::env::temp_dir().join(format!("gq-rec-{}", uuid::Uuid::new_v4()));
+        let mut app = App::new();
+        app.add_plugins(SimulationRuntimePlugin {
+            runtime: SimRuntime::Threadless,
+        })
+        .init_resource::<SimulationConfig>()
+        .init_resource::<EditorState>()
+        .insert_resource(RecordState {
+            dir: Some(dir.clone()),
+            ..Default::default()
+        })
+        .add_systems(Update, record_audio_system);
+        // A clock into a speaker that declares 1 kHz.
+        let create = |app: &mut App, kind: GateKind, label: &str| {
+            app.world_mut().write_message(CreateGate {
+                kind,
+                position: Vec2::ZERO,
+                label: Some(label.into()),
+            });
+            app.update();
+            app.update();
+            let mut q = app
+                .world_mut()
+                .query::<(Entity, &crate::sim::GateLabel, &crate::sim::GateIdentity)>();
+            q.iter(app.world())
+                .find(|(_, l, _)| l.value == label)
+                .map(|(e, _, i)| (e, i.uuid))
+                .unwrap()
+        };
+        let (_, clk) = create(
+            &mut app,
+            GateKind::Clock {
+                period: 20,
+                duty: 10,
+                phase: 0,
+            },
+            "clk",
+        );
+        let (_, spk) = create(
+            &mut app,
+            GateKind::Speaker {
+                mode: crate::sim::SpeakerMode::Level,
+                w: 1,
+                signed: false,
+                clock: 1000,
+                volume: 100,
+                pan: 0,
+            },
+            "spk",
+        );
+        app.world_mut().write_message(CreateWire {
+            source_gate: clk,
+            source_pin: 0,
+            sink_gate: spk,
+            sink_pin: 0,
+        });
+        app.update();
+        app.update();
+        {
+            let mut config = app.world_mut().resource_mut::<SimulationConfig>();
+            config.record_seconds = 2;
+            config.record_request = true;
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut saw_progress = false;
+        loop {
+            app.update();
+            let config = app.world().resource::<SimulationConfig>();
+            saw_progress |= config.record_progress.is_some();
+            if !app.world().resource::<RecordState>().is_recording() && saw_progress {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the recording did not finish");
+        }
+        let editor = app.world().resource::<EditorState>();
+        assert!(
+            editor
+                .status
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Recorded and saved to")),
+            "{:?} / {:?}",
+            editor.status,
+            editor.status_failed
+        );
+        assert!(
+            app.world()
+                .resource::<SimulationConfig>()
+                .record_progress
+                .is_none()
+        );
+        assert!(
+            app.world().resource::<SimBridge>().recording().is_none(),
+            "the live sound and the rate are back"
+        );
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(files.len(), 1);
+        let pcm = wav::decode(&std::fs::read(files[0].as_ref().unwrap().path()).unwrap()).unwrap();
+        // Two seconds of a 50 Hz square wave.
+        assert_eq!(
+            (pcm.channels, pcm.sample_rate, pcm.frames()),
+            (2, 44_100, 88_200)
+        );
+        let left: Vec<f32> = pcm.samples.iter().step_by(2).skip(8820).copied().collect();
+        let crossings = left
+            .windows(2)
+            .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+            .count();
+        assert!(
+            (88..=92).contains(&crossings),
+            "{crossings} rising edges in 1.8 s of a 50 Hz tone"
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 }
