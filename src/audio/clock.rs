@@ -266,6 +266,8 @@ pub struct ClockGen {
     until_poll: usize,
     /// Beats started so far (clicks, whether or not they were audible).
     pub beats: u64,
+    /// Grains of chatter started so far.
+    pub grains: u64,
 }
 
 impl ClockGen {
@@ -280,6 +282,7 @@ impl ClockGen {
             rate: 0.0,
             until_poll: 0,
             beats: 0,
+            grains: 0,
         }
     }
 
@@ -341,6 +344,7 @@ impl ClockGen {
             self.grain_wait = self.grain_wait.min(mean);
             self.grain_wait -= 1.0;
             if self.grain_wait <= 0.0 {
+                self.grains += 1;
                 self.start(Clip::Grain, chatter, GRAIN_GAIN_DB, GRAIN_PITCH, GRAIN_PAN);
                 // Between half and one and a half intervals: dense and
                 // irregular, never a beat.
@@ -737,8 +741,19 @@ mod tests {
         assert!(render_at(100.0, 1.0).iter().all(|f| *f == (0.0, 0.0)));
         assert!(render_at(5000.0, 1.0).iter().all(|f| *f == (0.0, 0.0)));
         // Chatter is dense: many more onsets than clicks at 45 Hz.
-        let grains = onsets(&render_at(45.0, 2.0), 0.003).len();
-        assert!(grains > 40, "{grains} grains in 2 s at 45 Hz");
+        let control = Arc::new(ClockControl::default());
+        control.set_rate(45.0);
+        let mut gen_ = ClockGen::new(&kit(&control));
+        for _ in 0..2 * SAMPLE_RATE {
+            gen_.next_frame();
+        }
+        // About one grain a tick: 90 in 2 s, irregularly spaced.
+        assert!(
+            (70..=110).contains(&gen_.grains),
+            "{} grains in 2 s at 45 Hz",
+            gen_.grains
+        );
+        assert_eq!(gen_.beats, 90, "the beats go on underneath, unheard");
     }
 
     #[test]
