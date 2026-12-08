@@ -1329,6 +1329,7 @@ pub fn ui_for_selected_gate(
     mut editor: Option<ResMut<crate::editor::EditorState>>,
     multi: Option<Res<crate::sim::MultiSelection>>,
     mut trace: Option<ResMut<crate::sim::WorkspaceWatches>>,
+    mut revision: Option<ResMut<crate::sim::WorkspaceRevision>>,
 ) -> Result<(), BevyError> {
     // Several parts selected: the selection card stands in for the
     // inspector (`crate::editor::chips`).
@@ -1821,6 +1822,12 @@ pub fn ui_for_selected_gate(
     if let (Some(signal), Some(watches)) = (toggle_trace, trace.as_mut()) {
         let adding = !watches.contains(&signal);
         watches.toggle(signal);
+        // The list is saved with the workspace: an unsaved change.
+        if !active.read_only
+            && let Some(revision) = revision.as_mut()
+        {
+            revision.mark_dirty();
+        }
         if adding && let Some(editor) = editor.as_mut() {
             editor.waves_open = true;
         }

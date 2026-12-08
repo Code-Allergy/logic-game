@@ -1313,6 +1313,10 @@ impl Sim {
             self.build_watch(roots);
         }
         for _ in 1..ticks {
+            #[cfg(feature = "counters")]
+            {
+                self.counters.ticks += 1;
+            }
             self.commit(self.last);
             self.tick += 1;
             let k = (self.tick % self.period) as usize;

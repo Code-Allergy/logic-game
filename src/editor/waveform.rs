@@ -365,6 +365,8 @@ pub fn waveform_card_system(
     mut ui_state: ResMut<WaveUi>,
     mut watches: ResMut<WorkspaceWatches>,
     bridge: Res<SimBridge>,
+    active: Res<crate::sim::ActiveCircuit>,
+    mut revision: ResMut<crate::sim::WorkspaceRevision>,
     game_state: Res<State<GameState>>,
     _library: Res<CircuitLibrary>,
 ) -> Result {
@@ -430,6 +432,9 @@ pub fn waveform_card_system(
     }
     if let Some(id) = remove {
         watches.remove(id);
+        if !active.read_only {
+            revision.mark_dirty();
+        }
     }
     if close {
         state.waves_open = false;

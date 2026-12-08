@@ -305,8 +305,13 @@ fn serve(world: &mut World, inbox: &mut McpInbox, request: AppRequest) {
                             // edit of only them is a step of the history
                             // too and the workspace stays unsaved.
                             let tests = ws.kept_tests();
-                            let target =
-                                Snapshot::of(ws.root, ws.definitions, tests, revision.current);
+                            let target = Snapshot::of(
+                                ws.root,
+                                ws.definitions,
+                                tests,
+                                ws.watches,
+                                revision.current,
+                            );
                             history.restore(&target);
                             revision.mark_dirty();
                             Ok(())

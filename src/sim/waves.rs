@@ -54,6 +54,13 @@ impl WatchedSignal {
     }
 }
 
+/// Whether two saved lists watch the same pins in the same order (what
+/// the history compares: the width and pin a watch resolved to do not
+/// make a list a different one).
+pub fn same_watches(a: &[WatchedSignal], b: &[WatchedSignal]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.same_pin(y))
+}
+
 /// The open workspace's watched signals. The engine-side id of a signal
 /// is its index into the list at the time it was sent, offset by
 /// [`WorkspaceWatches::serial`], so a removed signal never reuses the

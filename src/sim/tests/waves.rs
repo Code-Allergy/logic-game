@@ -363,3 +363,89 @@ fn a_watch_on_an_instance_port_keeps_its_port_when_the_interface_changes() {
         "still the signal of C, not of what is output 1 now"
     );
 }
+
+// ── The watch list is part of what is saved ─────────────────────────────
+
+fn dirty(app: &App) -> bool {
+    app.world()
+        .resource::<crate::sim::WorkspaceRevision>()
+        .is_dirty()
+}
+
+fn undo_steps(app: &App) -> usize {
+    app.world().resource::<crate::sim::UndoHistory>().undo_len()
+}
+
+/// What the Trace button and the card's remove button do to the list.
+fn edit_watches(app: &mut App, edit: impl FnOnce(&mut WorkspaceWatches)) {
+    edit(&mut app.world_mut().resource_mut::<WorkspaceWatches>());
+    app.world_mut()
+        .resource_mut::<crate::sim::WorkspaceRevision>()
+        .mark_dirty();
+    settle(app);
+}
+
+#[test]
+fn adding_and_removing_a_trace_is_an_unsaved_change_and_an_undo_step() {
+    let mut app = app();
+    let clk = clock(&mut app);
+    app.world_mut()
+        .resource_mut::<crate::sim::WorkspaceRevision>()
+        .mark_saved();
+    settle(&mut app);
+    assert!(!dirty(&app));
+    let steps = undo_steps(&app);
+
+    let s = signal(&app, clk, 1);
+    edit_watches(&mut app, |w| {
+        w.add(s);
+    });
+    assert!(dirty(&app), "the saved list differs from the open one");
+    assert_eq!(undo_steps(&app), steps + 1);
+    // The workspace the player would save carries it.
+    let ws = app
+        .world_mut()
+        .run_system_once(|r: CircuitReader| r.workspace())
+        .unwrap();
+    assert_eq!(ws.watches.len(), 1);
+
+    // Undo takes the trace away again, and the workspace is as saved.
+    send(&mut app, crate::sim::HistoryCommand::Undo);
+    assert!(app.world().resource::<WorkspaceWatches>().is_empty());
+    assert!(!dirty(&app));
+    send(&mut app, crate::sim::HistoryCommand::Redo);
+    assert_eq!(app.world().resource::<WorkspaceWatches>().signals.len(), 1);
+    assert!(dirty(&app));
+
+    // Removing it is a change too.
+    app.world_mut()
+        .resource_mut::<crate::sim::WorkspaceRevision>()
+        .mark_saved();
+    let id = app.world().resource::<WorkspaceWatches>().signals[0].0;
+    edit_watches(&mut app, |w| w.remove(id));
+    assert!(dirty(&app));
+    assert!(app.world().resource::<WorkspaceWatches>().is_empty());
+}
+
+#[test]
+fn what_a_watch_resolved_to_is_not_an_edit() {
+    let mut app = app();
+    let input = create_gate(&mut app, GateKind::Input { w: 1 }, "In");
+    let s = signal(&app, input, 1);
+    watch(&mut app, s);
+    app.world_mut()
+        .resource_mut::<crate::sim::WorkspaceRevision>()
+        .mark_saved();
+    let steps = undo_steps(&app);
+    // A width change of the part moves the stored width, which alone does
+    // not add a step beyond the part's own edit.
+    send(
+        &mut app,
+        SetGateKind {
+            entity: input,
+            kind: GateKind::Input { w: 8 },
+        },
+    );
+    run(&mut app, 1);
+    assert_eq!(undo_steps(&app), steps + 1, "one step: the part's edit");
+}
