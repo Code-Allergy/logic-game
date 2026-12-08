@@ -55,7 +55,10 @@ fn a_watched_signal_records_its_changes_and_others_do_not() {
         "nothing watched: nothing recorded"
     );
 
-    let id = watch(&mut app, signal(&app, clk, 1));
+    let id = {
+        let s = signal(&app, clk, 1);
+        watch(&mut app, s)
+    };
     run(&mut app, 8);
     let snap = waves(&app);
     assert_eq!(snap.signals.len(), 1, "only the watched signal");
@@ -89,7 +92,10 @@ fn a_watched_signal_records_its_changes_and_others_do_not() {
 fn the_recording_is_bounded() {
     let mut app = app();
     let clk = clock(&mut app);
-    let id = watch(&mut app, signal(&app, clk, 1));
+    let id = {
+        let s = signal(&app, clk, 1);
+        watch(&mut app, s)
+    };
     run(&mut app, 3 * WAVE_CAPACITY as u64);
     let snap = waves(&app);
     let trace = snap.signal(id).unwrap();
@@ -106,14 +112,12 @@ fn a_sink_input_is_watched_by_its_net_and_survives_an_edit() {
     let clk = clock(&mut app);
     let out = create_gate(&mut app, GateKind::Output { w: 1 }, "Y");
     create_wire(&mut app, clk, 0, out, 0);
-    let id = watch(
-        &mut app,
-        WatchedSignal {
-            gate: uuid(&app, out),
-            input: true,
-            ..signal(&app, clk, 1)
-        },
-    );
+    let s = WatchedSignal {
+        gate: uuid(&app, out),
+        input: true,
+        ..signal(&app, clk, 1)
+    };
+    let id = watch(&mut app, s);
     run(&mut app, 6);
     let n = waves(&app).signal(id).unwrap().changes.len();
     assert!(n >= 3, "{n}");
@@ -127,7 +131,10 @@ fn a_sink_input_is_watched_by_its_net_and_survives_an_edit() {
 fn a_watched_gate_that_is_gone_has_an_empty_trace() {
     let mut app = app();
     let clk = clock(&mut app);
-    let id = watch(&mut app, signal(&app, clk, 1));
+    let id = {
+        let s = signal(&app, clk, 1);
+        watch(&mut app, s)
+    };
     run(&mut app, 4);
     send(&mut app, DeleteGate { entity: clk });
     run(&mut app, 2);
@@ -142,7 +149,10 @@ fn a_watched_gate_that_is_gone_has_an_empty_trace() {
 fn the_threaded_engine_publishes_the_trace() {
     let mut app = app_with(SimRuntime::Threaded);
     let clk = clock(&mut app);
-    let id = watch(&mut app, signal(&app, clk, 1));
+    let id = {
+        let s = signal(&app, clk, 1);
+        watch(&mut app, s)
+    };
     run(&mut app, 10);
     let deadline = Instant::now() + Duration::from_secs(20);
     while waves(&app).signal(id).is_none_or(|t| t.changes.len() < 4) {
