@@ -272,7 +272,7 @@ fn gb_rom(kind: u8, banks: usize) -> Vec<u8> {
     rom[..HEADER_END].copy_from_slice(&libbet[..HEADER_END]);
     rom[0x147] = kind;
     rom[0x148] = (banks / 2).trailing_zeros() as u8;
-    rom[0x14D] = header_checksum(&rom);
+    rom[0x14D] = header_checksum(&rom).unwrap();
     rom
 }
 

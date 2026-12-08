@@ -129,11 +129,15 @@ pub fn is_gb(bytes: &[u8]) -> bool {
         .is_some_and(|logo| fnv1a(logo) == LOGO_FNV1A)
 }
 
-/// The header checksum of `bytes` as the boot ROM computes it.
-pub fn header_checksum(bytes: &[u8]) -> u8 {
-    bytes[CHECKED]
-        .iter()
-        .fold(0u8, |x, &b| x.wrapping_sub(b).wrapping_sub(1))
+/// The header checksum of `bytes` as the boot ROM computes it (`None`
+/// for a file that ends before $014D).
+pub fn header_checksum(bytes: &[u8]) -> Option<u8> {
+    Some(
+        bytes
+            .get(CHECKED)?
+            .iter()
+            .fold(0u8, |x, &b| x.wrapping_sub(b).wrapping_sub(1)),
+    )
 }
 
 /// A Game Boy ROM image whose header was checked.
@@ -154,9 +158,12 @@ pub struct GbRom {
     pub warnings: Vec<String>,
 }
 
-/// The title at $0134: printable ASCII up to the first other byte.
+/// The title at $0134: printable ASCII up to the first other byte
+/// (empty for a file that ends before it).
 fn title(bytes: &[u8]) -> String {
-    bytes[0x134..0x144]
+    bytes
+        .get(0x134..0x144)
+        .unwrap_or_default()
         .iter()
         .take_while(|b| b.is_ascii_graphic() || **b == b' ')
         .map(|&b| char::from(b))
@@ -174,7 +181,16 @@ pub fn parse(bytes: &[u8]) -> Result<GbRom, String> {
                 .into(),
         );
     }
-    let sum = header_checksum(bytes);
+    // The whole header ($0100-$014F) before any field of it is read: a
+    // file can carry the logo and end inside the header.
+    if bytes.len() < HEADER_END {
+        return Err(format!(
+            "not a Game Boy ROM (the file is {} bytes and ends inside the cartridge header, \
+             $0100-$014F: it is cut short)",
+            bytes.len()
+        ));
+    }
+    let sum = header_checksum(bytes).unwrap_or_default();
     if sum != bytes[0x14D] {
         return Err(format!(
             "the header checksum is ${:02X}, but the header adds up to ${sum:02X}: the file is \
@@ -502,7 +518,7 @@ mod tests {
         rom[0x147] = kind;
         rom[0x148] = size;
         rom[0x149] = ram;
-        rom[0x14D] = header_checksum(&rom);
+        rom[0x14D] = header_checksum(&rom).unwrap();
         rom
     }
 
@@ -653,7 +669,7 @@ mod tests {
         // Game Boy Color only.
         let mut cgb = image(0, 0, 0, 2 * BANK);
         cgb[0x143] = 0xC0;
-        cgb[0x14D] = header_checksum(&cgb);
+        cgb[0x14D] = header_checksum(&cgb).unwrap();
         assert!(err(&cgb).contains("Game Boy Color"));
         // Sizes: cut short, an unknown code, more than the chip holds.
         let e = err(&image(0x01, 2, 0, 4 * BANK));
@@ -682,6 +698,25 @@ mod tests {
             );
             assert!(e.contains("MBC5 ($19-$1E)"), "{e}");
         }
+        // A file with the whole logo that ends inside the rest of the
+        // header is refused, not read past its end.
+        let whole = image(0, 0, 0, 2 * BANK);
+        for end in [0x134, 0x140, 0x14D, 0x14E, 0x14F] {
+            let cut = &whole[..end];
+            assert!(is_gb(cut), "{end:#X}: the logo is whole");
+            let e = err(cut);
+            assert!(
+                e.contains("not a Game Boy ROM") && e.contains("cut short"),
+                "{end:#X}: {e}"
+            );
+            assert_eq!(header_checksum(cut).is_some(), end > 0x14C, "{end:#X}");
+            assert_eq!(title(cut), if end >= 0x144 { "LIBBET" } else { "" });
+        }
+        // Ending inside the logo, or just after the header, is not a crash
+        // either.
+        assert!(err(&whole[..0x120]).contains("not a Game Boy ROM"));
+        assert!(err(&whole[..HEADER_END]).contains("cut short"));
+
         // An over-long file loads its header's size, with a note.
         let mut long = image(0, 0, 0, 2 * BANK);
         long.extend([0xAA; 100]);
