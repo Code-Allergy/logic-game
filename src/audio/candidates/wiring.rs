@@ -55,11 +55,7 @@ fn burst(seed: u32, filter: Filter, tau: f32, len: f32, gain: f32) -> Layer {
 }
 
 fn c(name: &'static str, class: SoundClass, gain: f32, layers: Vec<Layer>) -> Candidate {
-    Candidate {
-        name,
-        class,
-        spec: SoundSpec::new(layers).gain(gain),
-    }
+    Candidate::spec(name, class, SoundSpec::new(layers).gain(gain))
 }
 
 pub fn candidates() -> Vec<Candidate> {
