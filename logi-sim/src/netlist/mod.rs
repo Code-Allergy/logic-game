@@ -45,6 +45,7 @@ pub type PinRef = (NodeId, u8);
 
 /// A whole design: shared definitions plus the root definition.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Design {
     pub defs: SlotMap<DefId, Definition>,
     pub root: DefId,
@@ -53,6 +54,7 @@ pub struct Design {
 /// One circuit definition. Instances reference it by [`DefId`]; it is never
 /// copied per instance.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Definition {
     pub name: String,
     pub nodes: SlotMap<NodeId, Node>,
@@ -68,6 +70,7 @@ pub struct Definition {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Node {
     pub kind: NodeKind,
     /// `None` = unconnected = reads 0.
@@ -77,6 +80,7 @@ pub struct Node {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Net {
     pub width: u8,
     /// The driving output pin.

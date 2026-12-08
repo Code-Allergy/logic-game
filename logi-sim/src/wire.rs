@@ -1,0 +1,783 @@
+//! The engine behind a message boundary (feature `wire`): the protocol
+//! between the page and the simulator's Web Worker, and [`SimHost`], the
+//! worker's side of it. See `docs/web-worker-plan.md`.
+//!
+//! Nothing here knows about browsers. The host takes decoded messages
+//! ([`SimHost::push`]), runs time-boxed batches ([`SimHost::run_batch`]) and
+//! collects what to send back ([`SimHost::drain`]); the worker shell only
+//! moves bytes and schedules batches, and the tests drive the same host
+//! natively.
+//!
+//! Frames are flow controlled: at most one [`FromWorker::Frame`] is in
+//! flight. The reader acknowledges it ([`ToWorker::Ack`]) when it has used
+//! it; ticks go on meanwhile and the next frame is built from newer state
+//! (the latest wins, nothing queues).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::compile::{CompileError, Options};
+use crate::engine::{Clock, EngineEvent, LocalEngine, MemProbe, Probe, ProbeFrame, Rate};
+use crate::netlist::{Design, NodeId};
+use crate::sim::SimOptions;
+
+/// Page to worker.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ToWorker {
+    /// A design revision to compile and run (a whole snapshot).
+    Load {
+        revision: u64,
+        design: Design,
+    },
+    /// Root input values; later entries win.
+    SetInputs(Vec<(NodeId, u64)>),
+    SetRate(Rate),
+    Step(u64),
+    Reset,
+    /// What to read back. Every frame built after this carries `epoch`.
+    SetProbes {
+        epoch: u32,
+        probes: Vec<Probe>,
+        mem_probes: Vec<MemProbe>,
+    },
+    /// Fresh copies of the probed memories at the next frame (once per
+    /// drawn frame).
+    RequestMems,
+    /// The reader used frame `seq`.
+    Ack(u64),
+}
+
+/// A probed memory in a frame.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum MemUpdate {
+    /// The probe does not resolve in the running program.
+    Absent,
+    /// The same contents as in the last frame that carried them.
+    Unchanged,
+    Data(Vec<u64>),
+}
+
+/// The wire form of a [`ProbeFrame`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireFrame {
+    pub seq: u64,
+    pub revision: u64,
+    pub tick: u64,
+    /// The probe list these values belong to.
+    pub epoch: u32,
+    pub values: Vec<u64>,
+    pub present: Vec<bool>,
+    pub mems: Vec<MemUpdate>,
+}
+
+/// Worker to page.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum FromWorker {
+    /// The worker runs; `jit` is whether it can run generated code.
+    Ready {
+        jit: bool,
+    },
+    Event(WireEvent),
+    Frame(WireFrame),
+}
+
+/// [`EngineEvent`] on the wire.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum WireEvent {
+    Loaded {
+        revision: u64,
+        instrs: usize,
+        slots: u32,
+    },
+    CompileFailed {
+        revision: u64,
+        errors: Vec<CompileError>,
+    },
+}
+
+impl From<EngineEvent> for WireEvent {
+    fn from(e: EngineEvent) -> Self {
+        match e {
+            EngineEvent::Loaded {
+                revision,
+                instrs,
+                slots,
+            } => WireEvent::Loaded {
+                revision,
+                instrs,
+                slots,
+            },
+            EngineEvent::CompileFailed { revision, errors } => {
+                WireEvent::CompileFailed { revision, errors }
+            }
+        }
+    }
+}
+
+impl From<WireEvent> for EngineEvent {
+    fn from(e: WireEvent) -> Self {
+        match e {
+            WireEvent::Loaded {
+                revision,
+                instrs,
+                slots,
+            } => EngineEvent::Loaded {
+                revision,
+                instrs,
+                slots,
+            },
+            WireEvent::CompileFailed { revision, errors } => {
+                EngineEvent::CompileFailed { revision, errors }
+            }
+        }
+    }
+}
+
+/// Encode a message for posting.
+pub fn encode<T: Serialize>(msg: &T) -> Vec<u8> {
+    postcard::to_allocvec(msg).expect("messages serialize")
+}
+
+/// Decode a posted message.
+pub fn decode<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, postcard::Error> {
+    postcard::from_bytes(bytes)
+}
+
+/// The page's side of the frame protocol: turns [`WireFrame`]s into the
+/// [`ProbeFrame`] the app reads, keeping the `Arc` of an unchanged memory
+/// (so that `Arc::ptr_eq` still means "nothing to redraw").
+#[derive(Debug, Default)]
+pub struct FrameReceiver {
+    frame: ProbeFrame,
+    epoch: u32,
+    /// The last frame's sequence number, to acknowledge.
+    last_seq: Option<u64>,
+}
+
+impl FrameReceiver {
+    /// The probe list the app uses now (see [`ToWorker::SetProbes`]):
+    /// frames of another epoch are dropped.
+    pub fn set_epoch(&mut self, epoch: u32) {
+        self.epoch = epoch;
+    }
+
+    /// Take a frame. Returns the sequence number to acknowledge: a frame
+    /// of an old epoch is acknowledged but not shown.
+    pub fn accept(&mut self, w: WireFrame) -> u64 {
+        let seq = w.seq;
+        self.last_seq = Some(seq);
+        if w.epoch != self.epoch {
+            return seq;
+        }
+        let f = &mut self.frame;
+        f.revision = w.revision;
+        f.tick = w.tick;
+        f.values = w.values;
+        f.present = w.present;
+        let old = std::mem::take(&mut f.mems);
+        f.mems = w
+            .mems
+            .into_iter()
+            .enumerate()
+            .map(|(i, m)| match m {
+                MemUpdate::Absent => None,
+                MemUpdate::Unchanged => old.get(i).cloned().flatten(),
+                MemUpdate::Data(d) => Some(Arc::<[u64]>::from(d)),
+            })
+            .collect();
+        seq
+    }
+
+    pub fn frame(&self) -> &ProbeFrame {
+        &self.frame
+    }
+}
+
+/// The page's side of the protocol: the surface of the threaded `Engine`
+/// over messages. It produces [`ToWorker`] messages (collected by
+/// [`Client::take_outgoing`], which the transport posts once per page
+/// frame) and consumes [`FromWorker`] ones ([`Client::receive`]).
+pub struct Client {
+    out: Vec<ToWorker>,
+    inputs: Vec<(NodeId, u64)>,
+    rx: FrameReceiver,
+    events: std::collections::VecDeque<EngineEvent>,
+    epoch: u32,
+    /// Tick and revision of the newest frame of any epoch.
+    tick: u64,
+    revision: u64,
+    /// The worker said it runs (and whether it can run generated code).
+    ready: Option<bool>,
+}
+
+impl Default for Client {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Client {
+    pub fn new() -> Self {
+        Client {
+            out: Vec::new(),
+            inputs: Vec::new(),
+            rx: FrameReceiver::default(),
+            events: Default::default(),
+            epoch: 0,
+            tick: 0,
+            revision: 0,
+            ready: None,
+        }
+    }
+
+    /// Send a design revision (a whole snapshot).
+    pub fn load(&mut self, design: &Design, revision: u64) {
+        // A design still waiting to be sent is replaced.
+        self.out.retain(|m| !matches!(m, ToWorker::Load { .. }));
+        self.out.push(ToWorker::Load {
+            revision,
+            design: design.clone(),
+        });
+    }
+
+    /// Queued; the last value per node is sent, in one message per page
+    /// frame.
+    pub fn set_input(&mut self, node: NodeId, value: u64) {
+        self.inputs.push((node, value));
+    }
+
+    pub fn set_rate(&mut self, rate: Rate) {
+        self.out.push(ToWorker::SetRate(rate));
+    }
+
+    pub fn step(&mut self, n: u64) {
+        self.out.push(ToWorker::Step(n));
+    }
+
+    pub fn reset(&mut self) {
+        self.out.push(ToWorker::Reset);
+    }
+
+    /// New probe lists. Frames built for older lists are not shown.
+    pub fn set_probes(&mut self, probes: Vec<Probe>, mem_probes: Vec<MemProbe>) {
+        self.epoch += 1;
+        self.rx.set_epoch(self.epoch);
+        self.out.push(ToWorker::SetProbes {
+            epoch: self.epoch,
+            probes,
+            mem_probes,
+        });
+    }
+
+    pub fn request_mems(&mut self) {
+        if !self.out.iter().any(|m| matches!(m, ToWorker::RequestMems)) {
+            self.out.push(ToWorker::RequestMems);
+        }
+    }
+
+    /// The messages to post now: inputs coalesced into one, in order with
+    /// the rest.
+    ///
+    /// Nothing is sent before the worker has said it runs
+    /// ([`FromWorker::Ready`]): a worker whose module is still being
+    /// instantiated has no message handler yet, and a message that
+    /// arrives then is lost.
+    pub fn take_outgoing(&mut self) -> Vec<ToWorker> {
+        if self.ready.is_none() {
+            return Vec::new();
+        }
+        let mut out = std::mem::take(&mut self.out);
+        if !self.inputs.is_empty() {
+            // Last value per node wins; keep first-seen order.
+            let mut seen = std::collections::HashSet::new();
+            let mut v: Vec<(NodeId, u64)> = self
+                .inputs
+                .drain(..)
+                .rev()
+                .filter(|(n, _)| seen.insert(*n))
+                .collect();
+            v.reverse();
+            // Inputs follow a load that is waiting (they apply to the
+            // program it makes), and precede nothing else that matters.
+            out.push(ToWorker::SetInputs(v));
+        }
+        out
+    }
+
+    /// Take a message from the worker.
+    pub fn receive(&mut self, msg: FromWorker) {
+        match msg {
+            FromWorker::Ready { jit } => self.ready = Some(jit),
+            FromWorker::Event(e) => self.events.push_back(e.into()),
+            FromWorker::Frame(f) => {
+                self.tick = f.tick;
+                self.revision = f.revision;
+                let seq = self.rx.accept(f);
+                self.out.push(ToWorker::Ack(seq));
+            }
+        }
+    }
+
+    pub fn try_event(&mut self) -> Option<EngineEvent> {
+        self.events.pop_front()
+    }
+
+    /// The newest frame of the current probe lists.
+    pub fn frame(&self) -> &ProbeFrame {
+        self.rx.frame()
+    }
+
+    /// Tick of the newest frame (one frame late, never ahead).
+    pub fn tick_count(&self) -> u64 {
+        self.tick
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// `None` until the worker has said it runs.
+    pub fn ready(&self) -> Option<bool> {
+        self.ready
+    }
+}
+
+/// Frames are not built faster than this (the reader draws at most about
+/// 60 a second, and each costs a copy).
+const FRAME_INTERVAL: Duration = Duration::from_millis(8);
+
+/// The worker's side: one engine, an inbox of messages, an outbox of
+/// replies.
+pub struct SimHost {
+    engine: LocalEngine,
+    inbox: Vec<ToWorker>,
+    outbox: Vec<FromWorker>,
+    epoch: u32,
+    seq: u64,
+    /// A frame was sent and not yet acknowledged.
+    in_flight: bool,
+    /// When the last frame was built (`None`: none yet).
+    last_frame: Option<Duration>,
+    frame: ProbeFrame,
+    /// The memory copies last sent, to send `Unchanged` for the same one.
+    sent_mems: Vec<Option<Arc<[u64]>>>,
+}
+
+impl SimHost {
+    pub fn new(options: Options, sim_options: SimOptions) -> Self {
+        SimHost {
+            engine: LocalEngine::with_sim_options(options, sim_options),
+            inbox: Vec::new(),
+            outbox: Vec::new(),
+            epoch: 0,
+            seq: 0,
+            in_flight: false,
+            last_frame: None,
+            frame: ProbeFrame::default(),
+            sent_mems: Vec::new(),
+        }
+    }
+
+    /// Queue a message. It takes effect at the start of the next batch.
+    pub fn push(&mut self, msg: ToWorker) {
+        self.inbox.push(msg);
+    }
+
+    /// Whether messages wait for the next batch.
+    pub fn has_input(&self) -> bool {
+        !self.inbox.is_empty()
+    }
+
+    /// The engine (diagnostics, tests).
+    pub fn engine(&self) -> &LocalEngine {
+        &self.engine
+    }
+
+    /// Apply the inbox. Of several designs waiting, only the last is
+    /// compiled (each compile blocks the tick loop).
+    fn apply_inbox(&mut self) {
+        let msgs = std::mem::take(&mut self.inbox);
+        let last_load = msgs
+            .iter()
+            .rposition(|m| matches!(m, ToWorker::Load { .. }));
+        for (i, m) in msgs.into_iter().enumerate() {
+            match m {
+                ToWorker::Load { revision, design } => {
+                    if Some(i) == last_load {
+                        self.engine.load(&design, revision);
+                    }
+                }
+                ToWorker::SetInputs(v) => {
+                    for (n, x) in v {
+                        self.engine.core.set_input(n, x);
+                    }
+                }
+                ToWorker::SetRate(r) => self.engine.core.set_rate(r),
+                ToWorker::Step(n) => self.engine.core.step(n),
+                ToWorker::Reset => self.engine.core.reset(),
+                ToWorker::SetProbes {
+                    epoch,
+                    probes,
+                    mem_probes,
+                } => {
+                    self.epoch = epoch;
+                    self.sent_mems.clear();
+                    self.engine.core.set_probes(probes);
+                    self.engine.core.set_mem_probes(mem_probes);
+                }
+                ToWorker::RequestMems => self.engine.core.request_mems(),
+                ToWorker::Ack(seq) => {
+                    if seq == self.seq {
+                        self.in_flight = false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Apply the inbox, run for at most `budget`, and queue the events and
+    /// (if one is due) a frame. Returns the ticks run.
+    pub fn run_batch(&mut self, budget: Duration, clock: Clock<'_>) -> u64 {
+        self.apply_inbox();
+        for e in self.engine.drain_events() {
+            self.outbox.push(FromWorker::Event(e.into()));
+        }
+        let ran = self.engine.run_batch(budget, clock);
+        let now = clock();
+        let core = &mut self.engine.core;
+        if !self.in_flight
+            && (core.dirty() || core.mems_stale())
+            && self
+                .last_frame
+                .is_none_or(|t| now.saturating_sub(t) >= FRAME_INTERVAL)
+        {
+            core.publish(&mut self.frame);
+            self.seq += 1;
+            let mems = self.frame.mems.iter().enumerate().map(|(i, m)| match m {
+                None => MemUpdate::Absent,
+                Some(a) => match self.sent_mems.get(i) {
+                    Some(Some(sent)) if Arc::ptr_eq(sent, a) => MemUpdate::Unchanged,
+                    _ => MemUpdate::Data(a.to_vec()),
+                },
+            });
+            let mems: Vec<MemUpdate> = mems.collect();
+            self.sent_mems = self.frame.mems.clone();
+            self.outbox.push(FromWorker::Frame(WireFrame {
+                seq: self.seq,
+                revision: self.frame.revision,
+                tick: self.frame.tick,
+                epoch: self.epoch,
+                values: self.frame.values.clone(),
+                present: self.frame.present.clone(),
+                mems,
+            }));
+            self.in_flight = true;
+            self.last_frame = Some(now);
+        }
+        ran
+    }
+
+    /// Replies queued since the last call.
+    pub fn drain(&mut self) -> Vec<FromWorker> {
+        std::mem::take(&mut self.outbox)
+    }
+
+    /// How long until the next batch is useful (see
+    /// `EngineCore::wait_hint`): `None` = when a message arrives.
+    pub fn wait_hint(&self, clock: Clock<'_>) -> Option<Duration> {
+        if self.has_input() {
+            return Some(Duration::ZERO);
+        }
+        let hint = self.engine.core.wait_hint(clock);
+        // A frame waiting for the interval needs a wake-up of its own; one
+        // waiting for its acknowledgement does not (the `Ack` is a message).
+        if !self.in_flight && (self.engine.core.dirty() || self.engine.core.mems_stale()) {
+            let due = self.last_frame.map_or(Duration::ZERO, |t| {
+                (t + FRAME_INTERVAL).saturating_sub(clock())
+            });
+            return Some(hint.map_or(due, |h| h.min(due)));
+        }
+        // Tiered code still being instantiated is picked up by a batch.
+        if self.engine.jit_pending() {
+            let poll = Duration::from_millis(5);
+            return Some(hint.map_or(poll, |h| h.min(poll)));
+        }
+        hint
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::fixtures;
+
+    fn clock() -> impl Fn() -> Duration {
+        let origin = std::time::Instant::now();
+        move || origin.elapsed()
+    }
+
+    /// One probe per output net of every root node, and the input ports.
+    fn probes(d: &Design) -> (Vec<Probe>, Vec<NodeId>) {
+        let root = d.root_def();
+        let mut ps = Vec::new();
+        for (_, n) in &root.nodes {
+            for &net in &n.outputs {
+                ps.push(Probe {
+                    path: Vec::new(),
+                    net,
+                });
+            }
+        }
+        (ps, root.inputs.clone())
+    }
+
+    fn host() -> SimHost {
+        SimHost::new(Options::debug(), SimOptions::default())
+    }
+
+    fn frames(out: Vec<FromWorker>) -> Vec<WireFrame> {
+        out.into_iter()
+            .filter_map(|m| match m {
+                FromWorker::Frame(f) => Some(f),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_design_survives_the_wire() {
+        let d = fixtures::cpu(&[0x100, 0x2FF]);
+        let msg = ToWorker::Load {
+            revision: 7,
+            design: d.clone(),
+        };
+        let bytes = encode(&msg);
+        let ToWorker::Load { revision, design } = decode(&bytes).unwrap() else {
+            panic!("not a load");
+        };
+        assert_eq!(revision, 7);
+        // Same compiled program: same ids, same instructions.
+        let a = crate::compile::compile(&d, &Options::debug()).unwrap();
+        let b = crate::compile::compile(&design, &Options::debug()).unwrap();
+        assert_eq!(a.instrs.len(), b.instrs.len());
+        assert_eq!(a.slot_count, b.slot_count);
+        assert_eq!(design.defs.len(), d.defs.len());
+        assert!(design.validate().is_ok());
+    }
+
+    #[test]
+    fn the_host_matches_a_local_engine() {
+        let d = fixtures::counter(16);
+        let (ps, inputs) = probes(&d);
+
+        let mut local = LocalEngine::new(Options::debug());
+        local.load(&d, 1);
+        local.core.set_probes(ps.clone());
+        for &i in &inputs[..1] {
+            local.core.set_input(i, 1);
+        }
+        local.core.step(1000);
+        local.run_frame(Duration::from_secs(1), &clock());
+
+        let mut h = host();
+        h.push(ToWorker::Load {
+            revision: 1,
+            design: d.clone(),
+        });
+        h.push(ToWorker::SetProbes {
+            epoch: 3,
+            probes: ps,
+            mem_probes: vec![],
+        });
+        h.push(ToWorker::SetInputs(vec![(inputs[0], 1)]));
+        h.push(ToWorker::Step(1000));
+        h.run_batch(Duration::from_secs(1), &clock());
+        let out = h.drain();
+        assert!(
+            out.iter()
+                .any(|m| matches!(m, FromWorker::Event(WireEvent::Loaded { revision: 1, .. })))
+        );
+        let fs = frames(out);
+        assert_eq!(fs.len(), 1);
+        let mut rx = FrameReceiver::default();
+        rx.set_epoch(3);
+        rx.accept(fs[0].clone());
+        assert_eq!(rx.frame().tick, 1000);
+        assert_eq!(rx.frame().tick, local.frame().tick);
+        assert_eq!(rx.frame().values, local.frame().values);
+        assert_eq!(rx.frame().present, local.frame().present);
+        assert_eq!(rx.frame().revision, 1);
+        assert!(rx.frame().values.iter().any(|&v| v != 0));
+    }
+
+    #[test]
+    fn one_frame_in_flight_until_acknowledged() {
+        let d = fixtures::counter(8);
+        let (ps, inputs) = probes(&d);
+        let mut h = host();
+        h.push(ToWorker::Load {
+            revision: 1,
+            design: d,
+        });
+        h.push(ToWorker::SetProbes {
+            epoch: 1,
+            probes: ps,
+            mem_probes: vec![],
+        });
+        h.push(ToWorker::SetInputs(vec![(inputs[0], 1)]));
+        h.push(ToWorker::SetRate(Rate::Unlimited));
+        let c = clock();
+        let mut sent = 0;
+        let mut seqs = Vec::new();
+        for _ in 0..50 {
+            h.run_batch(Duration::from_millis(1), &c);
+            for f in frames(h.drain()) {
+                sent += 1;
+                seqs.push(f.seq);
+            }
+            // Let the frame interval pass.
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Nothing else is sent while the first frame is not acknowledged.
+        assert_eq!(sent, 1);
+        h.push(ToWorker::Ack(seqs[0]));
+        let mut more = 0;
+        for _ in 0..50 {
+            h.run_batch(Duration::from_millis(1), &c);
+            more += frames(h.drain()).len();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(more, 1, "the next frame is built from newer state");
+    }
+
+    #[test]
+    fn frames_of_an_old_probe_epoch_are_not_shown() {
+        let mut rx = FrameReceiver::default();
+        rx.set_epoch(2);
+        let f = |seq, epoch, tick| WireFrame {
+            seq,
+            revision: 1,
+            tick,
+            epoch,
+            values: vec![tick],
+            present: vec![true],
+            mems: vec![],
+        };
+        assert_eq!(rx.accept(f(1, 1, 10)), 1);
+        assert_eq!(rx.frame().tick, 0, "epoch 1 frame is dropped");
+        assert_eq!(rx.accept(f(2, 2, 20)), 2);
+        assert_eq!(rx.frame().tick, 20);
+    }
+
+    #[test]
+    fn an_unchanged_memory_keeps_its_arc() {
+        let mut rx = FrameReceiver::default();
+        let f = |seq, mems| WireFrame {
+            seq,
+            revision: 1,
+            tick: seq,
+            epoch: 0,
+            values: vec![],
+            present: vec![],
+            mems,
+        };
+        rx.accept(f(
+            1,
+            vec![MemUpdate::Data(vec![1, 2, 3]), MemUpdate::Absent],
+        ));
+        let first = rx.frame().mems[0].clone().unwrap();
+        rx.accept(f(2, vec![MemUpdate::Unchanged, MemUpdate::Absent]));
+        assert!(Arc::ptr_eq(&first, rx.frame().mems[0].as_ref().unwrap()));
+        rx.accept(f(3, vec![MemUpdate::Data(vec![4]), MemUpdate::Absent]));
+        assert!(!Arc::ptr_eq(&first, rx.frame().mems[0].as_ref().unwrap()));
+        assert!(rx.frame().mems[1].is_none());
+    }
+
+    #[test]
+    fn of_several_waiting_designs_only_the_last_compiles() {
+        let mut h = host();
+        for rev in 1..=3 {
+            h.push(ToWorker::Load {
+                revision: rev,
+                design: fixtures::counter(8),
+            });
+        }
+        h.run_batch(Duration::from_millis(1), &clock());
+        let loaded: Vec<u64> = h
+            .drain()
+            .into_iter()
+            .filter_map(|m| match m {
+                FromWorker::Event(WireEvent::Loaded { revision, .. }) => Some(revision),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(loaded, vec![3]);
+    }
+
+    #[test]
+    fn a_compile_error_travels_and_the_old_program_runs() {
+        let mut h = host();
+        h.push(ToWorker::Load {
+            revision: 1,
+            design: fixtures::counter(8),
+        });
+        h.run_batch(Duration::from_millis(1), &clock());
+        h.drain();
+        let bad = fixtures::ring_oscillator(3).design;
+        let bytes = encode(&ToWorker::Load {
+            revision: 2,
+            design: bad,
+        });
+        h.push(decode(&bytes).unwrap());
+        h.run_batch(Duration::from_millis(1), &clock());
+        let out = h.drain();
+        assert!(out.iter().any(|m| matches!(
+            m,
+            FromWorker::Event(WireEvent::CompileFailed { revision: 2, .. })
+        )));
+        assert_eq!(h.engine().core.revision(), 1);
+    }
+
+    #[test]
+    fn a_client_and_a_host_in_a_loop_agree() {
+        let d = fixtures::counter(16);
+        let (ps, inputs) = probes(&d);
+        let mut c = Client::new();
+        let mut h = host();
+        c.load(&d, 1);
+        c.set_probes(ps, vec![]);
+        c.set_input(inputs[0], 0);
+        c.set_input(inputs[0], 1); // the last one wins
+        c.set_rate(Rate::Unlimited);
+        let clk = clock();
+        assert!(c.take_outgoing().is_empty(), "nothing before Ready");
+        c.receive(FromWorker::Ready { jit: false });
+        let mut frames_seen = 0;
+        for _ in 0..40 {
+            for m in c.take_outgoing() {
+                // Through the bytes, as in the browser.
+                h.push(decode(&encode(&m)).unwrap());
+            }
+            h.run_batch(Duration::from_millis(1), &clk);
+            for m in h.drain() {
+                if matches!(m, FromWorker::Frame(_)) {
+                    frames_seen += 1;
+                }
+                c.receive(decode(&encode(&m)).unwrap());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(frames_seen > 3, "acknowledged frames keep coming");
+        assert!(c.tick_count() > 0);
+        assert_eq!(c.frame().tick, c.tick_count());
+        assert_eq!(c.revision(), 1);
+        assert!(matches!(
+            c.try_event(),
+            Some(EngineEvent::Loaded { revision: 1, .. })
+        ));
+        // The counter counts: the output differs from tick to tick.
+        assert!(c.frame().values.iter().any(|&v| v != 0));
+    }
+}

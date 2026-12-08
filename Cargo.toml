@@ -161,7 +161,7 @@ wasm-bindgen = "0.2"
 blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 [workspace]
 resolver = "3"
-members = ["logi-sim", "mobile", "perf", "perf/metrics", "xtask"]
+members = ["logi-sim", "mobile", "perf", "perf/metrics", "sim-worker", "xtask"]
 
 [profile.dev]
 opt-level = 1

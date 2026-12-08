@@ -350,6 +350,7 @@ impl PortMap {
 /// A node in the hierarchy: the instance nodes from the root down, then the
 /// node itself.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct NodePath {
     pub instances: Vec<NodeId>,
     pub node: NodeId,

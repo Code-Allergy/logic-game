@@ -5,6 +5,15 @@
         <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
         <title>Bevy game</title> <!-- ToDo -->
         <link data-trunk rel="copy-dir" href="assets"/>
+        <!-- The game, and the simulator's worker (docs/web-worker-plan.md).
+             Neither is optimized by trunk (its wasm-opt rejects what rustc
+             emits without a feature list): the deploy workflow runs
+             wasm-opt over dist/ itself, -Os for the game and -O3 for the
+             worker. -->
+        <link data-trunk rel="rust" data-bin="gate_quest" data-type="main" data-wasm-opt="0"/>
+        <link data-trunk rel="rust" href="sim-worker/Cargo.toml" data-bin="sim-worker"
+              data-type="worker" data-bindgen-target="web" data-loader-shim
+              data-wasm-opt="0"/>
         <!-- <link data-trunk rel="copy-dir" href="credits"/>
         <link data-trunk rel="copy-file" href="build/windows/icon.ico"/> -->
         <!-- <link rel="icon" href="icon.ico"> -->
