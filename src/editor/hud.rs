@@ -1294,14 +1294,15 @@ pub struct ToastSlot {
 
 /// The sound of a toast coming up, by what it says: a refusal, a refused
 /// wire, a save, or a notice.
-pub fn toast_sound(tone: FeedbackTone) -> crate::audio::SoundId {
+pub fn toast_sound(tone: FeedbackTone) -> Option<crate::audio::SoundId> {
     use crate::audio::SoundId;
-    match tone {
+    Some(match tone {
         FeedbackTone::Notice => SoundId::ToastWarning,
         FeedbackTone::Refused => SoundId::ToastError,
         FeedbackTone::WireRefused => SoundId::WireRefused,
         FeedbackTone::Saved => SoundId::SaveOk,
-    }
+        FeedbackTone::Silent => return None,
+    })
 }
 
 impl ToastSlot {
@@ -1361,15 +1362,17 @@ pub fn toast_system(
     // a kind belongs to the message it was written with.
     let tone = feedback.bypass_change_detection().take_tone();
     let failed = state.bypass_change_detection().take_status_failed();
-    if slots.0.came_up() {
-        sfx.play(toast_sound(tone));
+    if slots.0.came_up()
+        && let Some(sound) = toast_sound(tone)
+    {
+        sfx.play(sound);
     }
     if slots.1.came_up() {
-        sfx.play(toast_sound(if failed {
-            FeedbackTone::Refused
+        sfx.play(if failed {
+            crate::audio::SoundId::ToastError
         } else {
-            FeedbackTone::Notice
-        }));
+            crate::audio::SoundId::ToastWarning
+        });
     }
     if messages.is_empty() {
         return Ok(());
@@ -1622,10 +1625,12 @@ mod tests {
     #[test]
     fn a_toast_sounds_once_as_it_comes_up_by_its_kind() {
         use crate::audio::SoundId;
-        assert_eq!(toast_sound(FeedbackTone::Refused), SoundId::ToastError);
-        assert_eq!(toast_sound(FeedbackTone::Notice), SoundId::ToastWarning);
-        assert_eq!(toast_sound(FeedbackTone::Saved), SoundId::SaveOk);
-        assert_eq!(toast_sound(FeedbackTone::WireRefused), SoundId::WireRefused);
+        let sound = |tone| toast_sound(tone);
+        assert_eq!(sound(FeedbackTone::Refused), Some(SoundId::ToastError));
+        assert_eq!(sound(FeedbackTone::Notice), Some(SoundId::ToastWarning));
+        assert_eq!(sound(FeedbackTone::Saved), Some(SoundId::SaveOk));
+        assert_eq!(sound(FeedbackTone::WireRefused), Some(SoundId::WireRefused));
+        assert_eq!(sound(FeedbackTone::Silent), None);
         let message = "Cannot load".to_string();
         let mut slot = ToastSlot::default();
         slot.tick(None, false, 0.1);

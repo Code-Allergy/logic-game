@@ -554,6 +554,12 @@ pub fn canvas_pointer_system(
                         writers.create_wire.write(wire);
                     }
                 }
+                // Let go over nothing: the wire is dropped (the toast
+                // says where it could go).
+                wiring::DropOutcome::Refuse(message) if target.is_none() => {
+                    writers.feedback.refuse_silently(message);
+                    writers.sfx.play(SoundId::WireCancel);
+                }
                 wiring::DropOutcome::Refuse(message) => writers.feedback.refuse_wire(message),
                 wiring::DropOutcome::Cancel => writers.sfx.play(SoundId::WireCancel),
             }

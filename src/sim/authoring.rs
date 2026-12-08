@@ -154,6 +154,8 @@ pub enum FeedbackTone {
     WireRefused,
     /// The workspace was saved.
     Saved,
+    /// Whoever wrote the message made its sound already.
+    Silent,
 }
 
 /// The last authoring message (a refused command, a save, a notice), for
@@ -180,6 +182,12 @@ impl AuthoringFeedback {
     pub(crate) fn refuse_wire(&mut self, message: String) {
         self.refuse(message);
         self.tone = FeedbackTone::WireRefused;
+    }
+
+    /// Refuse something whose sound the caller makes itself.
+    pub(crate) fn refuse_silently(&mut self, message: String) {
+        self.refuse(message);
+        self.tone = FeedbackTone::Silent;
     }
 
     /// Say that the workspace was saved.

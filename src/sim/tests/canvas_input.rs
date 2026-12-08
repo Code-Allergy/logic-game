@@ -780,3 +780,167 @@ fn shift_on_a_pin_selects_instead_of_dragging_a_wire() {
     let (ua, uy) = (uuid(&app, a), uuid(&app, y));
     assert_eq!(wire_ends(&mut app), vec![(ua, 0, uy, 0)]);
 }
+
+// ── Sounds ─────────────────────────────────────────────────────────────
+
+use crate::audio::{PlaySound, SoundId};
+
+/// Every sound asked for since it was last read, in order.
+#[derive(Resource, Default)]
+struct Heard(Vec<SoundId>);
+
+/// A wire app that records the sounds asked for.
+fn sound_app() -> App {
+    let mut app = wire_app();
+    app.add_message::<PlaySound>()
+        .init_resource::<Heard>()
+        .add_systems(
+            Last,
+            |mut requests: MessageReader<PlaySound>, mut heard: ResMut<Heard>| {
+                heard.0.extend(requests.read().map(|request| request.id));
+            },
+        );
+    app
+}
+
+/// The sounds asked for since the last call, in order.
+fn heard(app: &mut App) -> Vec<SoundId> {
+    std::mem::take(&mut app.world_mut().resource_mut::<Heard>().0)
+}
+
+/// What the player does with the pointer asks for its sound: selecting,
+/// toggling an input, moving a part.
+#[test]
+fn clicks_and_drags_on_the_canvas_ask_for_their_sounds() {
+    let mut app = sound_app();
+    let a = place(&mut app, GateKind::Input { w: 1 }, "A", Vec2::ZERO);
+    place(
+        &mut app,
+        GateKind::Input { w: 8 },
+        "Bus",
+        Vec2::new(200.0, 0.0),
+    );
+    assert_eq!(heard(&mut app), [SoundId::PartPlace, SoundId::PartPlace]);
+    // A click on an input selects it and switches it on ...
+    click(&mut app, Vec2::ZERO);
+    assert_eq!(heard(&mut app), [SoundId::Select, SoundId::InputOn]);
+    // ... and again, off: it is selected already.
+    click(&mut app, Vec2::ZERO);
+    assert_eq!(drive(&app, a), 0);
+    assert_eq!(heard(&mut app), [SoundId::InputOff]);
+    // A wider input is only selected.
+    click(&mut app, Vec2::new(200.0, 0.0));
+    assert_eq!(heard(&mut app), [SoundId::Select]);
+    // Empty canvas: silent.
+    click(&mut app, Vec2::new(-300.0, 300.0));
+    assert_eq!(heard(&mut app), []);
+
+    // A left drag: selected at the press, picked up as it starts to
+    // move (once, however far it goes), put down at the release.
+    press(&mut app, MouseButton::Left, Vec2::ZERO);
+    assert_eq!(heard(&mut app), [SoundId::Select]);
+    move_to(&mut app, Vec2::new(DRAG_THRESHOLD - 1.0, 0.0));
+    assert_eq!(heard(&mut app), [], "a wobble is not a move");
+    move_to(&mut app, Vec2::new(50.0, 30.0));
+    assert_eq!(heard(&mut app), [SoundId::PartPickup]);
+    move_to(&mut app, Vec2::new(90.0, 30.0));
+    move_to(&mut app, Vec2::new(-100.0, -60.0));
+    assert_eq!(heard(&mut app), []);
+    release(&mut app, MouseButton::Left, Vec2::new(-100.0, -60.0));
+    assert_eq!(heard(&mut app), [SoundId::PartDrop], "moved, not toggled");
+    assert_eq!(drive(&app, a), 0);
+    // A right drag the same; a right click that does not move is silent.
+    let at = position(&app, a);
+    press(&mut app, MouseButton::Right, at);
+    release(&mut app, MouseButton::Right, at);
+    assert_eq!(heard(&mut app), []);
+    press(&mut app, MouseButton::Right, at);
+    move_to(&mut app, at + Vec2::new(40.0, 0.0));
+    release(&mut app, MouseButton::Right, at + Vec2::new(40.0, 0.0));
+    assert_eq!(heard(&mut app), [SoundId::PartPickup, SoundId::PartDrop]);
+
+    // In a read-only demo nothing moves, so nothing is picked up.
+    app.world_mut().resource_mut::<ActiveCircuit>().read_only = true;
+    let at = position(&app, a);
+    press(&mut app, MouseButton::Left, at);
+    move_to(&mut app, at + Vec2::new(60.0, 0.0));
+    release(&mut app, MouseButton::Left, at + Vec2::new(60.0, 0.0));
+    assert_eq!(heard(&mut app), []);
+}
+
+/// Dragging a wire: a start as it leaves the pin, then the snap, the
+/// cancel (dropped on nothing, or `Esc`), or a refusal marked as a
+/// wire's.
+#[test]
+fn dragging_a_wire_asks_for_its_sounds() {
+    use crate::sim::FeedbackTone;
+    let mut app = sound_app();
+    let a = place(
+        &mut app,
+        GateKind::Input { w: 1 },
+        "A",
+        Vec2::new(-200.0, 0.0),
+    );
+    let bus = place(
+        &mut app,
+        GateKind::Input { w: 8 },
+        "Bus",
+        Vec2::new(-200.0, 200.0),
+    );
+    let y = place(
+        &mut app,
+        GateKind::Output { w: 1 },
+        "Y",
+        Vec2::new(200.0, 0.0),
+    );
+    heard(&mut app);
+    let tone = |app: &mut App| {
+        app.world_mut()
+            .resource_mut::<AuthoringFeedback>()
+            .take_tone()
+    };
+    let (a_out, y_in) = (pin(&app, a, true, 0), pin(&app, y, false, 0));
+    // Onto a pin that fits: the start, then (applied in the next frame)
+    // the snap.
+    drag_wire(&mut app, a_out, y_in);
+    app.update();
+    let sounds = heard(&mut app);
+    assert_eq!(
+        sounds,
+        [SoundId::Select, SoundId::WireStart, SoundId::WireSnap]
+    );
+    assert_eq!(wire_ends(&mut app).len(), 1);
+    // The same wire again: nothing is made, nothing snaps.
+    drag_wire(&mut app, a_out, y_in);
+    app.update();
+    assert_eq!(heard(&mut app), [SoundId::WireStart]);
+    // Dropped on empty canvas: the cancel (its toast adds no sound).
+    tone(&mut app);
+    drag_wire(&mut app, a_out, Vec2::new(0.0, -300.0));
+    app.update();
+    assert_eq!(heard(&mut app), [SoundId::WireStart, SoundId::WireCancel]);
+    assert!(toast(&app).is_some());
+    assert_eq!(tone(&mut app), FeedbackTone::Silent);
+    // `Esc` with the wire in hand: the cancel, and the release is silent.
+    press(&mut app, MouseButton::Left, a_out);
+    move_to(&mut app, Vec2::ZERO);
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::Escape);
+    move_to(&mut app, y_in);
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .clear();
+    release(&mut app, MouseButton::Left, y_in);
+    assert_eq!(heard(&mut app), [SoundId::WireStart, SoundId::WireCancel]);
+    // A bus onto a 1-bit pin: refused. No snap and no cancel: the toast
+    // sounds the refusal, as a wire's.
+    tone(&mut app);
+    let bus_out = pin(&app, bus, true, 0);
+    drag_wire(&mut app, bus_out, y_in);
+    app.update();
+    assert_eq!(heard(&mut app), [SoundId::Select, SoundId::WireStart]);
+    assert!(toast(&app).is_some());
+    assert_eq!(tone(&mut app), FeedbackTone::WireRefused);
+    assert_eq!(wire_ends(&mut app).len(), 1);
+}
