@@ -22,11 +22,14 @@
 //! - `systems`: wire-building selection.
 //! - `challenge`: the open build-it challenge, its card and Check.
 //! - `undo`: the undo shortcuts and the file card's Undo and Redo buttons.
+//! - `clipboard`: the copy, cut, paste and duplicate keys, and the system
+//!   clipboard.
 //! - `workspace`: the workspace store (the player's data folder, or
 //!   browser storage in the web build), safe names, Save As, atomic writes.
-//! - `romload`: memory contents and NES cartridges from files (the
-//!   inspector's "Load from file…", the drawer's "Insert cartridge…",
-//!   files dropped on the window); `cartridge`: the iNES side of it.
+//! - `romload`: memory contents and NES and Game Boy cartridges from
+//!   files (the inspector's "Load from file…", the drawer's "Insert
+//!   cartridge…", files dropped on the window); `cartridge`: the iNES
+//!   side of it, `gb_cartridge`: the `.gb` side.
 //! - `files`: replacing the open circuit, behind the unsaved-changes
 //!   guard, and messages about browser storage.
 //! - `transfer`: export the open workspace to a file and import one.
@@ -40,8 +43,10 @@
 pub mod cartridge;
 pub mod challenge;
 pub mod chips;
+pub mod clipboard;
 pub mod demo_map;
 pub mod files;
+pub mod gb_cartridge;
 pub mod hide_save;
 pub mod hud;
 pub mod parts;
@@ -224,6 +229,7 @@ impl Plugin for EditorPlugin {
                     transfer::export_workspace_system,
                     transfer::import_workspace_system,
                     hide_save::hide_saved_system,
+                    clipboard::system_clipboard_write_system,
                 ),
             )
             .add_plugins(romload::RomLoadPlugin)
@@ -245,6 +251,7 @@ impl Plugin for EditorPlugin {
                     hud::drawer_sound_system.after(editor_ui_system),
                     hud::editor_keys_system,
                     undo::undo_keys_system,
+                    clipboard::clipboard_keys_system,
                     chips::selection_card_system,
                     chips::chip_update_prompt_system,
                 ),

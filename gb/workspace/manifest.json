@@ -173,7 +173,11 @@
             "width": 256,
             "height": 256,
             "palette": "Gray",
-            "scale": 3
+            "scale": 4,
+            "visible": [
+              160,
+              144
+            ]
           },
           "label": "screen",
           "x": 1060.0,
