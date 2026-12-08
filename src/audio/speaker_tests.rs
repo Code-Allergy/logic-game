@@ -233,6 +233,16 @@ impl Rig {
         }
     }
 
+    /// The config the rig's speaker was made with.
+    fn cfg(&self) -> StreamConfig {
+        StreamConfig {
+            width: 8,
+            signed: true,
+            clock: SpeakerClock::Hz(RATE),
+            ..StreamConfig::default()
+        }
+    }
+
     fn sample(&self, tick: u64) -> u32 {
         let v = (110.0 * (2.0 * PI * self.hz * tick as f64 / RATE).sin()).round() as i32;
         (v & 0xFF) as u32
@@ -497,6 +507,7 @@ fn pause_reset_new_program_and_lost_data_fade_without_a_click() {
                 rig.feed.ring().push_all(&[StreamMsg::Gap {
                     stream: 0,
                     tick: rig.tick + 300,
+                    lost: 0,
                 }]);
                 rig.tick += 300;
                 rig.run(1.5);
@@ -592,4 +603,83 @@ fn a_simulation_far_ahead_of_real_time_is_played_from_now_not_from_long_ago() {
         "{}",
         rig.max_step(RATE as usize)
     );
+}
+
+#[test]
+fn a_speaker_that_starts_late_does_not_finalise_the_whole_run_before_it() {
+    // The voice starts when the simulation is at tick 4e9 (a day of a
+    // 44.1 kHz clock): the first mark must not make the audio thread
+    // render 4e9 samples.
+    let mut rig = Rig::new(1.0, 440.0);
+    rig.tick = 4_000_000_000;
+    rig.run(3.0);
+    assert!(rig.mix.fill_seconds(0).unwrap() < 1.0);
+    assert_eq!(rig.mix.underruns(0), 0);
+    // It plays what follows, at pitch.
+    let got = frequency(&rig.played[(RATE * 1.5) as usize..]);
+    assert!(cents(got, 440.0).abs() < 5.0, "{got} Hz");
+    // A restart named before the speaker existed puts it there too.
+    let ring = StreamRing::new(1 << 12);
+    let feed = SpeakerFeed::new(ring.clone());
+    ring.push_all(&[
+        StreamMsg::Restart {
+            tick: 9_000_000_000,
+        },
+        StreamMsg::Mark {
+            tick: 9_000_000_100,
+        },
+    ]);
+    let mut mix = SpeakerMix::new(feed.clone());
+    feed.set_configs(vec![StreamConfig {
+        clock: SpeakerClock::Hz(RATE),
+        ..StreamConfig::default()
+    }]);
+    mix.render(&mut vec![0.0; 2 * 512]);
+    assert!(mix.fill_seconds(0).unwrap() < 0.01);
+}
+
+#[test]
+fn an_unlimited_run_on_a_slow_clock_is_not_rendered_in_proportion_to_its_time() {
+    // A 1 kHz clock and a simulation that runs a million ticks (a quarter
+    // of an hour of simulated time) between two blocks.
+    let ring = StreamRing::new(1 << 12);
+    let feed = SpeakerFeed::new(ring.clone());
+    feed.set_configs(vec![StreamConfig {
+        clock: SpeakerClock::Hz(1000.0),
+        ..StreamConfig::default()
+    }]);
+    let mut mix = SpeakerMix::new(feed);
+    let mut tick = 0u64;
+    for k in 0..200u64 {
+        tick += 1_000_000;
+        ring.push_all(&[
+            StreamMsg::Event {
+                stream: 0,
+                tick: tick - 500,
+                value: (k % 2) as u32,
+            },
+            StreamMsg::Mark { tick },
+        ]);
+        mix.render(&mut vec![0.0; 2 * 256]);
+        assert!(mix.fill_seconds(0).unwrap() < 1.5, "block {k}");
+    }
+}
+
+#[test]
+fn an_unpaced_follow_speaker_takes_the_rate_the_simulation_runs_at() {
+    let mut rig = Rig::new(10.0, 440.0);
+    // Follow, and the transport is not pacing (unlimited): 10 ticks a frame
+    // is 441 kHz.
+    rig.feed.set_configs(vec![StreamConfig {
+        clock: SpeakerClock::Follow,
+        ..rig.cfg()
+    }]);
+    assert_eq!(rig.feed.ring().follow_hz(), 0.0);
+    rig.run(4.0);
+    let clock = rig.mix.clock_hz_of(0).unwrap();
+    assert!((clock / 441_000.0 - 1.0).abs() < 0.05, "{clock}");
+    // Playing, at its own pace, not late.
+    let r = rig.mix.playback_speed(0).unwrap();
+    assert!((r - 1.0).abs() < 0.02, "{r}");
+    assert!(rig.mix.fill_seconds(0).unwrap() < 0.2);
 }

@@ -688,8 +688,13 @@ shows how far it is, then renders it offline at exactly real speed
 (`render_recording`, the same synthesis), plays it once on the Speakers
 bus and saves it as a WAV: in the data folder under `recordings/` natively
 (the game has no file dialogs), as a download in the browser
-(`editor::record`). A reset or an edit during a recording breaks it, and
-it says so. `record_audio` in the MCP server (`docs/mcp-server.md`) is
+(`editor::record`). A reset, an edit that removes the speakers or one that replaces the program
+during a recording breaks it, and it says so; Cancel (beside the progress bar)
+and a ten-second stall (no program, nothing running) end it too, so a
+recording never leaves the simulation running flat out. What is rendered is
+as long as asked (at most 120 s) for every speaker, whatever its clock;
+a speaker that follows the transport is recorded at the rate it plays at
+(Real speed's clock when it is on). `record_audio` in the MCP server (`docs/mcp-server.md`) is
 the same without the game.
 
 ### Bus, settings

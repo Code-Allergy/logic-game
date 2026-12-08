@@ -1380,3 +1380,54 @@ fn record_audio_writes_the_tune_of_a_circuit_and_says_what_it_measures() {
     assert!(e.contains("tick_rate"), "{e}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A speaker that writes an event every tick loses none of them to its
+/// ring, however long the run: the recorder reads between chunks no longer
+/// than the ring; and a recording of more than two minutes is refused
+/// before anything runs.
+#[test]
+fn record_audio_loses_no_events_and_refuses_hours() {
+    let (ws, _) = edit(
+        &empty(),
+        json!({"ops": [
+            {"add": [
+                {"name": "clk", "type": "Clock", "period": 2, "duty": 1, "phase": 0},
+                {"name": "spk", "type": "Speaker", "clock": 44100}
+            ]},
+            {"wire": [["clk", "spk"]]}
+        ]}),
+    );
+    let mut rig = Rig::of(ws).unwrap();
+    let sites = rig.speakers();
+    assert_eq!(sites.len(), 1);
+    // 300 000 ticks, an edge on each: far more than the ring's 16 384.
+    let rec = rig.record_speakers(&sites, 300_000);
+    assert_eq!(rec.lost, 0);
+    assert_eq!(rec.events.len(), 300_000);
+    assert!(rec.events.windows(2).all(|w| w[1].1 == w[0].1 + 1));
+
+    let dir = scratch("record_audio_long");
+    let mut s = Session::new(WorkspaceStore::in_dir(&dir));
+    s.workspace_tool("open_demo", Some("music_box"), false)
+        .unwrap();
+    let e = s
+        .record_audio_tool(None, Some(3600.0), None, None, &dir.join("long.wav"))
+        .unwrap_err();
+    assert!(e.contains("at most 120 s"), "{e}");
+    let e = s
+        .record_audio_tool(
+            None,
+            None,
+            Some(400_000_000 * 2),
+            None,
+            &dir.join("long.wav"),
+        )
+        .unwrap_err();
+    assert!(e.contains("at most 120 s"), "{e}");
+    // A folder that is not there yet is made.
+    let nested = dir.join("a").join("b").join("tune.wav");
+    s.record_audio_tool(None, None, Some(40_000), None, &nested)
+        .unwrap();
+    assert!(nested.exists());
+    let _ = std::fs::remove_dir_all(dir);
+}

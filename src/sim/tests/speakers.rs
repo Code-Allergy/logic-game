@@ -273,6 +273,15 @@ fn a_change_of_volume_recompiles_nothing_and_keeps_the_state() {
     let revision = app.world().resource::<SimBridge>().revision();
     let generation = app.world().resource::<SimBridge>().speaker_generation();
     let ticks = app.world().resource::<SimBridge>().tick_count();
+    // What the engine sent so far is read; a change of sound parameters
+    // must not make it send a restart (which would cut every speaker out).
+    let ring = app
+        .world()
+        .resource::<SimBridge>()
+        .speaker_ring()
+        .unwrap()
+        .clone();
+    while ring.pop().is_some() {}
     let louder = GateKind::Speaker {
         mode: SpeakerMode::Level,
         w: 1,
@@ -303,6 +312,15 @@ fn a_change_of_volume_recompiles_nothing_and_keeps_the_state() {
     let p = bridge.speakers()[0].params;
     assert_eq!((p.volume, p.pan, p.clock_hz), (30, 40, 2000));
     assert_eq!(bridge.declared_clock(), Some(2000.0));
+    run(&mut app, 4);
+    let mut restarts = 0;
+    while let Some(m) = ring.pop() {
+        restarts += usize::from(matches!(
+            m,
+            StreamMsg::Restart { .. } | StreamMsg::Lost { .. }
+        ));
+    }
+    assert_eq!(restarts, 0, "a volume change restarted the streams");
     // A wider sample is another node.
     send(
         &mut app,
@@ -563,4 +581,70 @@ mod gallery_sound {
             assert_eq!(crate::sim::speaker::declared_clock(&sites), Some(400_000.0));
         }
     }
+}
+
+/// A speaker made (or remade by a change of width) while the circuit
+/// runs is heard and recorded from then on, without a Reset: its own tick
+/// counter starts at 0, the simulation's is somewhere else.
+#[test]
+fn a_speaker_added_or_remade_while_running_is_heard_and_recorded() {
+    let mut app = app();
+    let clk = create_gate(
+        &mut app,
+        GateKind::Clock {
+            period: 8,
+            duty: 4,
+            phase: 0,
+        },
+        "clk",
+    );
+    run(&mut app, 50);
+    let spk = create_gate(&mut app, speaker(1, SpeakerMode::Level), "beeper");
+    create_wire(&mut app, clk, 0, spk, 0);
+    let ticks_at_wiring = app.world().resource::<SimBridge>().tick_count();
+    assert!(ticks_at_wiring >= 50);
+    run(&mut app, 60);
+    let got = events(&app, 0);
+    assert!(!got.is_empty(), "the new speaker is heard");
+    assert!(
+        got.iter().all(|e| e.0 >= 50),
+        "ticks on the simulation's axis: {got:?}"
+    );
+    assert!(got.windows(2).all(|w| w[0].0 < w[1].0));
+    // A recording started now captures it too.
+    let rec = app
+        .world_mut()
+        .resource_mut::<SimBridge>()
+        .start_recording(200)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !rec.lock().unwrap().done {
+        app.update();
+        assert!(Instant::now() < deadline);
+    }
+    let r = app
+        .world_mut()
+        .resource_mut::<SimBridge>()
+        .finish_recording()
+        .unwrap();
+    assert!(
+        !r.broken && r.events.len() >= 45,
+        "{} events",
+        r.events.len()
+    );
+    // A wider sample is a new node: heard from where the simulation is.
+    let before = app.world().resource::<SimBridge>().tick_count();
+    send(
+        &mut app,
+        SetGateKind {
+            entity: spk,
+            kind: speaker(1, SpeakerMode::Strobe),
+        },
+    );
+    let strobe = create_gate(&mut app, GateKind::Const { w: 1, value: 1 }, "one");
+    create_wire(&mut app, strobe, 0, spk, 1);
+    run(&mut app, 40);
+    let got = events(&app, 0);
+    assert!(!got.is_empty(), "the remade speaker is heard");
+    assert!(got.iter().all(|e| e.0 >= before), "{got:?} after {before}");
 }

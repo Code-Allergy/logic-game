@@ -225,6 +225,10 @@ pub struct SimBridge {
     speaker_generation: u64,
     /// The stream of each root-level speaker node.
     speaker_stream: HashMap<NodeId, usize>,
+    /// The speakers the engine reads (without their parameters), and
+    /// whether it has been given the ring.
+    speaker_probes: Vec<StreamProbe>,
+    speaker_sink_set: bool,
     /// A recording of the speakers in progress (see [`Self::start_recording`]).
     recording: Option<SharedRecording>,
 }
@@ -283,6 +287,8 @@ impl SimBridge {
             speaker_ring: None,
             speaker_generation: 0,
             speaker_stream: HashMap::new(),
+            speaker_probes: Vec::new(),
+            speaker_sink_set: false,
             recording: None,
         };
         bridge.apply_rate();
@@ -1031,12 +1037,6 @@ impl SimBridge {
         if sites == self.speakers {
             return;
         }
-        self.speaker_stream = sites
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.path.is_empty())
-            .map(|(k, s)| (s.node, k))
-            .collect();
         let probes: Vec<StreamProbe> = sites
             .iter()
             .map(|s| StreamProbe {
@@ -1044,26 +1044,45 @@ impl SimBridge {
                 node: s.node,
             })
             .collect();
-        let first = self.speakers.is_empty() && !sites.is_empty();
+        // A change of a speaker's volume, pan or clock changes its params
+        // only: the engine is not told (resolving the probes again would
+        // skip what is in the speakers' rings, and setting the sink
+        // restarts every stream), the audio side is, by the generation.
+        let probes_changed = probes != self.speaker_probes;
         self.speakers = sites;
         self.speaker_generation += 1;
-        if first && self.speaker_ring.is_none() {
+        if !probes_changed {
+            return;
+        }
+        self.speaker_stream = self
+            .speakers
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.path.is_empty())
+            .map(|(k, s)| (s.node, k))
+            .collect();
+        self.speaker_probes = probes.clone();
+        if self.speaker_ring.is_none() && !probes.is_empty() {
             self.speaker_ring = Some(StreamRing::new(DEFAULT_RING_RECORDS));
         }
-        let ring = self.speaker_ring.clone();
-        let recording = self.recording.is_some();
+        // The sink is given once (a recording takes it away and gives it
+        // back when it is done).
+        let sink = (self.recording.is_none() && !self.speaker_sink_set)
+            .then(|| self.speaker_ring.clone())
+            .flatten();
+        self.speaker_sink_set |= sink.is_some();
         self.with_runtime(|rt| match rt {
             #[cfg(not(target_arch = "wasm32"))]
             Runtime::Threaded(engine) => {
                 engine.set_stream_probes(probes);
-                if !recording {
-                    engine.set_stream_sink(ring);
+                if let Some(ring) = sink {
+                    engine.set_stream_sink(Some(ring));
                 }
             }
             Runtime::Local { engine, .. } => {
                 engine.core.set_stream_probes(probes);
-                if !recording {
-                    engine.core.set_stream_sink(ring);
+                if let Some(ring) = sink {
+                    engine.core.set_stream_sink(Some(ring));
                 }
             }
         });

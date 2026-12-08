@@ -298,8 +298,14 @@ impl EngineCore {
     /// Run the simulation as fast as it goes while recording.
     pub fn set_stream_recorder(&mut self, recording: Option<(SharedRecording, u64)>) {
         let start = self.tick_count();
+        let has_sim = self.sim.is_some();
         self.streams
             .set_recorder(recording.map(|(rec, ticks)| (rec, start, ticks)));
+        // No program, or no speaker in it: nothing will ever be recorded.
+        if has_sim && !self.streams.probes().is_empty() {
+            return;
+        }
+        self.streams.break_recording();
     }
 
     fn publish_follow_rate(&self) {
@@ -663,7 +669,12 @@ impl EngineCore {
         let target = budget / CHUNK_SHARE;
         let mut ran = 0;
         while ran < max {
-            let n = self.chunk.min(max - ran);
+            // A speaker's ring holds a chunk's events (one a tick at most).
+            let n = self
+                .chunk
+                .min(max - ran)
+                .min(self.streams.chunk_limit())
+                .max(1);
             let t = clock();
             sim.run(n);
             // Nothing when there is no speaker: an empty list.

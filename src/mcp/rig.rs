@@ -439,9 +439,20 @@ impl Rig {
             reached: start,
             ..Recording::default()
         };
+        let ring = cursors
+            .iter()
+            .flatten()
+            .map(StreamCursor::ring_len)
+            .min()
+            .unwrap_or(u64::MAX);
         let mut buf = Vec::new();
         while self.sim.tick_count() < rec.end {
-            let n = (rec.end - self.sim.tick_count()).min(100_000);
+            // At most a ring's worth of ticks between two reads: a speaker
+            // writes one event a tick at most.
+            let n = (rec.end - self.sim.tick_count())
+                .min(100_000)
+                .min(ring)
+                .max(1);
             self.sim.run(n);
             buf.clear();
             for (k, c) in cursors.iter_mut().enumerate() {
@@ -458,7 +469,7 @@ impl Rig {
                     } if tick >= rec.start && tick < rec.end => {
                         rec.events.push((stream, tick, value));
                     }
-                    StreamMsg::Gap { .. } => rec.lost += 1,
+                    StreamMsg::Gap { lost, .. } => rec.lost += u64::from(lost),
                     _ => {}
                 }
             }

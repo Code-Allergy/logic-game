@@ -21,7 +21,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::compile::NodePath;
+use crate::compile::{NodePath, StateLoc};
 use crate::netlist::{NodeId, SPEAKER_TICK_BITS, SPEAKER_TICK_SHIFT, mask};
 use crate::sim::Sim;
 
@@ -35,7 +35,7 @@ pub enum StreamMsg {
     Mark { tick: u64 },
     /// Events of `stream` before `tick` were lost (a ring overflowed
     /// inside the simulation).
-    Gap { stream: u16, tick: u64 },
+    Gap { stream: u16, tick: u64, lost: u32 },
     /// The simulation was reset, or another program replaced it: time
     /// goes on from `tick`, which may be earlier than before.
     Restart { tick: u64 },
@@ -64,7 +64,10 @@ impl StreamMsg {
                 tick,
             ],
             Self::Mark { tick } => [KIND_MARK, tick],
-            Self::Gap { stream, tick } => [KIND_GAP | u64::from(stream) << 8, tick],
+            Self::Gap { stream, tick, lost } => [
+                KIND_GAP | u64::from(stream) << 8 | u64::from(lost) << 32,
+                tick,
+            ],
             Self::Restart { tick } => [KIND_RESTART, tick],
             Self::Lost { tick } => [KIND_LOST, tick],
         }
@@ -79,7 +82,11 @@ impl StreamMsg {
                 value: (w[0] >> 32) as u32,
             },
             KIND_MARK => Self::Mark { tick: w[1] },
-            KIND_GAP => Self::Gap { stream, tick: w[1] },
+            KIND_GAP => Self::Gap {
+                stream,
+                tick: w[1],
+                lost: (w[0] >> 32) as u32,
+            },
             KIND_RESTART => Self::Restart { tick: w[1] },
             _ => Self::Lost { tick: w[1] },
         }
@@ -199,6 +206,13 @@ pub struct StreamCursor {
     ring_bits: u8,
     /// Events read so far, modulo 2^32.
     seen: u32,
+    /// The speaker's state word (its own tick counter is in it), so that
+    /// its time can be put on the simulation's: a speaker made while the
+    /// simulation runs starts counting at 0, not at the tick it was made.
+    key: Option<usize>,
+    /// Simulation tick minus the speaker's own, as of the last
+    /// [`Self::resync`].
+    offset: u64,
 }
 
 /// What a drain found besides events.
@@ -215,13 +229,35 @@ impl StreamCursor {
     /// which starts reading at the events written from now on.
     pub fn new(sim: &Sim, mem: u32) -> Self {
         let ring_bits = sim.program().mems[mem as usize].addr_bits - 1;
+        let keys = &sim.program().state_keys;
+        let key = keys
+            .iter()
+            .find(|k| matches!(k.loc, StateLoc::Mem(m) if m == mem))
+            .and_then(|mk| {
+                keys.iter()
+                    .position(|k| k.path == mk.path && matches!(k.loc, StateLoc::Slot(_)))
+            });
         let mut c = Self {
             mem,
             ring_bits,
             seen: 0,
+            key,
+            offset: 0,
         };
-        c.seen = c.written(sim);
+        c.resync(sim);
         c
+    }
+
+    /// The speaker's own tick counter now.
+    fn own_tick(&self, sim: &Sim) -> u64 {
+        self.key.map_or(sim.tick_count(), |k| {
+            sim.state(k) >> 16 & mask(SPEAKER_TICK_BITS)
+        })
+    }
+
+    /// Events the ring holds (one is written per tick at most).
+    pub fn ring_len(&self) -> u64 {
+        1 << self.ring_bits
     }
 
     fn written(&self, sim: &Sim) -> u32 {
@@ -231,6 +267,7 @@ impl StreamCursor {
     /// Skip what is in the ring now.
     pub fn resync(&mut self, sim: &Sim) {
         self.seen = self.written(sim);
+        self.offset = sim.tick_count().wrapping_sub(self.own_tick(sim));
     }
 
     /// Append the events written since the last call to `out` as
@@ -241,7 +278,8 @@ impl StreamCursor {
         let mem = sim.mem(self.mem);
         let ring = 1u32 << self.ring_bits;
         let written = mem[ring as usize] as u32;
-        let now = sim.tick_count();
+        let now = self.own_tick(sim);
+        let offset = self.offset;
         let new = written.wrapping_sub(self.seen);
         let mut found = Drained::default();
         let mut first = self.seen;
@@ -252,11 +290,13 @@ impl StreamCursor {
         let expand = |word: u64| {
             let t = word >> SPEAKER_TICK_SHIFT & mask(SPEAKER_TICK_BITS);
             now.wrapping_sub(now.wrapping_sub(t) & mask(SPEAKER_TICK_BITS))
+                .wrapping_add(offset)
         };
         let mut n = first;
         if found.lost > 0 {
             out.push(StreamMsg::Gap {
                 stream,
+                lost: found.lost,
                 tick: expand(mem[(n & (ring - 1)) as usize]),
             });
         }
@@ -355,6 +395,34 @@ impl StreamState {
     pub fn set_probes(&mut self, probes: Vec<StreamProbe>, sim: Option<&Sim>) {
         self.probes = probes;
         self.resolve(sim);
+        // Nothing left to record: the recording is over, and broken.
+        if self.probes.is_empty() {
+            self.break_recording();
+        }
+    }
+
+    /// End a recording under way as broken (the speakers went away, the
+    /// simulation was reset or replaced).
+    pub fn break_recording(&mut self) {
+        if let Some(rec) = &self.recorder
+            && let Ok(mut r) = rec.lock()
+            && !r.done
+        {
+            r.broken = true;
+            r.done = true;
+        }
+    }
+
+    /// The most ticks a chunk of the simulation may run between two
+    /// drains: the smallest speaker ring (a speaker writes one event a
+    /// tick at most), so that no event is overwritten before it is read.
+    pub fn chunk_limit(&self) -> u64 {
+        self.cursors
+            .iter()
+            .flatten()
+            .map(StreamCursor::ring_len)
+            .min()
+            .unwrap_or(u64::MAX)
     }
 
     /// Find the registered speakers in `sim` (a new program), reading
@@ -392,13 +460,7 @@ impl StreamState {
         {
             self.lost = false;
         }
-        if let Some(rec) = &self.recorder
-            && let Ok(mut r) = rec.lock()
-            && !r.done
-        {
-            r.broken = true;
-            r.done = true;
-        }
+        self.break_recording();
     }
 
     /// Send what the speakers logged since the last call, then a mark at
@@ -433,7 +495,7 @@ impl StreamState {
                         r.reached = tick.clamp(r.start, r.end);
                         r.done = tick >= r.end;
                     }
-                    StreamMsg::Gap { .. } => r.lost += 1,
+                    StreamMsg::Gap { lost, .. } => r.lost += u64::from(lost),
                     _ => {}
                 }
             }

@@ -564,12 +564,24 @@ impl Session {
             (None, Some(_)) => return Err("seconds is a number above 0".into()),
             (None, None) => return Err("say how long: seconds, or ticks".into()),
         };
+        // What is rendered is as long as it is asked to be, at most.
+        if ticks as f64 / clocks[0] > f64::from(record::MAX_SECONDS) {
+            return Err(format!(
+                "that is {:.0} s of sound at {:.0} Hz; at most {} s",
+                ticks as f64 / clocks[0],
+                clocks[0],
+                record::MAX_SECONDS
+            ));
+        }
         if ticks == 0 || ticks > run::MAX_TICKS {
             return Err(format!("ticks is from 1 to {}", run::MAX_TICKS));
         }
         let rec = rig.record_speakers(&sites, ticks);
         let frames = record::render(&sites, &clocks, &rec, ticks);
         let bytes = wav::encode_pcm16(&frames, 2, crate::audio::synth::SAMPLE_RATE);
+        if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
         std::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
         let mut text = format!(
             "recorded {} ticks ({:.3} s at {:.0} Hz) of {} speaker{} into {}: {} frames, {} bytes\n",

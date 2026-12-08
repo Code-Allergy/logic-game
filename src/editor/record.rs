@@ -40,7 +40,15 @@ struct Active {
     /// What a tick is for each speaker, in Hz.
     clocks: Vec<f64>,
     ticks: u64,
+    /// The tick the simulation had reached when it last moved, and the
+    /// real time then (seconds), to give up on a recording that does not
+    /// move.
+    reached: u64,
+    since: f64,
 }
+
+/// Seconds a recording may stand still before it is given up on.
+pub const STALL_SECONDS: f64 = 10.0;
 
 /// The recording under way, if any.
 #[derive(Resource, Default)]
@@ -69,7 +77,13 @@ pub fn clock_of(site: &SpeakerSite, tick_rate: f64) -> f64 {
 }
 
 /// The stereo frames of a recording, at 44.1 kHz.
+///
+/// `ticks` is the span of the recording on the simulation's one tick axis;
+/// it is `ticks / clocks[0]` seconds, and every speaker, whatever its clock,
+/// is rendered for that many seconds and no more (a speaker on a slow clock
+/// would otherwise be asked for the same number of ticks of a slow tick).
 pub fn render(sites: &[SpeakerSite], clocks: &[f64], rec: &Recording, ticks: u64) -> Vec<f32> {
+    let seconds = clocks.first().map_or(0.0, |c| ticks as f64 / c);
     let streams: Vec<RecordedStream> = sites
         .iter()
         .zip(clocks)
@@ -85,15 +99,18 @@ pub fn render(sites: &[SpeakerSite], clocks: &[f64], rec: &Recording, ticks: u64
                 .collect(),
         })
         .collect();
-    render_recording(&streams, ticks)
+    render_recording(&streams, seconds)
 }
 
-/// A file name for a recording: `speakers-<seconds since the epoch>.wav`.
+/// A file name for a recording: `speakers-<seconds since the epoch>-<n>.wav`
+/// (`n` counts this run's recordings, so that two in a second are two files).
 pub fn file_name() -> String {
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    format!("speakers-{secs}.wav")
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("speakers-{secs}-{n}.wav")
 }
 
 /// Write a recording's WAV into `dir` (made if need be); the path.
@@ -135,16 +152,18 @@ pub fn record_audio_system(
     gate: Option<Res<AudioGate>>,
     mut voices: Option<ResMut<Assets<Voice>>>,
     mut commands: Commands,
+    time: Option<Res<Time<Real>>>,
 ) {
+    let now = time.map_or(0.0, |t| t.elapsed_secs_f64());
     if config.record_request {
         config.record_request = false;
         if state.active.is_none() {
             let seconds = config.record_seconds.clamp(1, MAX_SECONDS);
             let sites: Vec<SpeakerSite> = bridge.speakers().to_vec();
-            let clocks: Vec<f64> = sites
-                .iter()
-                .map(|s| clock_of(s, config.tick_rate))
-                .collect();
+            // What a tick is for a speaker that follows the transport: as
+            // live (the rate it is paced at, Real speed's included).
+            let follow = config.pacing().unwrap_or(config.tick_rate);
+            let clocks: Vec<f64> = sites.iter().map(|s| clock_of(s, follow)).collect();
             let ticks = clocks
                 .first()
                 .map_or(0, |c| (c * f64::from(seconds)).round() as u64)
@@ -156,6 +175,8 @@ pub fn record_audio_system(
                         sites,
                         clocks,
                         ticks,
+                        reached: 0,
+                        since: now,
                     });
                     config.record_progress = Some(0.0);
                     editor.status = Some(format!("Recording {seconds} s of sound…"));
@@ -164,11 +185,34 @@ pub fn record_audio_system(
             }
         }
     }
-    let Some(active) = &state.active else { return };
-    let progress = {
-        let r = active.recording.lock().unwrap_or_else(|e| e.into_inner());
-        (!r.done).then(|| (r.reached - r.start) as f32 / (r.end - r.start).max(1) as f32)
+    let cancel = std::mem::take(&mut config.record_cancel);
+    let Some(active) = &mut state.active else {
+        return;
     };
+    let (progress, reached) = {
+        let r = active.recording.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            (!r.done).then(|| (r.reached - r.start) as f32 / (r.end - r.start).max(1) as f32),
+            r.reached,
+        )
+    };
+    if reached != active.reached {
+        active.reached = reached;
+        active.since = now;
+    }
+    if progress.is_some() && (cancel || now - active.since > STALL_SECONDS) {
+        // Cancelled, or the simulation does not move (no program, a
+        // circuit that cannot run): give up, and say which.
+        state.active = None;
+        config.record_progress = None;
+        bridge.finish_recording();
+        if cancel {
+            editor.status = Some("Recording cancelled.".into());
+        } else {
+            editor.fail("The recording stopped: the simulation is not running.".into());
+        }
+        return;
+    }
     if let Some(p) = progress {
         config.record_progress = Some(p.clamp(0.0, 1.0));
         return;
@@ -423,5 +467,183 @@ mod tests {
             "{crossings} rising edges in 1.8 s of a 50 Hz tone"
         );
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A headless app with a clock of 20 ticks into a speaker (1-bit,
+    /// level) of the given `clock`; the editor state, the transport and
+    /// the record system.
+    fn recording_app(clock: u32, dir: &Path) -> (App, uuid::Uuid) {
+        let mut app = App::new();
+        app.add_plugins(SimulationRuntimePlugin {
+            runtime: SimRuntime::Threadless,
+        })
+        .init_resource::<SimulationConfig>()
+        .init_resource::<EditorState>()
+        .insert_resource(RecordState {
+            dir: Some(dir.to_path_buf()),
+            ..Default::default()
+        })
+        .add_systems(Update, record_audio_system);
+        let mut make = |kind: GateKind, label: &str| {
+            app.world_mut().write_message(CreateGate {
+                kind,
+                position: Vec2::ZERO,
+                label: Some(label.into()),
+            });
+            app.update();
+            app.update();
+            let mut q = app
+                .world_mut()
+                .query::<(Entity, &crate::sim::GateLabel, &crate::sim::GateIdentity)>();
+            q.iter(app.world())
+                .find(|(_, l, _)| l.value == label)
+                .map(|(e, _, i)| (e, i.uuid))
+                .unwrap()
+        };
+        let (_, clk) = make(
+            GateKind::Clock {
+                period: 20,
+                duty: 10,
+                phase: 0,
+            },
+            "clk",
+        );
+        let (spk_entity, spk) = make(
+            GateKind::Speaker {
+                mode: crate::sim::SpeakerMode::Level,
+                w: 1,
+                signed: false,
+                clock,
+                volume: 100,
+                pan: 0,
+            },
+            "spk",
+        );
+        app.world_mut().write_message(CreateWire {
+            source_gate: clk,
+            source_pin: 0,
+            sink_gate: spk,
+            sink_pin: 0,
+        });
+        app.update();
+        app.update();
+        let _ = spk_entity;
+        (app, spk)
+    }
+
+    fn run_until_idle(app: &mut App) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            app.update();
+            if !app.world().resource::<RecordState>().is_recording() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the recording did not finish");
+        }
+    }
+
+    #[test]
+    fn a_speaker_that_follows_the_transport_is_recorded_at_the_rate_it_plays_at() {
+        let dir = std::env::temp_dir().join(format!("gq-rec-{}", uuid::Uuid::new_v4()));
+        let (mut app, _) = recording_app(0, &dir);
+        {
+            let mut config = app.world_mut().resource_mut::<SimulationConfig>();
+            config.tick_rate = 2000.0;
+            config.record_seconds = 2;
+            config.record_request = true;
+        }
+        run_until_idle(&mut app);
+        let file = std::fs::read_dir(&dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let pcm = wav::decode(&std::fs::read(file).unwrap()).unwrap();
+        // 2 s at 2000 ticks a second: a period of 20 ticks is 100 Hz.
+        assert_eq!(pcm.frames(), 88_200);
+        let left: Vec<f32> = pcm.samples.iter().step_by(2).skip(8820).copied().collect();
+        let crossings = left
+            .windows(2)
+            .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+            .count();
+        assert!((178..=182).contains(&crossings), "{crossings}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_recording_can_be_cancelled_and_ends_when_its_speakers_are_deleted() {
+        let dir = std::env::temp_dir().join(format!("gq-rec-{}", uuid::Uuid::new_v4()));
+        // A 100 MHz clock: 120 s of it is more ticks than a test waits for.
+        let (mut app, spk) = recording_app(100_000_000, &dir);
+        // Cancelled: the transport is its own again, and nothing is saved.
+        {
+            let mut config = app.world_mut().resource_mut::<SimulationConfig>();
+            config.record_seconds = 120;
+            config.record_request = true;
+        }
+        app.update();
+        assert!(app.world().resource::<RecordState>().is_recording());
+        app.world_mut()
+            .resource_mut::<SimulationConfig>()
+            .record_cancel = true;
+        app.update();
+        assert!(!app.world().resource::<RecordState>().is_recording());
+        assert!(app.world().resource::<SimBridge>().recording().is_none());
+        assert!(
+            app.world()
+                .resource::<EditorState>()
+                .status
+                .as_deref()
+                .is_some_and(|s| s.contains("cancelled"))
+        );
+        assert!(
+            app.world()
+                .resource::<SimulationConfig>()
+                .record_progress
+                .is_none()
+        );
+        // Every speaker deleted during a recording: it ends, broken, and
+        // the simulation is not left running flat out.
+        app.world_mut()
+            .resource_mut::<SimulationConfig>()
+            .record_request = true;
+        app.update();
+        assert!(app.world().resource::<RecordState>().is_recording());
+        let speaker = {
+            let mut q = app
+                .world_mut()
+                .query::<(Entity, &crate::sim::GateIdentity)>();
+            q.iter(app.world()).find(|(_, i)| i.uuid == spk).unwrap().0
+        };
+        app.world_mut()
+            .write_message(crate::sim::DeleteGate { entity: speaker });
+        run_until_idle(&mut app);
+        let editor = app.world().resource::<EditorState>();
+        assert!(editor.status_failed, "{:?}", editor.status);
+        assert!(app.world().resource::<SimBridge>().recording().is_none());
+        assert!(!dir.exists(), "nothing was saved");
+    }
+
+    #[test]
+    fn speakers_on_different_clocks_are_rendered_for_the_same_seconds() {
+        // A speaker on a 1 MHz clock and one on 1 kHz, 2 s of the first:
+        // the second is not asked for 2 000 000 ticks of its own clock.
+        let rec = Recording {
+            start: 0,
+            end: 2_000_000,
+            events: vec![(0, 0, 1), (1, 500, 1)],
+            reached: 2_000_000,
+            done: true,
+            ..Recording::default()
+        };
+        let sites = [site(1_000_000, 0), site(1000, 0)];
+        let frames = render(&sites, &[1_000_000.0, 1000.0], &rec, 2_000_000);
+        assert_eq!(frames.len(), 2 * 88_200);
+    }
+
+    #[test]
+    fn two_recordings_in_a_second_are_two_files() {
+        assert_ne!(file_name(), file_name());
     }
 }

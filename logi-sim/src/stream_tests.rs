@@ -669,3 +669,110 @@ fn a_recording_keeps_the_events_of_its_span_and_says_when_it_is_done() {
     let r = rec.lock().unwrap().clone();
     assert!(r.broken && r.done);
 }
+
+/// A design of a clock, with a speaker of `ring_bits` or without.
+fn with_or_without_speaker(speaker: bool, ring_bits: u8) -> (Design, Option<NodeId>) {
+    let mut d = Design::new("top");
+    let r = d.root;
+    let mut b = d.builder(r);
+    let clk = b.clock(8, 4, 0);
+    let spk = speaker.then(|| b.speaker(SpeakerMode::Level, 1, ring_bits, &[Some(clk)]));
+    (d, spk)
+}
+
+#[test]
+fn a_speaker_made_while_the_simulation_runs_is_heard_and_recorded_from_that_moment() {
+    let (before, _) = with_or_without_speaker(false, 8);
+    let (after, spk) = with_or_without_speaker(true, 8);
+    let spk = spk.unwrap();
+    let mut core = EngineCore::new(Options::default());
+    let ring = StreamRing::new(1024);
+    core.set_stream_sink(Some(ring.clone()));
+    core.set_stream_probes(vec![StreamProbe {
+        path: vec![],
+        node: spk,
+    }]);
+    core.load(&before, 1);
+    let start = Instant::now();
+    let clock = || start.elapsed();
+    core.step(50);
+    core.run(Duration::from_millis(5), &clock);
+    assert_eq!(core.tick_count(), 50);
+    // The edit adds the speaker: it counts from 0, the simulation is at 50.
+    let rec = SharedRecording::default();
+    core.load(&after, 2);
+    core.set_stream_recorder(Some((rec.clone(), 40)));
+    core.step(60);
+    core.run(Duration::from_millis(5), &clock);
+    let mut ticks = Vec::new();
+    while let Some(m) = ring.pop() {
+        if let StreamMsg::Event { tick, .. } = m {
+            ticks.push(tick);
+        }
+    }
+    assert!(!ticks.is_empty(), "the new speaker is heard");
+    assert!(ticks.iter().all(|t| *t >= 50 && *t < 110), "{ticks:?}");
+    // The clock is high for 4 ticks of 8: edges at multiples of 4 (the first
+    // event is the speaker's step from its power-on level).
+    assert_eq!(ticks[0], 50);
+    assert!(ticks[1..].iter().all(|t| t % 4 == 0), "{ticks:?}");
+    let r = rec.lock().unwrap().clone();
+    assert!(r.done && !r.broken);
+    assert!(r.events.len() >= 9 && r.events.iter().all(|e| e.1 >= 50 && e.1 < 90));
+}
+
+#[test]
+fn a_recording_ends_broken_when_its_speakers_go_or_there_is_no_program() {
+    let (d, spk) = with_or_without_speaker(true, 8);
+    let probe = StreamProbe {
+        path: vec![],
+        node: spk.unwrap(),
+    };
+    let mut core = EngineCore::new(Options::default());
+    // No program loaded yet.
+    let rec = SharedRecording::default();
+    core.set_stream_probes(vec![probe.clone()]);
+    core.set_stream_recorder(Some((rec.clone(), 100)));
+    assert!(rec.lock().unwrap().broken && rec.lock().unwrap().done);
+    // The speakers are all deleted during a recording.
+    core.load(&d, 1);
+    let rec = SharedRecording::default();
+    core.set_stream_recorder(Some((rec.clone(), 1_000_000)));
+    assert!(!rec.lock().unwrap().done);
+    core.set_stream_probes(Vec::new());
+    assert!(rec.lock().unwrap().broken && rec.lock().unwrap().done);
+}
+
+#[test]
+fn a_flat_out_run_never_outruns_a_speakers_ring() {
+    // A 16-event ring and an edge every tick: a chunk of the engine's
+    // (which grows without limit when unlimited) would overwrite events.
+    let (d, spk) = beeper(2, 1, 4);
+    let mut core = EngineCore::new(Options::default());
+    let ring = StreamRing::new(1 << 16);
+    core.set_stream_sink(Some(ring.clone()));
+    core.set_stream_probes(vec![StreamProbe {
+        path: vec![],
+        node: spk,
+    }]);
+    core.load(&d, 1);
+    core.set_rate(Rate::Unlimited);
+    let start = Instant::now();
+    let mut ran = 0;
+    while ran < 200_000 {
+        ran += core.run(Duration::from_millis(2), &|| start.elapsed());
+        // Drain what is there so the hand-off ring does not fill.
+        let mut last = None::<u64>;
+        while let Some(m) = ring.pop() {
+            match m {
+                StreamMsg::Gap { lost, .. } => panic!("{lost} events lost"),
+                StreamMsg::Lost { .. } => panic!("the hand-off ring overflowed"),
+                StreamMsg::Event { tick, .. } => {
+                    assert!(last.is_none_or(|l| tick == l + 1), "{last:?} then {tick}");
+                    last = Some(tick);
+                }
+                _ => {}
+            }
+        }
+    }
+}

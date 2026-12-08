@@ -198,6 +198,8 @@ pub struct SimulationConfig {
     pub record_request: bool,
     /// How far a recording under way is, 0..=1.
     pub record_progress: Option<f32>,
+    /// The Cancel button was pressed during a recording.
+    pub record_cancel: bool,
 }
 
 impl Default for SimulationConfig {
@@ -211,6 +213,7 @@ impl Default for SimulationConfig {
             record_seconds: 10,
             record_request: false,
             record_progress: None,
+            record_cancel: false,
         }
     }
 }

@@ -813,7 +813,10 @@ pub fn transport_more_card(
                         );
                     });
                     if let Some(p) = config.record_progress {
-                        ui.add(egui::ProgressBar::new(p).desired_width(80.0));
+                        ui.add(egui::ProgressBar::new(p).desired_width(60.0));
+                        if ui.button("Cancel").clicked() {
+                            config.record_cancel = true;
+                        }
                     }
                 });
             }

@@ -7,6 +7,8 @@
 //! and the pan are the game's ([`SpeakerParams`]) and go to the audio
 //! side ([`crate::audio::speaker`]).
 
+use std::collections::HashMap;
+
 use bevy::prelude::*;
 use logi_sim::netlist::{DefId, Design, NodeId, NodeKind};
 use serde::{Deserialize, Serialize};
@@ -93,16 +95,42 @@ pub fn find_speakers(
     design: &Design,
     params_of: &dyn Fn(DefId, NodeId) -> Option<SpeakerParams>,
 ) -> Vec<SpeakerSite> {
+    // Which definitions hold a speaker, in themselves or in an instance:
+    // a design without speakers (a console) is scanned once and its
+    // instance tree is not walked.
+    fn holds(
+        design: &Design,
+        def: DefId,
+        memo: &mut HashMap<DefId, bool>,
+        params_of: &dyn Fn(DefId, NodeId) -> Option<SpeakerParams>,
+    ) -> bool {
+        if let Some(&known) = memo.get(&def) {
+            return known;
+        }
+        // A definition cannot hold itself (the design is validated), but
+        // a cycle would end here rather than recurse for ever.
+        memo.insert(def, false);
+        let Ok(d) = design.def(def) else { return false };
+        let mut found = false;
+        for (node, n) in &d.nodes {
+            found |= match n.kind {
+                NodeKind::Speaker { .. } => params_of(def, node).is_some(),
+                NodeKind::Instance(child) => holds(design, child, memo, params_of),
+                _ => false,
+            };
+        }
+        memo.insert(def, found);
+        found
+    }
+    let mut memo = HashMap::new();
     let mut found = Vec::new();
+    if !holds(design, design.root, &mut memo, params_of) {
+        return found;
+    }
     let mut stack = vec![(design.root, Vec::<NodeId>::new())];
     // Depth first, nodes in id order within a circuit, so that the order
     // does not depend on a hash map.
-    let mut visits = 0;
     while let Some((def, path)) = stack.pop() {
-        visits += 1;
-        if visits > 100_000 {
-            break;
-        }
         let Ok(d) = design.def(def) else { continue };
         let mut nodes: Vec<NodeId> = d.nodes.keys().collect();
         nodes.sort();
@@ -118,7 +146,7 @@ pub fn find_speakers(
                         });
                     }
                 }
-                NodeKind::Instance(child) => {
+                NodeKind::Instance(child) if memo.get(&child).copied().unwrap_or(false) => {
                     let mut p = path.clone();
                     p.push(node);
                     children.push((child, p));

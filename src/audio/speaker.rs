@@ -83,6 +83,11 @@ pub const SLEW: f64 = 1.0;
 /// seconds late but from where it is now, after a fade.
 pub const MAX_FILL_FACTOR: f64 = 4.0;
 
+/// The most simulated time one mark may add, in samples (a second):
+/// nothing on the audio thread may allocate in proportion to the
+/// simulation's time.
+pub const MAX_MARK_JUMP: f64 = RATE;
+
 /// How far above the floor the speed must come back to sound again.
 pub const FLOOR_HYSTERESIS: f64 = 0.05;
 
@@ -379,6 +384,12 @@ impl Tape {
         RATE / self.per_tick
     }
 
+    /// How many samples of simulated time lie between what is final and
+    /// `tick`.
+    pub fn ahead(&self, tick: u64) -> f64 {
+        self.at(tick) - self.done as f64
+    }
+
     /// The simulated time of `tick`, in samples.
     fn at(&self, tick: u64) -> f64 {
         tick.saturating_sub(self.origin) as f64 * self.per_tick
@@ -588,15 +599,17 @@ struct Channel {
     held: Vec<StreamMsg>,
     /// The latest mark.
     mark_tick: u64,
+    /// Frames played at the last change of an unpaced Follow clock.
+    last_clock_change: u64,
     target_fill: f64,
     /// Underruns so far (a queue that ran dry while playing).
     underruns: u64,
 }
 
 impl Channel {
-    fn new(cfg: StreamConfig, clock_hz: f64, target_fill: f32) -> Self {
+    fn new(cfg: StreamConfig, clock_hz: f64, target_fill: f32, origin: u64) -> Self {
         Self {
-            tape: Tape::new(cfg, clock_hz, 0),
+            tape: Tape::new(cfg, clock_hz, origin),
             mode: Mode::Buffering,
             then: Then::Rebuffer,
             meter: SpeedMeter::default(),
@@ -608,7 +621,8 @@ impl Channel {
             gain_step: 1.0,
             last: 0.0,
             held: Vec::new(),
-            mark_tick: 0,
+            mark_tick: origin,
+            last_clock_change: 0,
             target_fill: f64::from(target_fill) * RATE,
             underruns: 0,
         }
@@ -661,10 +675,21 @@ impl Channel {
                 self.mark_tick = tick;
                 self.meter.mark(frames, tick);
                 if self.mode != Mode::Floored {
-                    self.tape.mark(tick);
+                    if self.tape.ahead(tick) > MAX_MARK_JUMP {
+                        // Far more simulated time than a queue holds (a
+                        // channel that missed the start, a slow clock
+                        // under an unlimited run): play from there, do
+                        // not finalise seconds of it.
+                        self.held.clear();
+                        self.fade_to(Then::Restart(tick));
+                    } else {
+                        self.tape.mark(tick);
+                    }
                 }
             }
-            StreamMsg::Gap { stream: s, tick } if s == stream => {
+            StreamMsg::Gap {
+                stream: s, tick, ..
+            } if s == stream => {
                 self.fade_to(Then::Restart(tick));
             }
             StreamMsg::Gap { .. } => {}
@@ -802,6 +827,9 @@ pub struct SpeakerMix {
     /// Frames played: the clock everything is counted on.
     frames: u64,
     target_fill: f32,
+    /// The latest tick any mark or restart named: where a speaker that
+    /// starts now starts.
+    last_tick: u64,
 }
 
 impl SpeakerMix {
@@ -818,6 +846,7 @@ impl SpeakerMix {
             version: u64::MAX,
             frames: 0,
             target_fill,
+            last_tick: 0,
         }
     }
 
@@ -829,6 +858,11 @@ impl SpeakerMix {
     /// The queue of a speaker, in seconds of simulated time (tests).
     pub fn fill_seconds(&self, stream: usize) -> Option<f64> {
         Some(self.channels.get(stream)?.tape.fill() / RATE)
+    }
+
+    /// What a tick is for a speaker now, in Hz.
+    pub fn clock_hz_of(&self, stream: usize) -> Option<f64> {
+        Some(self.channels.get(stream)?.tape.clock_hz())
     }
 
     /// The playback speed of a speaker as a fraction of its clock.
@@ -891,7 +925,8 @@ impl SpeakerMix {
                             if f > 0.0 { f } else { 1000.0 }
                         }
                     };
-                    self.channels.push(Channel::new(*cfg, hz, self.target_fill));
+                    self.channels
+                        .push(Channel::new(*cfg, hz, self.target_fill, self.last_tick));
                 }
             }
         }
@@ -901,6 +936,12 @@ impl SpeakerMix {
     fn pump(&mut self) {
         let frames = self.frames;
         while let Some(m) = self.feed.ring.pop() {
+            if let StreamMsg::Mark { tick }
+            | StreamMsg::Restart { tick }
+            | StreamMsg::Lost { tick } = m
+            {
+                self.last_tick = tick;
+            }
             match m {
                 StreamMsg::Event { stream, .. } | StreamMsg::Gap { stream, .. } => {
                     if let Some(ch) = self.channels.get_mut(usize::from(stream)) {
@@ -919,12 +960,30 @@ impl SpeakerMix {
     /// Follow the clock of a `Follow` speaker that the transport changed.
     fn follow_clocks(&mut self) {
         let paced = self.feed.ring.follow_hz();
+        let frames = self.frames;
         for ch in &mut self.channels {
-            if ch.tape.cfg.clock == SpeakerClock::Follow
-                && paced > 0.0
-                && (ch.tape.clock_hz() - paced).abs() > 1e-9
-            {
-                ch.tape.set_clock(paced);
+            if ch.tape.cfg.clock != SpeakerClock::Follow {
+                continue;
+            }
+            // Paced: the transport's rate. Not paced (unlimited): the
+            // rate the simulation is measured to run at, changed only when
+            // it is off by a quarter and at most once a second.
+            let want = if paced > 0.0 {
+                paced
+            } else {
+                match ch.meter.tick_rate(frames) {
+                    Some(r)
+                        if (r / ch.tape.clock_hz() - 1.0).abs() > 0.25
+                            && frames.saturating_sub(ch.last_clock_change) > RATE as u64 =>
+                    {
+                        ch.last_clock_change = frames;
+                        r.max(1.0)
+                    }
+                    _ => ch.tape.clock_hz(),
+                }
+            };
+            if (ch.tape.clock_hz() - want).abs() > 1e-9 * want.max(1.0) {
+                ch.tape.set_clock(want);
                 // The simulated seconds per tick changed: start the tape
                 // again at the latest mark.
                 ch.fade_to(Then::Restart(ch.mark_tick));
@@ -1037,11 +1096,16 @@ pub struct RecordedStream {
 
 /// Mix recorded speakers into stereo frames (interleaved) at 44.1 kHz and
 /// exactly real speed: each speaker is rendered offline
-/// ([`render_events`]) to `ticks` of its clock, panned and summed.
-pub fn render_recording(streams: &[RecordedStream], ticks: u64) -> Vec<f32> {
+/// ([`render_events`]) for `seconds` of its own clock (never more events or
+/// samples than that, whatever its clock is), panned and summed.
+pub fn render_recording(streams: &[RecordedStream], seconds: f64) -> Vec<f32> {
     let mono: Vec<Vec<f32>> = streams
         .iter()
-        .map(|s| render_events(&s.cfg, s.clock_hz, &s.events, ticks))
+        .map(|s| {
+            let end = (seconds * s.clock_hz).ceil().max(0.0) as u64;
+            let n = s.events.partition_point(|e| e.0 < end);
+            render_events(&s.cfg, s.clock_hz, &s.events[..n], end)
+        })
         .collect();
     let frames = mono.iter().map(Vec::len).max().unwrap_or(0);
     let mut out = vec![0.0f32; frames * 2];
