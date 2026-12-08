@@ -21,6 +21,7 @@ use bevy::prelude::*;
 use super::mix::{AudioSettings, GainSmoother, LiveMix, pan_gains};
 use super::policy::{Decision, VoiceId, VoicePolicy, vary};
 use super::sounds::{Bus, SoundDef, SoundId};
+use super::speaker::{SpeakerFeed, SpeakerMix};
 use super::synth::{Noise, SAMPLE_RATE};
 use super::wav::{self, WavError};
 
@@ -479,6 +480,9 @@ pub struct Voice {
     /// Seconds a stopped voice takes to fade out ([`STEAL_FADE`] for a
     /// stolen one-shot).
     pub fade_out: f32,
+    /// The speakers of the running design: when set, the voice plays
+    /// what they log instead of a clip (`speaker`).
+    pub speakers: Option<Arc<SpeakerFeed>>,
 }
 
 impl Voice {
@@ -501,6 +505,18 @@ impl Voice {
             looped: false,
             fade_in: 0.0,
             fade_out: STEAL_FADE,
+            speakers: None,
+        }
+    }
+
+    /// The voice of the design's speakers: no clip, no end; it plays
+    /// what `feed` is sent, on the Speakers bus, until stopped.
+    pub fn speakers(feed: Arc<SpeakerFeed>, live: Arc<LiveMix>, stop: Arc<AtomicBool>) -> Self {
+        Self {
+            looped: true,
+            fade_out: super::speaker::FADE,
+            speakers: Some(feed),
+            ..Self::one_shot(SoundClip::silent(), Bus::Speakers, 1.0, 0.0, live, stop)
         }
     }
 
@@ -551,6 +567,13 @@ pub struct VoiceDecoder {
     /// Frames played so far, counted up to the end of the fade-in.
     played: usize,
     fade_in_frames: usize,
+    /// The speakers' mix, for a voice of the speakers: stereo frames
+    /// are rendered a block at a time into `block`.
+    mix: Option<SpeakerMix>,
+    block: Vec<f32>,
+    block_at: usize,
+    /// The fade-out of a stopped speakers' voice has finished.
+    ended: bool,
 }
 
 impl VoiceDecoder {
@@ -577,7 +600,60 @@ impl VoiceDecoder {
             looped: voice.looped,
             played: 0,
             fade_in_frames: (voice.fade_in.max(0.0) * rate as f32) as usize,
+            mix: voice.speakers.clone().map(SpeakerMix::new),
+            block: Vec::new(),
+            block_at: 0,
+            ended: false,
         }
+    }
+
+    /// Frames of the speakers' mix rendered at a time.
+    const BLOCK: usize = 256;
+
+    /// The next sample of a voice of the speakers: the mix, at the
+    /// Speakers bus's gain and the focus, smoothed per frame like any
+    /// voice; ending once stopped and faded out.
+    fn next_speakers(&mut self) -> Option<f32> {
+        if self.block_at >= self.block.len() {
+            if self.ended {
+                return None;
+            }
+            self.block.resize(Self::BLOCK * 2, 0.0);
+            if let Some(mix) = &mut self.mix {
+                mix.render(&mut self.block);
+            }
+            let mut frames = Self::BLOCK;
+            for (i, frame) in self.block.chunks_mut(2).enumerate() {
+                if self.frame.is_multiple_of(Self::POLL) {
+                    self.target = self.live.target(self.bus);
+                    if self.fade_left.is_none() && self.stop.load(Ordering::Relaxed) {
+                        self.fade_left = Some(self.fade_frames);
+                    }
+                }
+                self.frame += 1;
+                let mut gain = self.smoother.next(self.target);
+                if let Some(left) = &mut self.fade_left {
+                    if *left == 0 {
+                        frames = i;
+                        self.ended = true;
+                        break;
+                    }
+                    *left -= 1;
+                    gain *= *left as f32 / self.fade_frames as f32;
+                }
+                for s in frame {
+                    *s *= gain;
+                }
+            }
+            self.block.truncate(frames * 2);
+            self.block_at = 0;
+            if self.block.is_empty() {
+                return None;
+            }
+        }
+        let s = self.block[self.block_at];
+        self.block_at += 1;
+        Some(s)
     }
 }
 
@@ -585,6 +661,9 @@ impl Iterator for VoiceDecoder {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
+        if self.mix.is_some() {
+            return self.next_speakers();
+        }
         if let Some(right) = self.pending.take() {
             return Some(right);
         }
@@ -797,7 +876,7 @@ mod tests {
     fn a_voice_is_the_clip_in_stereo_at_the_bus_gain() {
         let live = LiveMix::shared();
         live.apply(&AudioSettings {
-            volume: [1.0, 0.5, 1.0, 1.0, 1.0],
+            volume: [1.0, 0.5, 1.0, 1.0, 1.0, 1.0],
             ..AudioSettings::default()
         });
         let v = voice(clip(100), &live);
@@ -864,14 +943,14 @@ mod tests {
         assert!((back[4409] - 0.5).abs() < 0.001);
         // The slider moves while it plays.
         live.apply(&AudioSettings {
-            volume: [0.5, 1.0, 1.0, 1.0, 1.0],
+            volume: [0.5, 1.0, 1.0, 1.0, 1.0, 1.0],
             ..AudioSettings::default()
         });
         let quieter = take(4410);
         assert!((quieter[4409] - 0.125).abs() < 0.001);
         // A mute while it plays.
         live.apply(&AudioSettings {
-            muted: [false, true, false, false, false],
+            muted: [false, true, false, false, false, false],
             ..AudioSettings::default()
         });
         assert!(take(4410)[4409] < 0.0005);
@@ -992,7 +1071,7 @@ mod tests {
         assert!(fall.last().unwrap().abs() < 1e-4);
         // The Ambient bus's gain reaches a bed like any voice.
         live.apply(&AudioSettings {
-            volume: [1.0, 1.0, 1.0, 0.5, 1.0],
+            volume: [1.0, 1.0, 1.0, 0.5, 1.0, 1.0],
             ..AudioSettings::default()
         });
         let mut quiet = Voice::bed(

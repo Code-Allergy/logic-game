@@ -6,6 +6,7 @@ use crate::compile::{Options, compile};
 use crate::engine::{EngineCore, Rate};
 use crate::netlist::{Design, NodeId, NodeKind, SpeakerMode};
 use crate::sim::{Sim, SimOptions};
+use crate::stream::SharedRecording;
 
 use crate::testkit::fixtures::{beeper, dac};
 
@@ -624,4 +625,47 @@ fn random_designs_with_speakers_match_the_reference_under_every_pass() {
         }
     }
     assert!(speakers > 40, "{speakers} speakers drawn");
+}
+
+#[test]
+fn a_recording_keeps_the_events_of_its_span_and_says_when_it_is_done() {
+    let (d, spk) = beeper(8, 4, 8);
+    let mut core = EngineCore::new(Options::default());
+    core.set_stream_probes(vec![StreamProbe {
+        path: vec![],
+        node: spk,
+    }]);
+    core.load(&d, 1);
+    // No sink at all: a recording alone makes the speakers read.
+    let start = Instant::now();
+    let clock = || start.elapsed();
+    core.step(30);
+    core.run(Duration::from_millis(5), &clock);
+    let rec = SharedRecording::default();
+    core.set_stream_recorder(Some((rec.clone(), 100)));
+    core.set_rate(Rate::Unlimited);
+    let mut guard = 0;
+    while !rec.lock().unwrap().done {
+        core.run(Duration::from_millis(2), &clock);
+        guard += 1;
+        assert!(guard < 10_000);
+    }
+    core.set_rate(Rate::Paused);
+    let r = rec.lock().unwrap().clone();
+    assert_eq!((r.start, r.end, r.reached), (30, 130, 130));
+    assert!(!r.broken && r.lost == 0);
+    // Edges every four ticks, at the ticks of the span only, in order.
+    let want: Vec<(u16, u64, u32)> = (8..33u64)
+        .map(|k| (0, k * 4, u32::from(k % 2 == 0)))
+        .filter(|e| e.1 >= 30 && e.1 < 130)
+        .collect();
+    assert_eq!(r.events, want);
+    // A reset in the middle of a recording breaks it.
+    let rec = SharedRecording::default();
+    core.set_stream_recorder(Some((rec.clone(), 1000)));
+    core.step(10);
+    core.run(Duration::from_millis(2), &clock);
+    core.reset();
+    let r = rec.lock().unwrap().clone();
+    assert!(r.broken && r.done);
 }

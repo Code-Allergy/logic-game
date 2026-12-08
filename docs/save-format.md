@@ -184,6 +184,7 @@ from 0 in the order listed.
 | `Ram` | `addr_bits`, `w` | addr, we(1), wdata | rdata(w) |
 | `Ram2` | `addr_bits`, `w`, `reads` (1..=8), `mask` (bool, optional, default false), `init` (array of integers, optional) | waddr, we(1, or w with `mask`), wdata, raddr0 .. raddr{reads-1} | rdata0 .. rdata{reads-1} (w) |
 | `Screen` | `mode`, `width`, `height`, `palette`, `scale` | per `mode`, see below | – |
+| `Speaker` | `w` (1..=16), `mode`, `signed`, `clock`, `volume`, `pan` | value(w), and strobe(1) in `Strobe` mode | – |
 | `SubCircuit` | `definition` (circuit id) | the definition's inputs | the definition's outputs |
 
 `Screen` is the graphical display. `mode` is `"Pixel"` (inputs x, y,
@@ -198,6 +199,19 @@ always takes 8-bit character codes. `scale` (1 to 16) is the size of a
 pixel on the canvas. In version 6, `palette` defaults to `"Mono"` and
 `scale` to 4, and `Screen` has no `w`. It has no outputs and keeps its
 picture as state (like a `Ram`).
+
+`Speaker` is the circuit's loudspeaker: it logs what its `value` pin is
+(`w` bits, 1 to 16) as the sound of the circuit, and has no outputs
+(`docs/audio.md`, "Speakers"). `mode` is `"Level"` (every change of the pin
+is a step of the sound: a beeper) or `"Strobe"` (every tick the `strobe`
+pin is 1 takes a sample: a DAC); `signed` (default false) says the samples
+are two's complement, not unsigned centred on half scale (ignored for one
+bit); `clock` is what one tick is in real time, in Hz, or 0 (the default)
+to follow the transport's tick rate; `volume` is a percentage (default 100)
+and `pan` goes from -100 (left) to 100 (right), default 0. Every field but
+`type` may be left out: `{"type": "Speaker"}` is a one-bit level beeper at
+the transport's rate. Files from before the part existed have none, and
+load as they were.
 
 Semantics are those of `docs/sim-v2-design.md` section 3.
 

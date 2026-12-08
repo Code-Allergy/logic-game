@@ -23,15 +23,23 @@ pub struct AudioSettings {
     /// "Reduce sound": only the essential classes play
     /// ([`super::sounds::SoundClass::essential`]).
     pub reduce: bool,
+    /// The speed below which a speaker in a circuit goes quiet, as a
+    /// fraction of real time (0.5: half speed). See
+    /// [`super::speaker`].
+    pub speaker_floor: f32,
 }
+
+/// The default of [`AudioSettings::speaker_floor`].
+pub const DEFAULT_SPEAKER_FLOOR: f32 = 0.5;
 
 impl Default for AudioSettings {
     fn default() -> Self {
         Self {
-            // Master, Interface, Circuit, Ambient, Music.
-            volume: [0.8, 1.0, 0.8, 0.6, 0.6],
+            // Master, Interface, Circuit, Ambient, Music, Speakers.
+            volume: [0.8, 1.0, 0.8, 0.6, 0.6, 0.6],
             muted: [false; Bus::COUNT],
             reduce: false,
+            speaker_floor: DEFAULT_SPEAKER_FLOOR,
         }
     }
 }
@@ -76,6 +84,11 @@ impl AudioSettings {
                 0.0
             };
         }
+        self.speaker_floor = if self.speaker_floor.is_finite() {
+            self.speaker_floor.clamp(0.05, 0.95)
+        } else {
+            DEFAULT_SPEAKER_FLOOR
+        };
         self
     }
 }
@@ -182,9 +195,8 @@ mod tests {
     #[test]
     fn bus_gain_is_the_bus_times_the_master() {
         let mut s = AudioSettings {
-            volume: [0.5, 1.0, 0.5, 0.0, 1.0],
-            muted: [false; Bus::COUNT],
-            reduce: false,
+            volume: [0.5, 1.0, 0.5, 0.0, 1.0, 1.0],
+            ..AudioSettings::default()
         };
         assert_eq!(s.bus_gain(Bus::Master), 0.25);
         assert_eq!(s.bus_gain(Bus::Interface), 0.25);
@@ -196,7 +208,7 @@ mod tests {
         assert_eq!(s.volume(Bus::Circuit), 0.5);
         assert_eq!(s.bus_gain(Bus::Interface), 0.25);
         // A muted master silences everything.
-        s.muted = [true, false, false, false, false];
+        s.muted = [true, false, false, false, false, false];
         for bus in Bus::ALL {
             assert_eq!(s.bus_gain(bus), 0.0, "{bus:?}");
         }
@@ -225,11 +237,11 @@ mod tests {
             last = g;
         }
         let odd = AudioSettings {
-            volume: [2.0, -1.0, f32::NAN, 0.4, 0.4],
+            volume: [2.0, -1.0, f32::NAN, 0.4, 0.4, 0.4],
             ..AudioSettings::default()
         }
         .sanitized();
-        assert_eq!(odd.volume, [1.0, 0.0, 0.0, 0.4, 0.4]);
+        assert_eq!(odd.volume, [1.0, 0.0, 0.0, 0.4, 0.4, 0.4]);
     }
 
     #[test]
@@ -237,7 +249,7 @@ mod tests {
         let live = LiveMix::default();
         assert_eq!(live.target(Bus::Circuit), 1.0);
         let settings = AudioSettings {
-            volume: [0.5, 1.0, 0.5, 1.0, 1.0],
+            volume: [0.5, 1.0, 0.5, 1.0, 1.0, 1.0],
             ..AudioSettings::default()
         };
         live.apply(&settings);

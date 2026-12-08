@@ -15,6 +15,7 @@ mod routing;
 mod rtl;
 mod rtl_cells;
 mod screens;
+mod speakers;
 mod visuals;
 
 use std::path::PathBuf;

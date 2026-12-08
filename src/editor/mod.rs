@@ -45,6 +45,7 @@ pub mod files;
 pub mod hide_save;
 pub mod hud;
 pub mod parts;
+pub mod record;
 pub mod romload;
 mod systems;
 pub mod transfer;
@@ -209,6 +210,7 @@ impl Plugin for EditorPlugin {
             .init_resource::<challenge::ActiveChallenge>()
             .add_plugins(demo_map::DemoMapPlugin)
             .init_resource::<crate::storage::StorageStatus>()
+            .init_resource::<record::RecordState>()
             .add_message::<transfer::ExportWorkspace>()
             .add_systems(
                 Update,
@@ -217,6 +219,7 @@ impl Plugin for EditorPlugin {
                     transfer::export_workspace_system,
                     transfer::import_workspace_system,
                     hide_save::hide_saved_system,
+                    record::record_audio_system,
                 ),
             )
             .add_plugins(romload::RomLoadPlugin)

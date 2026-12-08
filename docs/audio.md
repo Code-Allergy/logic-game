@@ -453,6 +453,93 @@ The contract:
 * Without a simulation (no `SimBridge`) it is the default: paused, nothing
   advanced.
 
+## Speakers: sound from the player's circuits
+
+A **Speaker** part logs its input as events, and the game turns the events
+into sound. The design is in `docs/console-audio-plan.md` (milestones 1 to
+4); this is what is built.
+
+```text
+ simulation thread                                   audio thread (rodio's mixer)
+ -----------------                                   ----------------------------
+ Sim::run(chunk)                                     VoiceDecoder (Voice::speakers)
+   Speaker node: (tick, value) into a ring memory      SpeakerMix::render, 256 frames at a time
+ EngineCore::run_for                                     Channel per speaker:
+   StreamState::drain: new events + a time mark  --->      Tape: band-limited steps, high-pass
+   into StreamRing (lock-free SPSC, never blocks)          speed meter, resampler, fades
+                                                         x Speakers bus x focus (LiveMix)
+```
+
+| Where | What |
+| --- | --- |
+| `logi-sim/src/netlist/kind.rs`, `compile/emit.rs` (`lower_speaker`), `reference/mod.rs` | `NodeKind::Speaker { mode, w, ring_bits }`. Level mode logs every change of its input, Strobe mode every strobed tick, as `tick << 24 \| value` in a ring of `2^ring_bits` words; the word after the ring counts the events written. One state word `prev \| tick << 16`. Built from ordinary instructions and two `RamWrite` commits, so every backend runs it. |
+| `logi-sim/src/stream.rs` | `StreamCursor` (reads the new events of one speaker), `StreamState` (what `EngineCore` keeps; nothing runs with no speaker registered), `StreamRing` (the lock-free hand-off), `Recording` (Record). |
+| `src/sim/speaker.rs` | `GateKind::Speaker`'s parameters and `find_speakers`, which finds every speaker of the design, in every instance. |
+| `src/sim/bridge.rs` | Registers every speaker of the design as a stream probe and gives the engine the ring. |
+| `src/audio/speaker.rs` | The synthesis (`Tape`), the speed follower (`Channel`), `SpeakerMix`, and `render_events` (the same synthesis offline). |
+| `src/audio/speaker_voice.rs` | The system that starts and stops the voice, and keeps its configs and floor current. |
+
+### The stream
+
+Time on a stream is the simulation's tick count. A message is an
+`Event { stream, tick, value }`, a `Mark { tick }` (the simulation has
+reached `tick`: every event before it has been sent), a `Gap` (a speaker's
+own ring overflowed between two drains), a `Restart { tick }` (a reset or
+a new program: time may go back) or a `Lost { tick }` (see below).
+
+The hand-off never waits for the audio side and never writes a slot the
+audio side may be reading. When the ring is full the **incoming** batch is
+dropped whole, the engine remembers that it did, and the first message sent
+once there is room again is one `Lost` (a gap marker). A batch bigger than
+the whole ring keeps its newest half and counts as a drop. With no device
+(a headless tool, a test) nothing reads the ring, which fills and drops;
+nothing waits.
+
+### From events to sound
+
+Two stages per speaker, in `src/audio/speaker.rs`:
+
+1. **Events to sim-time PCM (`Tape`).** The simulated time of an event is
+   `tick / clock` seconds. Each change of the input is a step at that exact
+   fractional position at 44.1 kHz of simulated time: a windowed-sinc
+   impulse (16 taps, Blackman window, cut-off at 92% of Nyquist, 256
+   tabulated fractional positions, interpolated) summed into a running
+   level. A one-pole high-pass (20 Hz) takes the DC out, so a pin left high
+   is silence. A one-bit pin is `-1` or `1`, a wider sample spans -1 to 1
+   (two's complement or unsigned centred on half scale), times 0.5.
+2. **Sim time to real time (`Channel`).** A cubic resampler reads that PCM
+   at the simulation's *speed*, the fraction of the clock it runs at,
+   measured from the time marks against the frames played (a window of
+   a quarter of a second), nudged by up to 0.5% to hold the queue at 80 ms
+   (150 ms on the web) and, when the queue is below half of that, slower
+   still so that a simulation that falls behind slows the tape instead of
+   running it dry. The speed may change by at most 0.5 per second, so a
+   slowing simulation glides. Everything is counted in frames played, never
+   in wall time.
+
+The clock of a speaker is a number of Hz (the design's own: 5 369 318 for the
+NES), or *Follow*: the transport's rate (the speed chip; the engine
+publishes it in the ring). At a paced rate the simulation keeps up and the
+speed is 1: the pitch and the tempo are exact. Changing the speed chip
+changes the pitch, which is the lesson.
+
+| Situation | What plays |
+| --- | --- |
+| The simulation keeps up | Speed 1 within the nudge: pitch within 0.5% (a cent or two in practice). |
+| The simulation is slower | Pitch and tempo drop together, smoothly: 12 log2(speed) semitones. |
+| Below the floor (Sound section, 50% by default) | A 50 ms fade to silence; the speaker's status says "too slow". It comes back, fading in, 5% above the floor. |
+| A stall of 40 ms | Absorbed by the queue. |
+| Pause, reset, a new program, lost data, a queue that ran dry | A 5 ms fade out, then in once the queue is full again. No step. |
+| Window unfocused, bus muted | The existing gains (`LiveMix`); the decoder keeps consuming, so nothing piles up. |
+
+### Bus, settings
+
+The **Speakers** bus is the sixth, with its own slider and mute (60% by
+default); "Reduce sound" does not silence a speaker (it is what the player
+built), the bus mute does. `speaker_floor` (percent, 50 by default) is the
+floor of the Sound section. Both are saved with the settings; a file
+without them loads with the defaults.
+
 ## The web
 
 A browser does not let a page make sound before the player has interacted

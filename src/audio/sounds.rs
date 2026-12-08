@@ -35,11 +35,15 @@ pub enum Bus {
     /// Background music. Nothing plays on it yet; it has its slider so
     /// the setting is there when music arrives.
     Music,
+    /// Speakers in the player's circuits (the Speaker part): what a
+    /// running console or beeper plays. Its own slider and mute, so a
+    /// loud machine can be turned down without losing the editing sounds.
+    Speakers,
 }
 
 impl Bus {
     /// How many buses there are.
-    pub const COUNT: usize = 5;
+    pub const COUNT: usize = 6;
 
     pub const ALL: [Bus; Bus::COUNT] = [
         Bus::Master,
@@ -47,6 +51,7 @@ impl Bus {
         Bus::Circuit,
         Bus::Ambient,
         Bus::Music,
+        Bus::Speakers,
     ];
 
     pub const fn index(self) -> usize {
@@ -61,6 +66,7 @@ impl Bus {
             Bus::Circuit => "circuit",
             Bus::Ambient => "ambient",
             Bus::Music => "music",
+            Bus::Speakers => "speakers",
         }
     }
 
@@ -72,6 +78,7 @@ impl Bus {
             Bus::Circuit => "Circuit",
             Bus::Ambient => "Ambient",
             Bus::Music => "Music",
+            Bus::Speakers => "Speakers",
         }
     }
 }

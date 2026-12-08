@@ -154,6 +154,7 @@ pub fn kind_title(kind: &GateKind) -> &'static str {
         "RAM" => "RAM",
         "DUAL-PORT RAM" => "Dual-port RAM",
         "SCREEN" => "Screen",
+        "SPEAKER" => "Speaker",
         "SUBCIRCUIT" => "Chip",
         other => other,
     }
@@ -193,6 +194,7 @@ pub fn kind_blurb(kind: &GateKind) -> &'static str {
         "RAM" => "Memory you can write and read",
         "DUAL-PORT RAM" => "One write port, several read ports",
         "SCREEN" => "Shows the pixels a circuit draws",
+        "SPEAKER" => "Plays what its input does as sound",
         "SUBCIRCUIT" => "A circuit used as a part",
         _ => "",
     }

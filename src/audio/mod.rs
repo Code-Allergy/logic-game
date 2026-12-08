@@ -37,6 +37,8 @@ pub mod mix;
 pub mod player;
 pub mod policy;
 pub mod sounds;
+pub mod speaker;
+pub mod speaker_voice;
 pub mod synth;
 pub mod ui_sounds;
 pub mod wav;
@@ -49,6 +51,7 @@ pub use cues::Sfx;
 pub use mix::AudioSettings;
 pub use player::{AudioGate, AudioMixer, AudioStats, PlaySound, SoundBank, SoundPlayer};
 pub use sounds::{Bus, SoundClass, SoundDef, SoundId};
+pub use speaker_voice::SpeakerVoice;
 pub use synth::SoundSpec;
 
 /// The game's sound: the [`PlaySound`] message and everything behind it.
@@ -76,6 +79,7 @@ impl Plugin for GameAudioPlugin {
             .init_resource::<AudioGate>()
             .init_resource::<SimActivity>()
             .init_resource::<Ambience>()
+            .init_resource::<SpeakerVoice>()
             .init_resource::<cues::Cascades>()
             .add_message::<PlaySound>()
             .add_systems(
@@ -88,6 +92,7 @@ impl Plugin for GameAudioPlugin {
                     player::unlock_system,
                     player::focus_system,
                     player::sync_mixer_system,
+                    speaker_voice::speaker_voice_system,
                 ),
             )
             // Before Bevy's audio systems (which run after the transform

@@ -33,7 +33,7 @@ use crate::compile::func::MatchCache;
 use crate::compile::{CompileError, NodePath, Options, Program, compile_cached};
 use crate::netlist::{Design, NetId, NodeId};
 use crate::sim::{Sim, SimOptions, SpecBuilt, SpecRequest, SpecStats};
-use crate::stream::{StreamProbe, StreamRing, StreamState};
+use crate::stream::{SharedRecording, StreamProbe, StreamRing, StreamState};
 
 /// Tick pacing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -290,6 +290,16 @@ impl EngineCore {
             self.streams.resolve(Some(sim));
             self.streams.restart(sim);
         }
+    }
+
+    /// Record the speakers' events for the next `ticks` ticks into
+    /// `recording` (see [`crate::stream::Recording`]); the recording is
+    /// reset, and starts at the tick the simulation is at. `None` stops.
+    /// Run the simulation as fast as it goes while recording.
+    pub fn set_stream_recorder(&mut self, recording: Option<(SharedRecording, u64)>) {
+        let start = self.tick_count();
+        self.streams
+            .set_recorder(recording.map(|(rec, ticks)| (rec, start, ticks)));
     }
 
     fn publish_follow_rate(&self) {
@@ -902,6 +912,7 @@ mod threaded {
         SetMemProbes(Vec<MemProbe>),
         SetStreamProbes(Vec<StreamProbe>),
         SetStreamSink(Option<Arc<StreamRing>>),
+        SetStreamRecorder(Option<(SharedRecording, u64)>),
         RequestMems,
         Load(Arc<Design>, u64),
         Compiled(u64, Result<Arc<Program>, Vec<CompileError>>),
@@ -1153,6 +1164,12 @@ mod threaded {
         pub fn set_stream_sink(&self, sink: Option<Arc<StreamRing>>) {
             let _ = self.tx.send(Msg::SetStreamSink(sink));
         }
+
+        /// Record the speakers' events (see
+        /// [`EngineCore::set_stream_recorder`]).
+        pub fn set_stream_recorder(&self, recording: Option<(SharedRecording, u64)>) {
+            let _ = self.tx.send(Msg::SetStreamRecorder(recording));
+        }
         /// Ask for fresh copies of the probed memories (once per drawn
         /// frame); they are in a frame published soon after, also while
         /// paused.
@@ -1248,6 +1265,7 @@ mod threaded {
                 Msg::SetMemProbes(p) => core.set_mem_probes(p),
                 Msg::SetStreamProbes(p) => core.set_stream_probes(p),
                 Msg::SetStreamSink(k) => core.set_stream_sink(k),
+                Msg::SetStreamRecorder(r) => core.set_stream_recorder(r),
                 Msg::RequestMems => core.request_mems(),
                 Msg::Load(d, rev) => {
                     let _ = compile_tx.send(Job::Compile(d, rev));

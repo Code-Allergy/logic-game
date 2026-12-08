@@ -84,7 +84,7 @@ fn the_plugin_runs_without_an_audio_backend() {
 #[test]
 fn the_mixer_follows_the_settings() {
     let mut settings = Settings::in_memory();
-    settings.audio.volume = [0.5, 1.0, 0.5, 0.0, 0.6];
+    settings.audio.volume = [0.5, 1.0, 0.5, 0.0, 0.6, 0.6];
     settings.audio.reduce = true;
     let mut app = App::new();
     app.insert_resource(settings)

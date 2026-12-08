@@ -11,6 +11,11 @@ use logi_sim::netlist::{NodeKind, PinWidths};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::speaker::{self, SpeakerMode, SpeakerParams};
+
+/// The largest clock a speaker may declare, in Hz.
+pub const MAX_SPEAKER_CLOCK: u32 = 100_000_000;
+
 /// Margin between a screen's picture and its tile edge, world units.
 pub const SCREEN_BEZEL: f32 = 12.0;
 
@@ -166,6 +171,30 @@ pub enum GateKind {
         palette: ScreenPalette,
         #[serde(default = "default_screen_scale")]
         scale: u8,
+    },
+    /// A loudspeaker: logs its `value` pin as the sound of the circuit
+    /// and plays it (`docs/audio.md`, "Speakers"). `Level` mode takes a
+    /// step of the sound from every change of the pin (a beeper);
+    /// `Strobe` mode a sample from every tick the `strobe` pin is 1 (a
+    /// DAC). `signed` says the samples are two's complement, not
+    /// unsigned centred on half scale. `clock` is what one tick is in
+    /// real time, in Hz, or 0 to follow the transport's rate; `volume`
+    /// is a percentage and `pan` goes from -100 (left) to 100 (right).
+    /// Every field has a default, so older files and hand-written ones
+    /// may leave them out.
+    Speaker {
+        #[serde(default)]
+        mode: SpeakerMode,
+        #[serde(default = "speaker::default_width")]
+        w: u8,
+        #[serde(default)]
+        signed: bool,
+        #[serde(default)]
+        clock: u32,
+        #[serde(default = "speaker::default_volume")]
+        volume: u8,
+        #[serde(default)]
+        pan: i8,
     },
     /// An instance of a circuit definition in the [`super::CircuitLibrary`].
     SubCircuit {
@@ -398,8 +427,46 @@ impl GateKind {
                     },
                 }
             }
+            G::Speaker { mode, w, .. } => NodeKind::Speaker {
+                mode: mode.netlist(),
+                w: *w,
+                ring_bits: speaker::RING_BITS,
+            },
             G::SubCircuit { .. } => return None,
         })
+    }
+
+    /// What the game knows of a speaker beyond the simulator's node.
+    pub fn speaker_params(&self) -> Option<SpeakerParams> {
+        match self {
+            GateKind::Speaker {
+                mode,
+                w,
+                signed,
+                clock,
+                volume,
+                pan,
+            } => Some(SpeakerParams {
+                mode: *mode,
+                w: *w,
+                signed: *signed,
+                clock_hz: *clock,
+                volume: *volume,
+                pan: *pan,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Whether `other` is the same part as far as the simulation goes: a
+    /// speaker whose volume, pan, clock or signedness changed is
+    /// still the same node (its sound follows at once, nothing is
+    /// recompiled and the circuit keeps its state).
+    pub fn same_simulated(&self, other: &GateKind) -> bool {
+        self == other
+            || (matches!(self, GateKind::Speaker { .. })
+                && self.to_netlist().is_some()
+                && self.to_netlist() == other.to_netlist())
     }
 
     /// The editor kind of a simulator kind, for the kinds a gate-level
@@ -441,6 +508,29 @@ impl GateKind {
     /// Check the kind's parameters. Subcircuits are checked when the bridge
     /// builds their definition.
     pub fn check(&self) -> Result<(), String> {
+        if let GateKind::Speaker {
+            w,
+            clock,
+            volume,
+            pan,
+            ..
+        } = self
+        {
+            if !(1..=speaker::MAX_WIDTH).contains(w) {
+                return Err(format!("speaker width must be 1..={}", speaker::MAX_WIDTH));
+            }
+            if *clock > MAX_SPEAKER_CLOCK {
+                return Err(format!(
+                    "speaker clock must be at most {MAX_SPEAKER_CLOCK} Hz"
+                ));
+            }
+            if *volume > 100 {
+                return Err("speaker volume must be 0..=100".into());
+            }
+            if !(-100..=100).contains(pan) {
+                return Err("speaker pan must be -100..=100".into());
+            }
+        }
         if let GateKind::Screen {
             mode,
             width,
@@ -515,6 +605,7 @@ impl GateKind {
             G::Ram { .. } => "RAM",
             G::Ram2 { .. } => "DUAL-PORT RAM",
             G::Screen { .. } => "SCREEN",
+            G::Speaker { .. } => "SPEAKER",
             G::SubCircuit { .. } => "SUBCIRCUIT",
         }
     }
@@ -548,6 +639,10 @@ impl GateKind {
                 ScreenMode::Scanline => &["colour", "hsync", "vsync"],
                 ScreenMode::Text => &["addr", "we", "char"],
             },
+            G::Speaker { mode, .. } => match mode {
+                SpeakerMode::Level => &["value"],
+                SpeakerMode::Strobe => &["value", "strobe"],
+            },
             _ => &[],
         }
     }
@@ -557,7 +652,11 @@ impl GateKind {
         use GateKind as G;
         match self {
             G::Add { .. } => &["sum", "cout"],
-            G::Output { .. } | G::Display { .. } | G::Screen { .. } | G::SubCircuit { .. } => &[],
+            G::Output { .. }
+            | G::Display { .. }
+            | G::Screen { .. }
+            | G::Speaker { .. }
+            | G::SubCircuit { .. } => &[],
             G::Delay { .. } | G::Register { .. } | G::DLatch { .. } | G::SrLatch => &["q"],
             G::Rom { .. } | G::Ram { .. } => &["data"],
             G::Ram2 { reads, .. } => &RAM2_OUTPUTS[..usize::from(*reads).min(RAM2_READS)],
@@ -594,7 +693,8 @@ impl GateKind {
             | G::Register { w }
             | G::DLatch { w }
             | G::Ram { w, .. }
-            | G::Ram2 { w, .. } => Some(*w),
+            | G::Ram2 { w, .. }
+            | G::Speaker { w, .. } => Some(*w),
             G::Extend { to, .. } => Some(*to),
             G::Merge { .. }
             | G::Clock { .. }
@@ -635,6 +735,7 @@ impl GateKind {
             | G::DLatch { w: x }
             | G::Ram { w: x, .. }
             | G::Ram2 { w: x, .. } => *x = w,
+            G::Speaker { w: x, .. } => *x = w.min(speaker::MAX_WIDTH),
             G::Const { w: x, value } => {
                 *x = w;
                 *value &= logi_sim::netlist::mask(w);
@@ -717,6 +818,14 @@ impl GateKind {
                         height: 32,
                         palette: ScreenPalette::Mono,
                         scale: 4,
+                    },
+                    G::Speaker {
+                        mode: SpeakerMode::Level,
+                        w: 1,
+                        signed: false,
+                        clock: 0,
+                        volume: speaker::DEFAULT_VOLUME,
+                        pan: 0,
                     },
                     G::Const { w, value: 0 },
                     G::Clock {

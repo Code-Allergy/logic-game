@@ -109,6 +109,21 @@ pub struct TransportArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RecordAudioArgs {
+    /// The circuit to run: a chip's name, or leave out for the root.
+    pub circuit: Option<String>,
+    /// Seconds of simulated time to record, at the first speaker's clock.
+    pub seconds: Option<f64>,
+    /// Or: this many ticks.
+    pub ticks: Option<u64>,
+    /// What a tick is, in Hz, for a speaker that follows the transport
+    /// (default 1000, the editor's default speed).
+    pub tick_rate: Option<f64>,
+    /// The WAV file to write (stereo, 16-bit, 44.1 kHz).
+    pub out: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct AppArgs {
     /// What to read: state (default).
     pub what: Option<String>,
@@ -279,6 +294,27 @@ impl Server {
             command.insert("inputs".into(), Value::Object(inputs));
         }
         self.session().transport_tool(command)
+    }
+
+    #[tool(
+        description = "Record what the circuit's Speaker parts play: run it from power-on on a \
+                       private simulation for some simulated seconds (as fast as it goes), render \
+                       the sound at exactly real speed, write it as a WAV file, and report how it \
+                       measures (peak, RMS, DC offset, the strongest note of its start, middle \
+                       and end). For checking a tune or a tone without listening."
+    )]
+    fn record_audio(
+        &self,
+        Parameters(args): Parameters<RecordAudioArgs>,
+    ) -> Result<String, String> {
+        let out = PathBuf::from(args.out);
+        self.session().record_audio_tool(
+            args.circuit.as_deref(),
+            args.seconds,
+            args.ticks,
+            args.tick_rate,
+            &out,
+        )
     }
 
     #[tool(

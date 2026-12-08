@@ -135,3 +135,29 @@ fn fill(
     built.nodes.insert(doc.id, nodes);
     Ok(())
 }
+
+/// The speakers of the design of `workspace` (see [`design_map_of`]): every
+/// one in every instance of every chip, with the editor's parameters.
+pub fn speakers_of(
+    workspace: &WorkspaceDocument,
+    design: &Design,
+    map: &DesignMap,
+) -> Vec<super::speaker::SpeakerSite> {
+    let mut by_def: HashMap<(DefId, NodeId), super::speaker::SpeakerParams> = HashMap::new();
+    for (circuit, &def) in &map.defs {
+        let doc = if *circuit == workspace.root.id {
+            Some(&workspace.root)
+        } else {
+            workspace.definitions.get(circuit).map(|d| d.as_ref())
+        };
+        let (Some(doc), Some(nodes)) = (doc, map.nodes.get(circuit)) else {
+            continue;
+        };
+        for n in &doc.nodes {
+            if let (Some(params), Some(&node)) = (n.kind.speaker_params(), nodes.get(&n.id)) {
+                by_def.insert((def, node), params);
+            }
+        }
+    }
+    super::speaker::find_speakers(design, &|def, node| by_def.get(&(def, node)).copied())
+}

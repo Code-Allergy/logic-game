@@ -774,9 +774,49 @@ pub fn transport_more_card(
             // The slider and its value box share the row.
             ui.spacing_mut().slider_width = inner - 100.0;
             ui.add_enabled(
-                !config.unlimited_tick_rate,
+                !config.unlimited_tick_rate
+                    && !(config.real_speed && config.speaker_clock.is_some()),
                 egui::Slider::new(&mut config.tick_rate, 0.1..=10_000_000.0).logarithmic(true),
             );
+            // Offered when a speaker declares a clock: run at it.
+            let mut changed = changed;
+            if let Some(clock) = config.speaker_clock {
+                let label = format!("Real speed ({})", format_si_hz(clock));
+                changed |= ui
+                    .checkbox(&mut config.real_speed, label)
+                    .on_hover_text(
+                        "Run at the clock the circuit's speakers declare, so that they play at \
+                         their real pitch (if the machine keeps up)",
+                    )
+                    .changed();
+            }
+            // Record: N seconds of simulated time, played and saved at the
+            // clock's real speed (the way to hear a machine that is too
+            // slow for live sound).
+            if config.speakers > 0 {
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(config.record_progress.is_none(), |ui| {
+                        if ui
+                            .button("Record")
+                            .on_hover_text(
+                                "Record this many seconds of the speakers at full simulation \
+                                 speed, then play them at real speed and save them as a WAV file",
+                            )
+                            .clicked()
+                        {
+                            config.record_request = true;
+                        }
+                        ui.add(
+                            egui::DragValue::new(&mut config.record_seconds)
+                                .range(1..=120)
+                                .suffix(" s"),
+                        );
+                    });
+                    if let Some(p) = config.record_progress {
+                        ui.add(egui::ProgressBar::new(p).desired_width(80.0));
+                    }
+                });
+            }
             ui.label(format!("Measured: {measured_rate}"));
             match running_revision {
                 Some(rev) => ui.label(format!("Circuit revision: {rev}")),
@@ -1023,6 +1063,84 @@ fn edit_screen_params(ui: &mut egui::Ui, palette: &crate::theme::Palette, kind: 
     );
 }
 
+/// The speaker settings: when it takes a sample, how they are read, what
+/// a tick is in real time, volume and pan.
+fn edit_speaker_params(ui: &mut egui::Ui, palette: &crate::theme::Palette, kind: &mut GateKind) {
+    let GateKind::Speaker {
+        mode,
+        w,
+        signed,
+        clock,
+        volume,
+        pan,
+    } = kind
+    else {
+        return;
+    };
+    ui.label(caption(palette, "Takes a sample"));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        for m in super::SpeakerMode::ALL {
+            if chip(ui, palette, m.name(), *mode == m).clicked() {
+                *mode = m;
+            }
+        }
+    });
+    ui.label(
+        egui::RichText::new(match mode {
+            super::SpeakerMode::Level => "Every change of value is a step of the sound: a beeper.",
+            super::SpeakerMode::Strobe => "Every tick strobe is on takes one sample: a DAC.",
+        })
+        .size(13.0)
+        .color(egui_color(palette.text_secondary)),
+    );
+    if *w > 1 {
+        ui.checkbox(signed, "Signed samples")
+            .on_hover_text("Two's complement, centred on 0; off: unsigned, centred on half scale");
+    }
+    ui.label(caption(palette, "A tick is"));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        if chip(ui, palette, "Follow the speed", *clock == 0).clicked() {
+            *clock = 0;
+        }
+        if chip(ui, palette, "A fixed clock", *clock != 0).clicked() && *clock == 0 {
+            *clock = 1_000_000;
+        }
+    });
+    if *clock != 0 {
+        ui.horizontal(|ui| {
+            ui.label("Clock");
+            ui.add(
+                egui::DragValue::new(clock)
+                    .range(1..=100_000_000)
+                    .suffix(" Hz"),
+            );
+        });
+    }
+    ui.label(
+        egui::RichText::new(if *clock == 0 {
+            "One tick lasts as long as the transport's tick rate says, so the speed chip sets the pitch."
+        } else {
+            "The design's own clock. Turn on Real speed (in the transport's more card) to run at it."
+        })
+        .size(13.0)
+        .color(egui_color(palette.text_secondary)),
+    );
+    ui.horizontal(|ui| {
+        ui.label("Volume");
+        let mut percent = *volume;
+        ui.add(egui::Slider::new(&mut percent, 0..=100).suffix("%"));
+        *volume = percent;
+    });
+    ui.horizontal(|ui| {
+        ui.label("Pan");
+        let mut p = *pan;
+        ui.add(egui::Slider::new(&mut p, -100..=100));
+        *pan = p;
+    });
+}
+
 /// Edit the parameters of a kind. Returns the edited kind if it changed.
 fn edit_kind_params(
     ui: &mut egui::Ui,
@@ -1089,6 +1207,7 @@ fn edit_kind_params(
     let mut k = kind.clone();
     match &mut k {
         GateKind::Screen { .. } => edit_screen_params(ui, palette, &mut k),
+        GateKind::Speaker { .. } => edit_speaker_params(ui, palette, &mut k),
         GateKind::Clock {
             period,
             duty,

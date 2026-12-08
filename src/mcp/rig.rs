@@ -408,6 +408,66 @@ impl Rig {
         Ok(())
     }
 
+    /// The speakers of the circuit, in every instance of every chip.
+    pub fn speakers(&self) -> Vec<crate::sim::speaker::SpeakerSite> {
+        crate::sim::netlist::speakers_of(&self.ws, &self.design, &self.map)
+    }
+
+    /// Run `ticks` ticks from now, recording every speaker's events
+    /// (the stream of `logi_sim::stream`, read after each chunk of
+    /// ticks). The recording starts at the tick the simulation is at.
+    pub fn record_speakers(
+        &mut self,
+        sites: &[crate::sim::speaker::SpeakerSite],
+        ticks: u64,
+    ) -> logi_sim::stream::Recording {
+        use logi_sim::stream::{Recording, StreamCursor, StreamMsg};
+        let start = self.sim.tick_count();
+        let mut cursors: Vec<Option<StreamCursor>> = sites
+            .iter()
+            .map(|s| {
+                let mem = self.sim.mem_index(&NodePath {
+                    instances: s.path.clone(),
+                    node: s.node,
+                })?;
+                Some(StreamCursor::new(&self.sim, mem))
+            })
+            .collect();
+        let mut rec = Recording {
+            start,
+            end: start + ticks,
+            reached: start,
+            ..Recording::default()
+        };
+        let mut buf = Vec::new();
+        while self.sim.tick_count() < rec.end {
+            let n = (rec.end - self.sim.tick_count()).min(100_000);
+            self.sim.run(n);
+            buf.clear();
+            for (k, c) in cursors.iter_mut().enumerate() {
+                if let Some(c) = c {
+                    c.drain(&self.sim, k as u16, &mut buf);
+                }
+            }
+            for m in &buf {
+                match *m {
+                    StreamMsg::Event {
+                        stream,
+                        tick,
+                        value,
+                    } if tick >= rec.start && tick < rec.end => {
+                        rec.events.push((stream, tick, value));
+                    }
+                    StreamMsg::Gap { .. } => rec.lost += 1,
+                    _ => {}
+                }
+            }
+            rec.reached = self.sim.tick_count().min(rec.end);
+        }
+        rec.done = true;
+        rec
+    }
+
     /// Back to power-on: state cleared, tick 0, inputs kept.
     pub fn reset(&mut self) {
         self.sim.reset();

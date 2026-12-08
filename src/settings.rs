@@ -171,6 +171,10 @@ fn audio_to_value(audio: &AudioSettings) -> serde_json::Value {
         .map(|bus| bus.name().into())
         .collect();
     map.insert("muted".into(), muted.into());
+    map.insert(
+        "speaker_floor".into(),
+        volume_percent(audio.speaker_floor).into(),
+    );
     map.insert("reduce_sound".into(), audio.reduce.into());
     map.into()
 }
@@ -190,6 +194,13 @@ fn audio_from_value(value: &serde_json::Value) -> AudioSettings {
             audio.muted[bus.index()] = muted.iter().any(|m| m.as_str() == Some(bus.name()));
         }
     }
+    if let Some(percent) = value
+        .get("speaker_floor")
+        .and_then(serde_json::Value::as_f64)
+    {
+        audio.speaker_floor = f32::from(volume_percent(percent as f32 / 100.0)) / 100.0;
+    }
+    audio = audio.sanitized();
     if let Some(reduce) = value
         .get("reduce_sound")
         .and_then(serde_json::Value::as_bool)
@@ -390,9 +401,10 @@ mod tests {
     fn sound_settings_round_trip_through_json() {
         let mut s = Settings::in_memory();
         s.audio = AudioSettings {
-            volume: [0.35, 1.0, 0.0, 0.07, 0.42],
-            muted: [false, true, false, true, true],
+            volume: [0.35, 1.0, 0.0, 0.07, 0.42, 0.9],
+            muted: [false, true, false, true, true, true],
             reduce: true,
+            speaker_floor: 0.35,
         };
         let text = s.to_json();
         assert!(text.contains("\"master\": 35"), "{text}");
@@ -425,7 +437,7 @@ mod tests {
         assert_eq!(s.ui_scale, UiScale::Percent(115));
         assert_eq!(s.theme, ThemeMode::Night);
         assert_eq!(s.audio, AudioSettings::default());
-        assert_eq!(s.audio.volume, [0.8, 1.0, 0.8, 0.6, 0.6]);
+        assert_eq!(s.audio.volume, [0.8, 1.0, 0.8, 0.6, 0.6, 0.6]);
         assert!(!s.audio.reduce && s.audio.muted == [false; Bus::COUNT]);
         // Saved again, it gains the audio section and reads back the same.
         let text = s.to_json();
@@ -456,7 +468,7 @@ mod tests {
         );
         assert_eq!(s.audio.volume(Bus::Circuit), default.volume(Bus::Circuit));
         assert_eq!(s.audio.volume(Bus::Ambient), 0.0, "clamped");
-        assert_eq!(s.audio.muted, [false, false, true, false, false]);
+        assert_eq!(s.audio.muted, [false, false, true, false, false, false]);
         assert!(!s.audio.reduce);
         // Not an object at all.
         let text = r#"{"format":"gatequest-settings","version":1,"audio":[1,2]}"#;

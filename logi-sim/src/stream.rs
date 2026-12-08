@@ -18,8 +18,8 @@
 //! has been sent: a value that does not change is a long time between two
 //! events, and the mark is what says that time passed.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::compile::NodePath;
 use crate::netlist::{NodeId, SPEAKER_TICK_BITS, SPEAKER_TICK_SHIFT, mask};
@@ -275,9 +275,35 @@ impl StreamCursor {
     }
 }
 
+/// Events kept for an offline render (Record): everything the speakers
+/// logged over a span of simulated time, however long it took to
+/// simulate. The engine core fills it ([`StreamState::set_recorder`]); the
+/// owner reads it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Recording {
+    /// The first tick recorded and the one it stops at.
+    pub start: u64,
+    pub end: u64,
+    /// `(stream, tick, value)`, in the order the simulation made them.
+    pub events: Vec<(u16, u64, u32)>,
+    /// The tick the simulation has reached (at most `end`).
+    pub reached: u64,
+    /// The span has been recorded.
+    pub done: bool,
+    /// The simulation was reset, or replaced, while recording: what was
+    /// recorded is not one run.
+    pub broken: bool,
+    /// Events that a ring overflowed on before they were read.
+    pub lost: u64,
+}
+
+/// A [`Recording`] shared between the engine's thread and its owner.
+pub type SharedRecording = Arc<Mutex<Recording>>;
+
 /// The streams an engine core feeds.
 #[derive(Default)]
 pub struct StreamState {
+    recorder: Option<SharedRecording>,
     probes: Vec<StreamProbe>,
     cursors: Vec<Option<StreamCursor>>,
     sink: Option<Arc<StreamRing>>,
@@ -293,7 +319,23 @@ impl StreamState {
     /// Whether anything is registered and there is somewhere to send it.
     #[inline]
     pub fn active(&self) -> bool {
-        self.sink.is_some() && !self.probes.is_empty()
+        (self.sink.is_some() || self.recorder.is_some()) && !self.probes.is_empty()
+    }
+
+    /// Record the speakers' events from tick `start` on, for `ticks`
+    /// ticks, into `recording` (which is reset). `None` stops.
+    pub fn set_recorder(&mut self, recorder: Option<(SharedRecording, u64, u64)>) {
+        self.recorder = recorder.map(|(rec, start, ticks)| {
+            if let Ok(mut r) = rec.lock() {
+                *r = Recording {
+                    start,
+                    end: start.saturating_add(ticks),
+                    reached: start,
+                    ..Recording::default()
+                };
+            }
+            rec
+        });
     }
 
     pub fn sink(&self) -> Option<&Arc<StreamRing>> {
@@ -350,13 +392,19 @@ impl StreamState {
         {
             self.lost = false;
         }
+        if let Some(rec) = &self.recorder
+            && let Ok(mut r) = rec.lock()
+            && !r.done
+        {
+            r.broken = true;
+            r.done = true;
+        }
     }
 
     /// Send what the speakers logged since the last call, then a mark at
     /// the tick the simulation has reached.
     pub fn drain(&mut self, sim: &Sim) {
-        let Some(sink) = &self.sink else { return };
-        if self.probes.is_empty() {
+        if self.probes.is_empty() || (self.sink.is_none() && self.recorder.is_none()) {
             return;
         }
         self.buf.clear();
@@ -368,6 +416,29 @@ impl StreamState {
         self.buf.push(StreamMsg::Mark {
             tick: sim.tick_count(),
         });
+        if let Some(rec) = &self.recorder
+            && let Ok(mut r) = rec.lock()
+            && !r.done
+        {
+            for m in &self.buf {
+                match *m {
+                    StreamMsg::Event {
+                        stream,
+                        tick,
+                        value,
+                    } if tick >= r.start && tick < r.end => {
+                        r.events.push((stream, tick, value));
+                    }
+                    StreamMsg::Mark { tick } => {
+                        r.reached = tick.clamp(r.start, r.end);
+                        r.done = tick >= r.end;
+                    }
+                    StreamMsg::Gap { .. } => r.lost += 1,
+                    _ => {}
+                }
+            }
+        }
+        let Some(sink) = &self.sink else { return };
         // A batch the ring could never hold (a long chunk of a busy
         // speaker into a small ring) keeps its newest half: the part
         // that was never sent is lost like a dropped batch.
