@@ -6,28 +6,58 @@
 //! `<sound>.<label>` is a variant of `<sound>`), and compares any of them
 //! with `--compare`. A sound of the game is a candidate that was picked:
 //! [`SoundId::pick`](crate::audio::sounds::SoundId::pick) names it, and the
-//! sound takes its spec and class from here ([`find`]). The other variants
-//! stay, so swapping one is a change of that name and a bake. See
-//! `docs/audio.md`.
+//! sound takes its spec (or a bed's recipe) and class from here
+//! ([`find`]). The other variants stay, so swapping one is a change of
+//! that name and a bake. See `docs/audio.md`.
 
+mod beds;
 mod interface;
 mod parts;
 mod wiring;
 
-use crate::audio::sounds::SoundClass;
+use crate::audio::bed::BedRecipe;
+use crate::audio::sounds::{SoundClass, SoundSource};
 use crate::audio::synth::{Envelope, Filter, Layer, SoundSpec, Sweep, Wave};
+use crate::audio::wav::Pcm;
 
-/// A spec under consideration.
+/// A sound under consideration: a spec, or a bed's recipe.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
     /// `<sound>.<label>`: the registered sound it would replace (or the
     /// name it would get), and what tells this variant from the others.
     pub name: &'static str,
     pub class: SoundClass,
-    pub spec: SoundSpec,
+    /// [`SoundSource::Spec`] or [`SoundSource::Bed`] (never a file).
+    pub source: SoundSource,
 }
 
 impl Candidate {
+    /// A one-shot made from a spec.
+    pub fn spec(name: &'static str, class: SoundClass, spec: SoundSpec) -> Self {
+        Self {
+            name,
+            class,
+            source: SoundSource::Spec(spec),
+        }
+    }
+
+    /// A bed, generated live from its recipe.
+    pub fn bed(name: &'static str, recipe: BedRecipe) -> Self {
+        Self {
+            name,
+            class: SoundClass::Ambient,
+            source: SoundSource::Bed(recipe),
+        }
+    }
+
+    /// What the report plays and measures: the spec's render, or the
+    /// bed's preview ([`SoundSource::render`]).
+    pub fn render(&self) -> Pcm {
+        self.source
+            .render()
+            .expect("a candidate is a spec or a bed, never a file")
+    }
+
     /// The sound this is a variant of: the name up to the first `.`.
     pub fn group(&self) -> &'static str {
         self.name.split('.').next().unwrap_or(self.name)
@@ -64,27 +94,28 @@ pub fn candidates() -> Vec<Candidate> {
         .gain(0.3)
     };
     let mut all = vec![
-        Candidate {
-            name: "ui_click.soft",
-            class: SoundClass::UiTick,
-            spec: click(900.0, 600.0, 0.010, Wave::Sine, 4000.0),
-        },
-        Candidate {
-            name: "ui_click.bright",
-            class: SoundClass::UiTick,
-            spec: click(2400.0, 1700.0, 0.006, Wave::Triangle, 9000.0),
-        },
+        Candidate::spec(
+            "ui_click.soft",
+            SoundClass::UiTick,
+            click(900.0, 600.0, 0.010, Wave::Sine, 4000.0),
+        ),
+        Candidate::spec(
+            "ui_click.bright",
+            SoundClass::UiTick,
+            click(2400.0, 1700.0, 0.006, Wave::Triangle, 9000.0),
+        ),
     ];
     all.extend(wiring::candidates());
     all.extend(parts::candidates());
     all.extend(interface::candidates());
+    all.extend(beds::candidates());
     all
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::synth::{SAMPLE_RATE, peak, render};
+    use crate::audio::synth::peak;
 
     #[test]
     fn candidates_are_named_and_render() {
@@ -102,8 +133,15 @@ mod tests {
                 "{} is a file name",
                 c.name
             );
-            let samples = render(&c.spec, SAMPLE_RATE);
-            assert!(!samples.is_empty() && peak(&samples) <= 1.0);
+            let pcm = c.render();
+            assert!(!pcm.samples.is_empty() && peak(&pcm.samples) <= 1.0);
+            assert!(!matches!(c.source, SoundSource::File), "{}", c.name);
+            assert_eq!(
+                matches!(c.source, SoundSource::Bed(_)),
+                c.class == SoundClass::Ambient,
+                "{}: beds, and only beds, are ambient",
+                c.name
+            );
         }
         assert_eq!(all[0].group(), "ui_click");
         assert_eq!(all[0].label(), "soft");
