@@ -65,6 +65,7 @@ pub mod stats;
 pub mod systems;
 pub mod view;
 pub mod visuals;
+pub mod waves;
 pub mod wiring;
 
 pub use authoring::*;
@@ -74,7 +75,7 @@ pub use clipboard::{ClipContent, Clipboard, ClipboardCommand};
 pub use demos::{Demo, DemoCatalog};
 pub use document::{
     CircuitDocument, CircuitLibrary, CircuitTests, DEFAULT_LAYER_UUID, DocNode, DocWire, Incoming,
-    MergeReport, PinAddr, WorkspaceDocument,
+    MergeReport, PinAddr, TickRate, WorkspaceDocument,
 };
 pub use history::{HISTORY_LIMIT, HistoryCommand, UndoHistory};
 pub use kind::{GateKind, MAX_SCREEN_SCALE, SCREEN_BEZEL, ScreenMode, ScreenPalette, TEXT_CELL};
@@ -84,6 +85,7 @@ pub use view::{
     CircuitView, CloseView, InstanceViewItem, OpenDefinitionView, OpenInstanceView, ViewFrame,
 };
 pub use visuals::{EntityWorkCounter, LoopHighlight, ON_TOP_Z, OnTop, SimulationVisualsPlugin};
+pub use waves::{MAX_WATCHES, ResolvedWatch, WatchRequest, WatchedSignal, WorkspaceWatches};
 
 use bevy::prelude::*;
 use bevy::reflect::Reflect;

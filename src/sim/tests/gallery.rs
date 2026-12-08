@@ -1380,6 +1380,8 @@ fn cpu16_alus_compute_every_function() {
             root: (**doc).clone(),
             definitions: item.workspace.definitions.clone(),
             tests: Default::default(),
+            watches: Vec::new(),
+            tick_rate: None,
         };
         let mut sim = sim_of(&w);
         for &(a, b) in &cases {

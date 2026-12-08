@@ -106,6 +106,8 @@ impl Plugin for SimulationRuntimePlugin {
             .init_resource::<UndoHistory>()
             .init_resource::<LoadedRoot>()
             .init_resource::<crate::sim::WorkspaceTests>()
+            .init_resource::<crate::sim::WorkspaceWatches>()
+            .init_resource::<crate::sim::WorkspaceTickRate>()
             .init_resource::<crate::sim::SaveOutcome>()
             .init_resource::<PendingChipUpdates>()
             .add_message::<HistoryCommand>()
@@ -142,6 +144,7 @@ impl Plugin for SimulationRuntimePlugin {
             .add_systems(
                 Update,
                 (
+                    crate::sim::record_tick_rate_system,
                     load_workspace_system,
                     view_navigation_system,
                     apply_register_definitions_system,

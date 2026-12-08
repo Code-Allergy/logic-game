@@ -7,7 +7,11 @@
 //! - **Constant folding** (`const_fold`): evaluate instructions whose operands
 //!   are all constant (including ROM reads at a constant address), and
 //!   identities involving constants: `x & 0`, `x | 0`, `x ^ 0`, `x & mask`,
-//!   `x ^ x`, `x == x`, mux/switch with a constant select, adds of zero.
+//!   `x ^ x`, `x == x`, mux/switch with a constant select, adds of zero,
+//!   and a reduce-AND of a value with a bit known to be 0 (a concatenation
+//!   with a constant 0 bit, through [`known_zeros`]). A RAM write, masked
+//!   write or clear whose enable is constant 0 is dropped, so its address
+//!   and data cones die with it.
 //! - **Alias elimination** (`alias`): copies, `x & x`, `x | x`, a mux whose
 //!   two inputs are the same, and full-width slices. The result's readers
 //!   (and its authored nets) use the source slot directly.
@@ -44,6 +48,11 @@ pub(super) fn simplify(
     for &(s, v) in &em.consts {
         cval[s as usize] = Some(v);
     }
+    // Per slot: bits known to be 0 (see [`known_zeros`]).
+    // A slot holds no bits above its width.
+    let mut kzero: Vec<u64> = (0..n_slots)
+        .map(|s| !mask(em.widths[s]) | cval[s].map_or(0, |v| !v))
+        .collect();
     let mut commit_written = vec![false; n_slots];
     let mut commit_read = vec![false; n_slots];
     for c in &em.commits {
@@ -101,6 +110,8 @@ pub(super) fn simplify(
                 && (!sc || c(ins.c).is_some());
             if all_const && let Some(v) = fold(op, &ins, imm, &c, &em.mems) {
                 outcome = Outcome::Const(v);
+            } else if op == Op::ReduceAnd && kzero[ins.a as usize] & imm != 0 {
+                outcome = Outcome::Const(0);
             } else {
                 outcome = const_identity(op, &ins, w, &c);
             }
@@ -135,9 +146,12 @@ pub(super) fn simplify(
         }
 
         match outcome {
-            Outcome::Keep => {}
+            Outcome::Keep => {
+                kzero[dst as usize] = known_zeros(op, &ins, imm, &|s| kzero[s as usize]) | !mask(w);
+            }
             Outcome::Const(v) => {
                 let v = v & mask(w);
+                kzero[dst as usize] = !v;
                 cval[dst as usize] = Some(v);
                 em.consts.push((dst, v));
                 keep[k] = false;
@@ -153,6 +167,7 @@ pub(super) fn simplify(
                         c: ZERO_SLOT,
                     };
                     em.imms[k] = 0;
+                    kzero[dst as usize] = kzero[t as usize] | !mask(w);
                 } else {
                     repl[dst as usize] = t;
                     cval[dst as usize] = cval[t as usize];
@@ -165,6 +180,15 @@ pub(super) fn simplify(
     // Apply replacements everywhere else.
     for c in &mut em.commits {
         *c = c.map_reads(|s| resolve(&mut repl, s));
+    }
+    if opts.const_fold {
+        // A write or clear whose enable is constant 0 never happens.
+        em.commits.retain(|c| match *c {
+            Commit::RamWrite { we: en, .. }
+            | Commit::RamWriteMasked { mask: en, .. }
+            | Commit::MemClear { en, .. } => cval[en as usize] != Some(0),
+            Commit::Copy { .. } => true,
+        });
     }
     for p in &mut ports.outputs {
         p.slot = resolve(&mut repl, p.slot);
@@ -338,6 +362,31 @@ pub(super) fn fold(
         }
         Op::Clock => return None,
     })
+}
+
+/// Bits of an instruction's result known to be 0, from `kz`: the bits
+/// known to be 0 of each operand slot (a constant's are its 0 bits, and a
+/// slot holds none above its width); the result's own bits above its
+/// width are not added. Only ops that pass bits through say anything
+/// (copies, concatenations, slices, `And`, `Or`, `Mux`, `Switch`); for
+/// the others nothing is known (0). Used to fold a reduce-AND whose
+/// operand has a bit known to be 0, as a concatenation with a constant 0
+/// bit has (`docs/gameboy-plan.md`: Yosys writes a `case` on an address
+/// that way).
+pub(super) fn known_zeros(op: Op, i: &Instr, imm: u64, kz: &dyn Fn(u32) -> u64) -> u64 {
+    match op {
+        Op::Copy => kz(i.a),
+        Op::And => kz(i.a) | kz(i.b),
+        Op::Or => kz(i.a) & kz(i.b),
+        Op::Mux => kz(i.b) & kz(i.c),
+        Op::Switch => kz(i.b),
+        Op::Shr => kz(i.a).checked_shr(i.b).unwrap_or(0) & imm,
+        Op::Concat => {
+            let low = if i.c >= 64 { u64::MAX } else { mask(i.c as u8) };
+            (kz(i.a) & low) | kz(i.b).checked_shl(i.c).unwrap_or(0)
+        }
+        _ => 0,
+    }
 }
 
 /// What an instruction becomes.
