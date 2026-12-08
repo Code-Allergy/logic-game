@@ -11,6 +11,39 @@ use super::*;
 use crate::settings::Settings;
 use crate::sim::{SimRuntime, SimulationRuntimePlugin};
 
+/// Bevy's audio plugin, which opens the default output device.
+///
+/// On Windows the audio backend (cpal) keeps one device enumerator for
+/// the whole process, a COM object made under the COM of whichever thread
+/// asks first, and that thread uninitializes COM when it ends. Each test
+/// is a thread of its own, so the second test to open a device used an
+/// object whose library was gone and the test binary died of an access
+/// violation. The game opens its device on the main thread, which lasts
+/// as long as the process. Here a thread that never ends asks first.
+fn bevy_audio() -> AudioPlugin {
+    #[cfg(windows)]
+    {
+        static FIRST: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        FIRST.get_or_init(|| {
+            let (opened, wait) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut app = App::new();
+                app.add_plugins((
+                    MinimalPlugins,
+                    AssetPlugin::default(),
+                    AudioPlugin::default(),
+                ));
+                let _ = opened.send(());
+                loop {
+                    std::thread::park();
+                }
+            });
+            let _ = wait.recv();
+        });
+    }
+    AudioPlugin::default()
+}
+
 fn send(app: &mut App, request: PlaySound) {
     app.world_mut()
         .resource_mut::<Messages<PlaySound>>()
@@ -98,7 +131,7 @@ fn the_game_audio_boots_and_plays_without_a_device() {
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),
-        AudioPlugin::default(),
+        bevy_audio(),
         GameAudioPlugin,
     ));
     // Wait for the files (read on another thread).
@@ -196,7 +229,7 @@ fn lfs_pointers_and_missing_files_leave_the_game_silent() {
             file_path: dir.to_string_lossy().into_owned(),
             ..default()
         },
-        AudioPlugin::default(),
+        bevy_audio(),
         GameAudioPlugin,
     ));
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -598,7 +631,7 @@ fn the_ambience_follows_the_screen() {
         MinimalPlugins,
         StatesPlugin,
         AssetPlugin::default(),
-        AudioPlugin::default(),
+        bevy_audio(),
         GameAudioPlugin,
     ))
     .init_state::<crate::GameState>();

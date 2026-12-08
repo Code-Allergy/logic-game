@@ -151,7 +151,7 @@ pub fn decode(bytes: &[u8]) -> Result<Pcm, WavError> {
     // (format tag, channels, rate, bits)
     let mut format = None;
     let mut at = 12;
-    while at + 8 <= bytes.len() {
+    while bytes.len().saturating_sub(at) >= 8 {
         let id = &bytes[at..at + 4];
         let len = u32_at(bytes, at + 4)? as usize;
         let body = at + 8;
