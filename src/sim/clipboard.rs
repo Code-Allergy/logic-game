@@ -35,13 +35,17 @@
 //! where the parts were). The pasted parts become the selection, ready to
 //! be dragged as a group. Parts get new ids; ports (inputs, outputs,
 //! readouts) whose label the circuit already has get the next free
-//! `"label n"`, since labels name a chip's pins. Duplicate is a copy and
+//! `"label n"`, since labels name a chip's pins. A chip this workspace
+//! has in another version keeps its version; the pasted wires on it follow
+//! their ports (by port id, else by name and width, as a refresh does),
+//! and those whose port it lacks are dropped, with a toast. Duplicate is a copy and
 //! a paste one step away that leaves the clipboard alone.
 //!
 //! Cut, paste and duplicate are edits: refused in a read-only demo, with
 //! the usual toast. Copy is not: a demo's parts can be copied into the
 //! player's own workspace.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -49,8 +53,10 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use uuid::Uuid;
 
-use super::document::{CircuitDocument, CircuitLibrary, CircuitTests, DocNode, WorkspaceDocument};
-use super::view::{CircuitView, InstanceViewItem};
+use super::document::{
+    CircuitDocument, CircuitLibrary, CircuitTests, DocNode, Incoming, WorkspaceDocument,
+};
+use super::view::{CircuitView, InstanceViewItem, PinRemap};
 use super::{
     ActiveCircuit, AuthoringFeedback, DisplayConfig, DocumentQueries, GateIdentity, GateKind,
     GateType, InputDrive, MultiSelection, RegisterDefinitions, SelectedGate, WireEndpoints,
@@ -474,10 +480,49 @@ impl ClipboardWorld<'_, '_> {
                 }
             }
         }
-        if !report.conflicts.is_empty() {
+        // A newer (or diverged) copy: ask whether to refresh, as placing
+        // it from the catalog does. An older one is just not taken (the
+        // toast below says what that did to the pasted wires).
+        if report
+            .conflicts
+            .iter()
+            .any(|(_, how)| matches!(how, Incoming::Newer | Incoming::Diverged))
+        {
             self.register.write(RegisterDefinitions {
                 definitions: content.definitions.clone(),
             });
+        }
+        // A chip this workspace keeps in another version may number its
+        // pins differently (ports are numbered in label order): the wires
+        // follow their ports, and those whose port it does not have are
+        // dropped and reported.
+        let mut pasted = Cow::Borrowed(&content.circuit);
+        let mut notes = Vec::new();
+        let mut conflicts: Vec<Uuid> = report.conflicts.iter().map(|(id, _)| *id).collect();
+        conflicts.sort();
+        for id in conflicts {
+            let (Some(kept), Some(copied)) = (self.library.get(id), content.definitions.get(&id))
+            else {
+                continue;
+            };
+            let Some(remap) = PinRemap::between(copied, kept) else {
+                continue;
+            };
+            if let Some((doc, ports)) = remap.apply(id, &pasted) {
+                if !ports.is_empty() {
+                    let mut names: Vec<String> = ports.iter().map(|p| format!("\"{p}\"")).collect();
+                    names.sort();
+                    names.dedup();
+                    notes.push(format!(
+                        "Pasted without {} wire(s) to {}: this workspace's \"{}\" has no such \
+                         port.",
+                        ports.len(),
+                        names.join(", "),
+                        kept.name
+                    ));
+                }
+                pasted = Cow::Owned(doc);
+            }
         }
         let mut labels: HashSet<String> = circuit
             .nodes
@@ -526,7 +571,7 @@ impl ClipboardWorld<'_, '_> {
             .iter()
             .map(|n| (n.id, &n.kind))
             .collect();
-        for wire in &content.circuit.wires {
+        for wire in &pasted.wires {
             let (Some(&from), Some(&to)) = (ids.get(&wire.from.node), ids.get(&wire.to.node))
             else {
                 continue;
@@ -568,12 +613,13 @@ impl ClipboardWorld<'_, '_> {
                 }
             }
         }
-        self.feedback.message = (dropped > 0).then(|| {
-            format!(
+        if dropped > 0 {
+            notes.push(format!(
                 "Pasted without {dropped} wire(s): this workspace's version of a chip has \
                  other pins."
-            )
-        });
+            ));
+        }
+        self.feedback.message = (!notes.is_empty()).then(|| notes.join(" "));
         self.revision.mark_dirty();
         Ok(())
     }

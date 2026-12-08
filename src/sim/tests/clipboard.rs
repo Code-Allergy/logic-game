@@ -422,3 +422,96 @@ fn malformed_clipboard_text_is_refused_safely() {
         "it is too large"
     );
 }
+
+/// A chip with a 1-bit input `B`, a NOT and an output `Y`.
+fn chip_b() -> CircuitDocument {
+    let mut d = CircuitDocument::new("Chip");
+    let b = d.add(DocNode::labeled(
+        GateKind::Input { w: 1 },
+        Vec2::new(-100.0, 0.0),
+        "B",
+    ));
+    let n = d.add(DocNode::labeled(GateKind::Not { w: 1 }, Vec2::ZERO, "not"));
+    let y = d.add(DocNode::labeled(
+        GateKind::Output { w: 1 },
+        Vec2::new(100.0, 0.0),
+        "Y",
+    ));
+    d.connect(b, 0, n, 0);
+    d.connect(n, 0, y, 0);
+    d
+}
+
+/// Copy an input `X` wired into port `B` of a `chip_b` instance; returns
+/// the definition.
+fn copy_x_into_b(app: &mut App) -> CircuitDocument {
+    let def = chip_b();
+    send(
+        app,
+        RegisterDefinitions {
+            definitions: std::collections::HashMap::from([(def.id, Arc::new(def.clone()))]),
+        },
+    );
+    let chip = create_gate(app, GateKind::SubCircuit { definition: def.id }, "C");
+    let x = create_gate(app, GateKind::Input { w: 1 }, "X");
+    create_wire(app, x, 0, chip, 0);
+    send(app, ClipboardCommand::Copy(vec![x, chip]));
+    def
+}
+
+/// Open an editable workspace whose version of the chip is `kept`.
+fn open_with(app: &mut App, kept: CircuitDocument) {
+    let mut ws = WorkspaceDocument::new(CircuitDocument::new("other"));
+    ws.define(kept);
+    load(app, ws);
+}
+
+#[test]
+fn a_pasted_wire_follows_its_port_into_another_version_of_the_chip() {
+    let mut app = clip_app();
+    let def = copy_x_into_b(&mut app);
+    // This workspace's version has a 1-bit `A` before `B`: `B` is pin 1.
+    let mut kept = def.clone();
+    kept.add(DocNode::labeled(
+        GateKind::Input { w: 1 },
+        Vec2::new(-100.0, 50.0),
+        "A",
+    ));
+    kept.revision = 1;
+    open_with(&mut app, kept.clone());
+    paste(&mut app);
+
+    let kind = GateKind::SubCircuit { definition: def.id };
+    let (ins, _) = app.world().resource::<CircuitLibrary>().pin_names(&kind);
+    assert_eq!(ins, ["A", "B"], "the workspace keeps its version");
+    let chip = gates(&mut app).into_iter().find(|g| g.3 == kind).unwrap();
+    let all = wires(&mut app);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].1.sink_gate, chip.1);
+    assert_eq!(all[0].1.sink_pin, 1, "on B, not on A");
+    assert!(all[0].2.connected);
+    assert_eq!(feedback(&app), None);
+}
+
+#[test]
+fn a_pasted_wire_to_a_port_the_other_version_lacks_is_dropped_and_reported() {
+    let mut app = clip_app();
+    let def = copy_x_into_b(&mut app);
+    // This workspace's version has `A` instead of `B`.
+    let mut kept = def.clone();
+    kept.nodes.retain(|n| n.label.as_deref() != Some("B"));
+    kept.wires.clear();
+    kept.add(DocNode::labeled(
+        GateKind::Input { w: 1 },
+        Vec2::new(-100.0, 50.0),
+        "A",
+    ));
+    kept.revision = 1;
+    open_with(&mut app, kept);
+    paste(&mut app);
+
+    assert_eq!(gates(&mut app).len(), 2, "the parts are pasted");
+    assert!(wires(&mut app).is_empty(), "the wire to B is not put on A");
+    let message = feedback(&app).unwrap_or_default();
+    assert!(message.contains("\"B\""), "{message}");
+}
