@@ -249,6 +249,30 @@ Kinds with invalid parameters (for example a `Split` past its input width)
 load, but the gate is not simulated and its wires show as not connected.
 (Version 6 is stricter: an invalid kind is a load error.)
 
+## Clipboard text
+
+Copying parts in the editor (`Ctrl+C`, `Ctrl+X`; `src/sim/clipboard.rs`)
+also puts them on the system clipboard as the text of a version 5
+`manifest.json`: `name` is `"Gate Quest clipboard"`, the root circuit holds
+the copied parts (with the ids and positions they had) and the wires whose
+both ends were copied, and `circuits` has every definition they instance,
+with those definitions' stored tests. Copying a whole saved
+`manifest.json` works too.
+
+Natively, a paste reads the system clipboard: text that looks like a
+workspace (a JSON object naming `"gatequest-workspace"`) is pasted only if
+it passes every check of a load (above) and these: version 5 only, at most
+8 MiB and 20 000 parts, every kind's parameters valid, coordinates finite
+and within ±10⁶, no two parts or wires sharing an id, every wire between
+an output and an input pin that exist and have the same width, at most one
+wire into an input pin. Anything else is refused with a toast and nothing
+is pasted. Other text is ignored and the game's own clipboard is pasted.
+On the web the copy is written to the system clipboard (on a secure page,
+when the browser allows it) but a paste uses the game's own clipboard.
+
+What a part carries outside this format (the value an input drives, a
+readout's format) is kept by the game's own clipboard, not by the text.
+
 ---
 
 ## Version 6: the authoring form

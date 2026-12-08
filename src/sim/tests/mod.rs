@@ -4,6 +4,7 @@
 mod canvas_input;
 mod challenges;
 mod chips;
+mod clipboard;
 mod demos;
 mod gallery;
 pub mod geometry_tests;
