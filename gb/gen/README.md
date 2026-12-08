@@ -36,8 +36,8 @@ python3 gb/gen/cartridge.py strip gb/build/data/workspaces/gb --rom gb/roms/game
 ```
 
 `insert` picks the cartridge chip by the header's type byte and plugs it
-into the root's `cart` slot (see the script's header for the steps, which
-an in-game ROM loader would repeat).
+into the root's `cart` slot (see the script's header for the steps). In
+the game, the Library drawer's "Insert cartridge…" does the same.
 
 Buttons while the simulation runs: arrows, X (A), Z (B), Enter (Start),
 right Shift (Select).

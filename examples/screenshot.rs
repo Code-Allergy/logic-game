@@ -37,6 +37,12 @@
 //! `--hold` the button stays down, so the shot shows the drag in
 //! progress. `--hover LABEL.PIN` points at a pin (its tooltip).
 //!
+//! `--wait` makes the shot wait for the ticks: they are stepped once the
+//! design runs, and the shot is taken once the simulation has run them
+//! all (for a big design and many ticks, e.g. a game's title screen). A
+//! version 5 manifest (a saved workspace, such as
+//! `gb/workspace/manifest.json`) opens as well as a version 6 file.
+//!
 //! `--confirm` shows the unsaved-changes question (as when opening
 //! another workspace over unsaved edits).
 //!
@@ -83,8 +89,8 @@ use gate_quest::sim::systems::canvas_cursor_system;
 use gate_quest::sim::{
     ActiveCircuit, CircuitDocument, CircuitLibrary, DocNode, DocWire, GateIdentity, GateKind,
     GateLabel, GateType, LoadWorkspaceEvent, MakeChip, MultiSelection, OpenDefinitionView,
-    OpenInstanceView, SelectedGate, SetInputValue, SimBridge, SimulationPlugin, WorkspaceDocument,
-    WorkspaceRevision, demos, source,
+    OpenInstanceView, SelectedGate, SetInputValue, SimBridge, SimDiagnostics, SimulationPlugin,
+    WorkspaceDocument, WorkspaceRevision, demos, source,
 };
 use gate_quest::temp::GateComponentSelectionEvent;
 use gate_quest::theme::{Theme, ThemeMode, ThemePlugin};
@@ -121,6 +127,9 @@ struct Shot {
     hold: bool,
     hover: Option<PinSpec>,
     confirm: bool,
+    wait: bool,
+    /// `--wait`: the ticks were stepped.
+    stepped: bool,
     frame: u32,
 }
 
@@ -172,10 +181,23 @@ fn load(id: &str) -> (String, Arc<WorkspaceDocument>, Circuits, bool) {
     let path = Path::new(id);
     if path.is_file() {
         let text = std::fs::read_to_string(path).expect("read the file");
-        let file = source::parse(&text).expect("a version 6 file");
         let stem = path
             .file_stem()
             .map_or("file".into(), |s| s.to_string_lossy().into_owned());
+        let version = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.get("version").and_then(|v| v.as_u64()));
+        if version == Some(5) {
+            let ws = gate_quest::editor::workspace::parse_workspace_text(&stem, &text)
+                .expect("a version 5 manifest");
+            let circuits = ws
+                .definitions
+                .values()
+                .map(|d| (d.name.clone(), Arc::clone(d)))
+                .collect();
+            return (stem, Arc::new(ws), circuits, false);
+        }
+        let file = source::parse(&text).expect("a version 6 file");
         let expansion = source::expand(&file, &format!("screenshot/{stem}"), &catalog.externals())
             .expect("the file expands");
         (
@@ -206,7 +228,7 @@ fn main() {
     let (mut map, mut opened, mut level) = (false, String::new(), None);
     let (mut definition, mut fit) = (None, false);
     let mut settings = Settings::in_memory();
-    let (mut editable, mut confirm) = (false, false);
+    let (mut editable, mut confirm, mut wait) = (false, false, false);
     let mut drag = None;
     let (mut wire, mut hold, mut hover) = (None, false, None);
     let (mut challenge, mut check, mut completed) = (None, false, String::new());
@@ -284,6 +306,7 @@ fn main() {
                 wire = Some((pin_spec(from), pin_spec(to)));
             }
             "--hold" => hold = true,
+            "--wait" => wait = true,
             "--hover" => hover = Some(pin_spec(&args.next().unwrap_or_default())),
             other => panic!("unknown argument {other}"),
         }
@@ -344,6 +367,8 @@ fn main() {
             hold,
             hover,
             confirm,
+            wait,
+            stepped: false,
             frame: 0,
         })
         .add_systems(
@@ -377,6 +402,7 @@ type MoreState<'w, 's> = (
     ResMut<'w, ActiveChallenge>,
     ResMut<'w, DemoProgress>,
     Res<'w, WorkspaceRevision>,
+    Res<'w, SimDiagnostics>,
     Local<'s, Option<Arc<WorkspaceDocument>>>,
     ChipShot<'w, 's>,
 );
@@ -399,7 +425,16 @@ fn drive(
     windows: Query<&Window>,
     mut exit: MessageWriter<AppExit>,
     // Grouped: a system takes at most 16 parameters.
-    (mut map, mut active, mut open_challenge, mut progress, revision, mut loaded, mut chips): MoreState,
+    (
+        mut map,
+        mut active,
+        mut open_challenge,
+        mut progress,
+        revision,
+        diagnostics,
+        mut loaded,
+        mut chips,
+    ): MoreState,
 ) {
     let ChipShot {
         group,
@@ -478,6 +513,19 @@ fn drive(
                         });
                     }
                 }
+            }
+        }
+        20 if shot.wait => {
+            // Hold the frame until the design runs, step, then hold it
+            // until the ticks have run.
+            if !shot.stepped {
+                if diagnostics.running_revision.is_some() {
+                    bridge.step(shot.ticks);
+                    shot.stepped = true;
+                }
+                shot.frame -= 1;
+            } else if bridge.tick_count() < shot.ticks {
+                shot.frame -= 1;
             }
         }
         20 => bridge.step(shot.ticks),

@@ -157,7 +157,12 @@ pub enum GateKind {
     /// `mode` says, shown on the tile (see [`ScreenMode`]). `width` and
     /// `height` are in pixels, or in characters for [`ScreenMode::Text`];
     /// each is a power of two (see [`ScreenMode::sides`]). `scale` is the
-    /// size of one pixel on the canvas, in world units.
+    /// size of one pixel on the canvas, in world units. `visible`, when
+    /// set, is the `[width, height]` (in the same units) of the top-left
+    /// part of the memory that is shown, for a picture that is not a power
+    /// of two (the Game Boy's 160 x 144); the memory and its addresses stay
+    /// `width` x `height`. Left out, the whole memory is shown (and it is
+    /// not saved, so older files read and write the same).
     Screen {
         mode: ScreenMode,
         width: u16,
@@ -166,6 +171,8 @@ pub enum GateKind {
         palette: ScreenPalette,
         #[serde(default = "default_screen_scale")]
         scale: u8,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        visible: Option<[u16; 2]>,
     },
     /// An instance of a circuit definition in the [`super::CircuitLibrary`].
     SubCircuit {
@@ -446,6 +453,7 @@ impl GateKind {
             width,
             height,
             scale,
+            visible,
             ..
         } = self
         {
@@ -466,6 +474,14 @@ impl GateKind {
             }
             if !(1..=MAX_SCREEN_SCALE).contains(scale) {
                 return Err(format!("screen scale must be 1..={MAX_SCREEN_SCALE}"));
+            }
+            if let Some([vw, vh]) = visible
+                && !((1..=*width).contains(vw) && (1..=*height).contains(vh))
+            {
+                return Err(format!(
+                    "a screen's visible part must be 1 to {width} wide and 1 to {height} high \
+                     (its width and height); it is {vw} x {vh}"
+                ));
             }
         }
         match self.to_netlist() {
@@ -657,23 +673,37 @@ impl GateKind {
         k
     }
 
-    /// The pixels of a screen, `(width, height)`: its resolution, or the
-    /// characters times [`TEXT_CELL`] for text.
+    /// The pixels a screen shows, `(width, height)`: its resolution (or
+    /// its `visible` part), or the characters times [`TEXT_CELL`] for
+    /// text.
     pub fn screen_pixels(&self) -> Option<(u32, u32)> {
         match self {
-            GateKind::Screen {
-                mode,
-                width,
-                height,
-                ..
-            } => {
+            GateKind::Screen { mode, .. } => {
+                let (w, h) = self.screen_shown()?;
                 let cell = if *mode == ScreenMode::Text {
                     u32::from(TEXT_CELL)
                 } else {
                     1
                 };
-                Some((u32::from(*width) * cell, u32::from(*height) * cell))
+                Some((u32::from(w) * cell, u32::from(h) * cell))
             }
+            _ => None,
+        }
+    }
+
+    /// The part of a screen's memory that is shown, `(columns, rows)` in
+    /// its own units: `visible` (clamped to the memory), else all of it.
+    pub fn screen_shown(&self) -> Option<(u16, u16)> {
+        match self {
+            GateKind::Screen {
+                width,
+                height,
+                visible,
+                ..
+            } => Some(match visible {
+                Some([w, h]) => ((*w).clamp(1, *width), (*h).clamp(1, *height)),
+                None => (*width, *height),
+            }),
             _ => None,
         }
     }
@@ -717,6 +747,7 @@ impl GateKind {
                         height: 32,
                         palette: ScreenPalette::Mono,
                         scale: 4,
+                        visible: None,
                     },
                     G::Const { w, value: 0 },
                     G::Clock {

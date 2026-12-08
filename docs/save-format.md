@@ -183,7 +183,7 @@ from 0 in the order listed.
 | `SrLatch` | – | s(1), r(1) | q(1) |
 | `Ram` | `addr_bits`, `w` | addr, we(1), wdata | rdata(w) |
 | `Ram2` | `addr_bits`, `w`, `reads` (1..=8), `mask` (bool, optional, default false), `init` (array of integers, optional) | waddr, we(1, or w with `mask`), wdata, raddr0 .. raddr{reads-1} | rdata0 .. rdata{reads-1} (w) |
-| `Screen` | `mode`, `width`, `height`, `palette`, `scale` | per `mode`, see below | – |
+| `Screen` | `mode`, `width`, `height`, `palette`, `scale`, `visible` (optional) | per `mode`, see below | – |
 | `SubCircuit` | `definition` (circuit id) | the definition's inputs | the definition's outputs |
 
 `Screen` is the graphical display. `mode` is `"Pixel"` (inputs x, y,
@@ -195,7 +195,12 @@ character cell for text) is at address `y * width + x`, so x is
 `log2(width)` bits and y `log2(height)`. `palette` sets the colour width:
 `"Mono"` 1 bit, `"Gray"` 2, `"Colors16"` 4 (IRGB), `"Rgb332"` 8; text
 always takes 8-bit character codes. `scale` (1 to 16) is the size of a
-pixel on the canvas. In version 6, `palette` defaults to `"Mono"` and
+pixel on the canvas. `visible`, `[w, h]` (1 to `width` and 1 to
+`height`, in the same units), makes the screen show only the top-left
+`w` x `h` of its memory, for a picture whose sides are not powers of two
+(the Game Boy's 160 x 144 in a 256 x 256 screen); the memory and its
+addresses stay `width` x `height`. It is written only when set, so a
+screen without it reads and writes as before. In version 6, `palette` defaults to `"Mono"` and
 `scale` to 4, and `Screen` has no `w`. It has no outputs and keeps its
 picture as state (like a `Ram`).
 
