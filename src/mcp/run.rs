@@ -629,6 +629,13 @@ enum Trace {
     },
 }
 
+const ONE_VCD_RECORD: &str =
+    "a VCD trace holds one set of signals; use one \"record\" step, or a .csv trace";
+
+fn is_vcd(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("vcd")
+}
+
 fn vcd_id(i: usize) -> String {
     // Printable ASCII from '!' on, as VCD identifiers are.
     let mut i = i;
@@ -649,18 +656,16 @@ impl Trace {
         }
         let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let out = std::io::BufWriter::new(file);
-        Ok(
-            if path.extension().and_then(|e| e.to_str()) == Some("vcd") {
-                Trace::Vcd {
-                    out,
-                    last: Vec::new(),
-                    declared: false,
-                    at: None,
-                }
-            } else {
-                Trace::Csv(out)
-            },
-        )
+        Ok(if is_vcd(path) {
+            Trace::Vcd {
+                out,
+                last: Vec::new(),
+                declared: false,
+                at: None,
+            }
+        } else {
+            Trace::Csv(out)
+        })
     }
 
     fn columns(&mut self, columns: &[Signal]) -> Result<(), String> {
@@ -677,11 +682,7 @@ impl Trace {
                 ..
             } => {
                 if *declared {
-                    return Err(
-                        "a VCD trace holds one set of signals; use one \"record\" step, or a \
-                         .csv trace"
-                            .into(),
-                    );
+                    return Err(ONE_VCD_RECORD.into());
                 }
                 *declared = true;
                 *last = vec![None; columns.len()];
@@ -1211,9 +1212,16 @@ fn preflight(
     // A `restore` names a snapshot the session has or an earlier step
     // takes: a misspelt one is refused here, not after the steps before
     // it have run.
+    // Likewise a second `record` into a VCD trace, which holds one set
+    // of signals.
+    let vcd = trace_path.as_deref().is_some_and(is_vcd);
+    let mut recorded = false;
     let mut taken: Vec<&str> = state.snapshots.keys().map(String::as_str).collect();
     for (i, step) in read.iter().enumerate() {
         match step {
+            Step::Record { .. } if vcd && std::mem::replace(&mut recorded, true) => {
+                return Err(format!("steps[{i}]: {ONE_VCD_RECORD}"));
+            }
             Step::Snapshot(name) => taken.push(name),
             Step::Restore(name) if !taken.contains(&name.as_str()) => {
                 taken.sort_unstable();

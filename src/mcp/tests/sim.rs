@@ -420,6 +420,18 @@ fn recordings_go_to_a_trace_and_compare_with_expected_rows() {
         .collect();
     assert!(times.len() > 5, "{text}");
     assert!(times.windows(2).all(|w| w[0] < w[1]), "{times:?}");
+    // It holds one set of signals. A second `record` is refused before
+    // anything runs or the file is opened; a .csv trace takes it.
+    let mut state = RunState::new(Rig::build(&ws, Place::Root).unwrap());
+    let steps = json!([{"record": ["Go"]}, {"ticks": 5}, {"record": ["Count"]}]);
+    let twice = dir.join("twice.vcd");
+    let e = run::run(&mut state, &object(json!({"trace": twice, "steps": steps}))).unwrap_err();
+    assert!(e.starts_with("steps[2]: a VCD trace holds one set"), "{e}");
+    assert_eq!(state.rig.tick_count(), 0, "nothing ran");
+    assert!(!twice.exists());
+    let csv = dir.join("twice.csv");
+    let out = run::run(&mut state, &object(json!({"trace": csv, "steps": steps}))).unwrap();
+    assert!(!out.failed, "{}", out.text);
     let _ = std::fs::remove_dir_all(dir);
 }
 
