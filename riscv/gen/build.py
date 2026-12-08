@@ -84,6 +84,7 @@ def main():
         with open(os.path.join(BUILD, gen + ".json"), "w") as f:
             subprocess.run([sys.executable, os.path.join(HERE, gen + ".py")], stdout=f, check=True, env=env)
     tests = [program_test("selftest", 200000), program_test("hello", 100000), program_test("hello_rs", 200000),
+             program_test("mtest", 20000), program_test("primes", 60000),
              program_test("plasma", 300000, ticks=250000)]
     with open(os.path.join(BUILD, "tests.json"), "w") as f:
         json.dump({"edits": [{"circuit": "main", "ops": [{"tests": tests}]}]}, f)

@@ -332,7 +332,7 @@ pub struct Size {
 }
 
 impl Size {
-    fn of(program: &Program) -> Size {
+    pub fn of(program: &Program) -> Size {
         let mut by_op: BTreeMap<String, usize> = BTreeMap::new();
         for b in &program.blocks {
             let range = b.start as usize..(b.start + b.len) as usize;
