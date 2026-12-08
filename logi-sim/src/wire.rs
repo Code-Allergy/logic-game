@@ -19,12 +19,14 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::compile::{CompileError, Options};
-use crate::engine::{Clock, EngineEvent, LocalEngine, MemProbe, Probe, ProbeFrame, Rate};
+use crate::engine::{
+    Clock, EngineEvent, LocalEngine, MemProbe, Probe, ProbeFrame, Rate, Watch, WaveSnapshot,
+};
 use crate::netlist::{Design, NodeId};
 use crate::sim::SimOptions;
 
 /// The wire format's version: bump it when a message changes.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Identifies the simulator sources this build was made from (a hash of
 /// `logi-sim/src`, taken by its build script). The page and the worker are
@@ -66,7 +68,12 @@ pub enum ToWorker {
         epoch: u32,
         probes: Vec<Probe>,
         mem_probes: Vec<MemProbe>,
+        /// The nets to record value changes of (`EngineCore::set_watches`);
+        /// part of the same message so that a frame's epoch covers them.
+        watches: Vec<Watch>,
     },
+    /// Forget the recorded traces (the watches stay).
+    ClearWaves,
     /// Fresh copies of the probed memories at the next frame (once per
     /// drawn frame).
     RequestMems,
@@ -84,6 +91,14 @@ pub enum MemUpdate {
     Data(Vec<u64>),
 }
 
+/// The recorded waves in a frame.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum WaveUpdate {
+    /// The same snapshot as in the last frame that carried one.
+    Unchanged,
+    Data(WaveSnapshot),
+}
+
 /// The wire form of a [`ProbeFrame`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireFrame {
@@ -95,6 +110,7 @@ pub struct WireFrame {
     pub values: Vec<u64>,
     pub present: Vec<bool>,
     pub mems: Vec<MemUpdate>,
+    pub waves: WaveUpdate,
 }
 
 /// Worker to page.
@@ -212,6 +228,9 @@ impl FrameReceiver {
         f.epoch = w.epoch;
         f.values = w.values;
         f.present = w.present;
+        if let WaveUpdate::Data(d) = w.waves {
+            f.waves = Arc::new(d);
+        }
         let old = std::mem::take(&mut f.mems);
         f.mems = w
             .mems
@@ -304,14 +323,25 @@ impl Client {
     }
 
     /// New probe lists. Frames built for older lists are not shown.
-    pub fn set_probes(&mut self, probes: Vec<Probe>, mem_probes: Vec<MemProbe>) {
+    pub fn set_probes(
+        &mut self,
+        probes: Vec<Probe>,
+        mem_probes: Vec<MemProbe>,
+        watches: Vec<Watch>,
+    ) {
         self.epoch += 1;
         self.rx.set_epoch(self.epoch);
         self.out.push(ToWorker::SetProbes {
             epoch: self.epoch,
             probes,
             mem_probes,
+            watches,
         });
+    }
+
+    /// Forget the recorded traces (the watches stay).
+    pub fn clear_waves(&mut self) {
+        self.out.push(ToWorker::ClearWaves);
     }
 
     pub fn request_mems(&mut self) {
@@ -421,6 +451,8 @@ pub struct SimHost {
     frame: ProbeFrame,
     /// The memory copies last sent, to send `Unchanged` for the same one.
     sent_mems: Vec<Option<Arc<[u64]>>>,
+    /// The wave snapshot last sent (`None`: send the next one).
+    sent_waves: Option<Arc<WaveSnapshot>>,
 }
 
 impl SimHost {
@@ -435,6 +467,7 @@ impl SimHost {
             last_frame: None,
             frame: ProbeFrame::default(),
             sent_mems: Vec::new(),
+            sent_waves: None,
         }
     }
 
@@ -479,12 +512,17 @@ impl SimHost {
                     epoch,
                     probes,
                     mem_probes,
+                    watches,
                 } => {
                     self.epoch = epoch;
                     self.sent_mems.clear();
+                    // The reader dropped its waves with the old epoch.
+                    self.sent_waves = None;
+                    self.engine.core.set_watches(watches);
                     self.engine.core.set_probes(probes);
                     self.engine.core.set_mem_probes(mem_probes);
                 }
+                ToWorker::ClearWaves => self.engine.core.clear_waves(),
                 ToWorker::RequestMems => self.engine.core.request_mems(),
                 ToWorker::Ack(seq) => {
                     if seq == self.seq {
@@ -522,6 +560,11 @@ impl SimHost {
             });
             let mems: Vec<MemUpdate> = mems.collect();
             self.sent_mems = self.frame.mems.clone();
+            let waves = match &self.sent_waves {
+                Some(sent) if Arc::ptr_eq(sent, &self.frame.waves) => WaveUpdate::Unchanged,
+                _ => WaveUpdate::Data((*self.frame.waves).clone()),
+            };
+            self.sent_waves = Some(Arc::clone(&self.frame.waves));
             self.outbox.push(FromWorker::Frame(WireFrame {
                 seq: self.seq,
                 revision: self.frame.revision,
@@ -530,6 +573,7 @@ impl SimHost {
                 values: self.frame.values.clone(),
                 present: self.frame.present.clone(),
                 mems,
+                waves,
             }));
             self.in_flight = true;
             self.last_frame = Some(now);
@@ -688,6 +732,7 @@ mod tests {
             epoch: 3,
             probes: ps,
             mem_probes: vec![],
+            watches: vec![],
         });
         h.push(ToWorker::SetInputs(vec![(inputs[0], 1)]));
         h.push(ToWorker::Step(1000));
@@ -723,6 +768,7 @@ mod tests {
             epoch: 1,
             probes: ps,
             mem_probes: vec![],
+            watches: vec![],
         });
         h.push(ToWorker::SetInputs(vec![(inputs[0], 1)]));
         h.push(ToWorker::SetRate(Rate::Unlimited));
@@ -762,6 +808,7 @@ mod tests {
             values: vec![tick],
             present: vec![true],
             mems: vec![],
+            waves: WaveUpdate::Unchanged,
         };
         assert_eq!(rx.accept(f(1, 1, 10)), 1);
         assert_eq!(rx.frame().tick, 0, "epoch 1 frame is dropped");
@@ -780,6 +827,7 @@ mod tests {
             values: vec![],
             present: vec![],
             mems,
+            waves: WaveUpdate::Unchanged,
         };
         rx.accept(f(
             1,
@@ -845,7 +893,7 @@ mod tests {
         let mut c = Client::new();
         let mut h = host();
         c.load(&d, 1);
-        c.set_probes(ps, vec![]);
+        c.set_probes(ps, vec![], vec![]);
         c.set_input(inputs[0], 0);
         c.set_input(inputs[0], 1); // the last one wins
         c.set_rate(Rate::Unlimited);
@@ -883,7 +931,7 @@ mod tests {
     fn a_new_probe_list_hides_the_old_frame_and_its_frame_is_a_new_one() {
         let mut c = Client::new();
         c.receive(ready(false));
-        c.set_probes(vec![], vec![]);
+        c.set_probes(vec![], vec![], vec![]);
         let f = |epoch| WireFrame {
             seq: u64::from(epoch),
             revision: 1,
@@ -892,13 +940,14 @@ mod tests {
             values: vec![u64::from(epoch)],
             present: vec![true],
             mems: vec![],
+            waves: WaveUpdate::Unchanged,
         };
         c.receive(FromWorker::Frame(f(1)));
         assert_eq!(c.frame().values, vec![1]);
         let before = (c.frame().revision, c.frame().tick, c.frame().epoch);
 
         // Switching views while paused: nothing of the old view remains.
-        c.set_probes(vec![], vec![]);
+        c.set_probes(vec![], vec![], vec![]);
         assert!(c.frame().values.is_empty(), "the old frame is gone");
         assert_eq!(c.frame().epoch, 0);
 
@@ -937,7 +986,7 @@ mod tests {
                 c.load(&d, 1);
                 c.set_input(en, 1);
             }
-            c.set_probes(ps.clone(), vec![]);
+            c.set_probes(ps.clone(), vec![], vec![]);
             let clk = clock();
             for _ in 0..3 {
                 for m in c.take_outgoing() {
@@ -956,5 +1005,70 @@ mod tests {
         // Sensitive to the order: an input set after the load only takes
         // effect at the next tick.
         assert_ne!(run(false).values, first.values);
+    }
+
+    #[test]
+    fn watches_through_the_client_record_what_the_local_engine_records() {
+        let d = fixtures::counter(8);
+        let (ps, inputs) = probes(&d);
+        let en = inputs[0];
+        // Watch the counter's output net, the last probe of the root.
+        let watch = |p: &Probe| Watch {
+            id: 9,
+            probe: Some(p.clone()),
+        };
+        let watches: Vec<Watch> = ps.iter().map(watch).take(1).collect();
+
+        let mut local = LocalEngine::new(Options::debug());
+        local.load(&d, 1);
+        local.core.set_input(en, 1);
+        local.core.set_watches(watches.clone());
+        local.core.set_probes(ps.clone());
+        local.core.step(50);
+        local.run_frame(Duration::from_secs(1), &clock());
+        assert!(
+            !local.frame().waves.signals[0].changes.is_empty(),
+            "the counter counts: there are changes to compare"
+        );
+
+        let mut c = Client::new();
+        let mut h = host();
+        c.receive(ready(false));
+        c.load(&d, 1);
+        c.set_input(en, 1);
+        c.set_probes(ps, vec![], watches);
+        c.step(50);
+        let clk = clock();
+        let mut pump = |c: &mut Client, h: &mut SimHost| {
+            for m in c.take_outgoing() {
+                h.push(decode(&encode(&m)).unwrap());
+            }
+            h.run_batch(Duration::from_millis(1), &clk);
+            for m in h.drain() {
+                c.receive(decode(&encode(&m)).unwrap());
+            }
+            // Let the frame interval pass.
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        for _ in 0..4 {
+            pump(&mut c, &mut h);
+        }
+        assert_eq!(*c.frame().waves, *local.frame().waves);
+
+        // Unchanged waves are not sent again (the same `Arc` stays), and
+        // clearing them reaches the worker and comes back.
+        let before = Arc::clone(&c.frame().waves);
+        for _ in 0..3 {
+            pump(&mut c, &mut h);
+        }
+        assert!(Arc::ptr_eq(&before, &c.frame().waves));
+        local.core.clear_waves();
+        local.run_frame(Duration::from_millis(1), &clock());
+        c.clear_waves();
+        for _ in 0..4 {
+            pump(&mut c, &mut h);
+        }
+        assert_eq!(*c.frame().waves, *local.frame().waves);
+        assert_ne!(*c.frame().waves, *before);
     }
 }

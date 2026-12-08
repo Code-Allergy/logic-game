@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::compile::func::tests::on_off_with;
 use crate::compile::tests::check_program_invariants;
-use crate::compile::{Options, Program, compile};
+use crate::compile::{Op, Options, Program, compile};
 use crate::netlist::{Builder, DefId, Design, NetId};
 use crate::sim::SimOptions;
 use crate::testkit::diff::{check_batches, check_design_with};
@@ -225,4 +225,40 @@ fn random_designs_specialize_exactly() {
         with_phases += p.phases.is_some() as u32;
     }
     assert!(with_phases >= 5, "only {with_phases} designs had phases");
+}
+
+/// A reduce-AND of a concatenation with a clock bit (Yosys writes a
+/// `case` on an address that way, with the write strobe as one bit): in
+/// the variants where the clock is 0 it folds to 0, so the register it
+/// enables computes nothing there. It used to stay, as the gb console's
+/// PPU registers found (`docs/gameboy-plan.md`).
+#[test]
+fn a_reduce_and_with_a_clock_bit_folds_where_the_clock_is_low() {
+    let mut d = Design::new("top");
+    let r = d.root;
+    let mut b = d.builder(r);
+    let a = b.input("a", 8);
+    let x = b.input("x", 8);
+    let clk = b.clock(4, 1, 1);
+    let is3 = b.eq_const(a, 3);
+    let hi = b.split(a, 4, 4);
+    let all = b.merge(&[is3, clk, hi]);
+    let en = b.reduce_and(all);
+    let (sum, _) = b.add(a, x, None);
+    let q = b.register(en, sum);
+    b.output("q", q);
+    let p = check("reduce-and of a clock bit", &d, 120);
+    let ph = p.phases.as_ref().expect("phases");
+    assert_eq!(ph.period, 4);
+    let mut low = 0;
+    for v in &ph.variants {
+        let ands = v.blocks.iter().filter(|b| b.op == Op::ReduceAnd).count();
+        if v.commits.is_empty() {
+            // The clock is 0: the enable is 0, nothing commits and nothing
+            // computes the enable.
+            low += 1;
+            assert_eq!(ands, 0, "{:?}", v.blocks);
+        }
+    }
+    assert_eq!(low, 3, "three of the four ticks have the clock at 0");
 }

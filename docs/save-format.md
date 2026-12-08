@@ -52,7 +52,37 @@ previous file is kept as `manifest.json.bak`.
 | `version` | integer | `5` for this form (version 6 is described below). |
 | `name` | string | Workspace name (informational). |
 | `root` | UUID | Id of the circuit that is opened. |
-| `circuits` | array | The root circuit first, then every subcircuit definition it uses (transitively), each stored once. |
+| `tick_rate` | number or `"max"`, optional | The simulation rate the workspace opens with, see [Tick rate](#tick-rate). |
+| `circuits` | array | The root circuit first, then every subcircuit definition it uses (transitively), each stored once; in the NES console also the cartridge chip that is not plugged in, see [Cartridges](#cartridges). |
+| `tests` | object, optional | Stored tests, see [Stored tests](#stored-tests). |
+
+### Tick rate
+
+`tick_rate` is the transport's rate for the workspace: ticks per second
+(0.1 to 10^9, a number, not necessarily whole), or `"max"` to run as fast
+as the machine goes. Opening the workspace sets the transport to it; when
+the field is left out (every file written before it existed, and the
+version 6 demos), opening it leaves the transport as it was. The editor
+writes the rate the workspace was opened with, or the one the player set
+on the transport since; a workspace whose file has none and whose rate
+the player never changed is saved without it. Changing the rate alone is
+not an unsaved change: it is written with the next save. Older builds
+ignore the field (version 5 files allow unknown top-level fields), so
+the version stays 5.
+
+The built-in showcase workspaces set theirs: `riscv` runs at 1 MHz (one
+instruction a tick; its games time themselves for that), `nes` at the
+console's real time (5,369,318 ticks a second, one PPU dot a tick) and
+`gb` at 4,194,304 (one dot a tick). A machine that cannot keep up runs
+as fast as it can.
+
+### Cartridges
+
+The NES console (`nes/workspace`, `src/editor/cartridge.rs`) has a
+cartridge slot: a root gate instancing one of the cartridge chips
+`cart_nrom` and `cart_mmc3`. Only the plugged-in one is reached from the
+root, but a saved console keeps both, so the copy can still take a game
+of either mapper (inserting a ROM plugs the other chip in).
 
 ## Circuit
 
@@ -78,6 +108,33 @@ numbers in wires to its instances are renumbered before the file is
 written, so a saved wire always names the port it was connected to
 (ports are followed by node id, else by label and width; wires to a port
 that is gone are removed, and the editor says so).
+
+### Watched signals
+
+The waveform viewer's signals are saved with the workspace: a top-level
+`watches` array in a version 5 file (a version 6 file does not carry them;
+a loaded one starts with none). The field is left out when there are none,
+and files from before it load with none. The editor keeps the list while a
+workspace is open and writes it back; it holds at most 16.
+
+```json
+"watches": [
+  {"gate": "6c1b…", "pin": 0, "label": "Clock", "width": 1},
+  {"path": ["a41f…"], "gate": "9d02…", "pin": 1, "input": true, "label": "Sum.out", "width": 8}
+]
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `gate` | UUID | The gate whose pin is traced. |
+| `pin` | integer | Output pin `pin`, or input pin `pin` when `input` is true (the net feeding it: the way to trace a sink such as an output port). |
+| `input` | boolean, optional | See `pin`; false when left out. |
+| `path` | array of UUIDs, optional | The subcircuit instances from the root to the circuit holding `gate` (as an open instance view has them); empty or left out for the root circuit. |
+| `label` | string | Name shown in the viewer. |
+| `width` | integer | Bits of the net: 1 draws a square trace, more a value lane. |
+
+A watch whose gate is gone shows no data and can be removed in the viewer.
+Only the list is saved, not the recorded history.
 
 ### Stored tests
 
@@ -183,7 +240,7 @@ from 0 in the order listed.
 | `SrLatch` | – | s(1), r(1) | q(1) |
 | `Ram` | `addr_bits`, `w` | addr, we(1), wdata | rdata(w) |
 | `Ram2` | `addr_bits`, `w`, `reads` (1..=8), `mask` (bool, optional, default false), `init` (array of integers, optional) | waddr, we(1, or w with `mask`), wdata, raddr0 .. raddr{reads-1} | rdata0 .. rdata{reads-1} (w) |
-| `Screen` | `mode`, `width`, `height`, `palette`, `scale` | per `mode`, see below | – |
+| `Screen` | `mode`, `width`, `height`, `palette`, `scale`, `visible` (optional) | per `mode`, see below | – |
 | `SubCircuit` | `definition` (circuit id) | the definition's inputs | the definition's outputs |
 
 `Screen` is the graphical display. `mode` is `"Pixel"` (inputs x, y,
@@ -195,7 +252,12 @@ character cell for text) is at address `y * width + x`, so x is
 `log2(width)` bits and y `log2(height)`. `palette` sets the colour width:
 `"Mono"` 1 bit, `"Gray"` 2, `"Colors16"` 4 (IRGB), `"Rgb332"` 8; text
 always takes 8-bit character codes. `scale` (1 to 16) is the size of a
-pixel on the canvas. In version 6, `palette` defaults to `"Mono"` and
+pixel on the canvas. `visible`, `[w, h]` (1 to `width` and 1 to
+`height`, in the same units), makes the screen show only the top-left
+`w` x `h` of its memory, for a picture whose sides are not powers of two
+(the Game Boy's 160 x 144 in a 256 x 256 screen); the memory and its
+addresses stay `width` x `height`. It is written only when set, so a
+screen without it reads and writes as before. In version 6, `palette` defaults to `"Mono"` and
 `scale` to 4, and `Screen` has no `w`. It has no outputs and keeps its
 picture as state (like a `Ram`).
 
@@ -248,6 +310,30 @@ Loading fails with a message shown in the editor when:
 Kinds with invalid parameters (for example a `Split` past its input width)
 load, but the gate is not simulated and its wires show as not connected.
 (Version 6 is stricter: an invalid kind is a load error.)
+
+## Clipboard text
+
+Copying parts in the editor (`Ctrl+C`, `Ctrl+X`; `src/sim/clipboard.rs`)
+also puts them on the system clipboard as the text of a version 5
+`manifest.json`: `name` is `"Gate Quest clipboard"`, the root circuit holds
+the copied parts (with the ids and positions they had) and the wires whose
+both ends were copied, and `circuits` has every definition they instance,
+with those definitions' stored tests. Copying a whole saved
+`manifest.json` works too.
+
+Natively, a paste reads the system clipboard: text that looks like a
+workspace (a JSON object naming `"gatequest-workspace"`) is pasted only if
+it passes every check of a load (above) and these: version 5 only, at most
+8 MiB and 20 000 parts, every kind's parameters valid, coordinates finite
+and within ±10⁶, no two parts or wires sharing an id, every wire between
+an output and an input pin that exist and have the same width, at most one
+wire into an input pin. Anything else is refused with a toast and nothing
+is pasted. Other text is ignored and the game's own clipboard is pasted.
+On the web the copy is written to the system clipboard (on a secure page,
+when the browser allows it) but a paste uses the game's own clipboard.
+
+What a part carries outside this format (the value an input drives, a
+readout's format) is kept by the game's own clipboard, not by the text.
 
 ---
 

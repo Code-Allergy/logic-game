@@ -924,6 +924,7 @@ pub fn status_card(
 /// Top right: whether the circuit built, its part count, and loop or
 /// build errors (click for the details, which also open by themselves
 /// when a new error appears).
+#[allow(clippy::too_many_arguments)]
 pub fn build_pill_system(
     mut contexts: EguiContexts,
     theme: Res<Theme>,
@@ -932,6 +933,7 @@ pub fn build_pill_system(
     game_state: Res<State<GameState>>,
     mut details_open: Local<bool>,
     mut seen_error: Local<Option<u64>>,
+    mut stats: ResMut<super::stats::StatsPanel>,
 ) -> Result {
     if game_state.get() != &GameState::Simulating {
         return Ok(());
@@ -962,7 +964,7 @@ pub fn build_pill_system(
     };
     let mut toggle = false;
     let hover = match diagnostics.running_revision {
-        Some(rev) => format!("Running revision {rev}"),
+        Some(rev) => format!("Running revision {rev}. Click for stats"),
         None => "Compiling…".to_string(),
     };
     let note = error.map(|_| if *details_open { "hide" } else { "details" });
@@ -979,6 +981,9 @@ pub fn build_pill_system(
         });
     if toggle && error.is_some() {
         *details_open = !*details_open;
+    } else if toggle {
+        // No error to show: the pill opens the stats panel.
+        stats.toggle();
     }
     if let (Some(error), true) = (error, *details_open) {
         let fault = egui_color(palette.fault_text);
@@ -1142,6 +1147,13 @@ pub fn signals_card_system(
                     .clicked()
                 {
                     toggle_collapsed = true;
+                }
+                if ui
+                    .small_button("Waves")
+                    .on_hover_text("Open the waveform viewer")
+                    .clicked()
+                {
+                    state.waves_open = !state.waves_open;
                 }
                 ui.label(
                     egui::RichText::new("live")

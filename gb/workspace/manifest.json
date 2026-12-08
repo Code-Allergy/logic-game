@@ -3,6 +3,7 @@
   "version": 5,
   "name": "gb",
   "root": "fa7507ab-7504-4d47-a441-537ba869e53d",
+  "tick_rate": 4194304.0,
   "circuits": [
     {
       "id": "fa7507ab-7504-4d47-a441-537ba869e53d",
@@ -173,7 +174,11 @@
             "width": 256,
             "height": 256,
             "palette": "Gray",
-            "scale": 3
+            "scale": 4,
+            "visible": [
+              160,
+              144
+            ]
           },
           "label": "screen",
           "x": 1060.0,

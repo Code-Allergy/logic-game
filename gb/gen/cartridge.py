@@ -23,7 +23,9 @@ image goes into its `rom` (and `rom_hi` past 1 MiB; 2 MiB at most), and
 the one-word ROMs `rom_mask` and `ram_mask` get the bank counts - 1 that
 the sizes at $0148/$0149 give. The chip is plugged into the root's `cart`
 slot and the other cartridges are emptied, so a workspace holds one ROM.
-A loader for `.gb` files inside the game needs exactly these steps.
+The game's own loader (`src/editor/gb_cartridge.rs`, "Insert cartridge…"
+in the Library drawer) takes exactly these steps and refuses the same
+types; keep the two in step.
 """
 
 import argparse
@@ -73,6 +75,21 @@ def save(folder, doc):
     os.replace(tmp, path)
 
 
+# The rate the committed workspace opens with: one dot a tick, the console's real time.
+TICK_RATE = 4194304.0
+
+def with_tick_rate(doc, hz):
+    """`doc` with its `tick_rate` (docs/save-format.md, "Tick rate") set to
+    `hz`, placed after `root` as the editor writes it."""
+    out = {}
+    for k, v in doc.items():
+        if k != "tick_rate":
+            out[k] = v
+        if k == "root":
+            out["tick_rate"] = hz
+    return out
+
+
 def circuit(doc, name):
     for c in doc["circuits"]:
         if c["name"] == name:
@@ -109,6 +126,7 @@ def strip(args):
     empty_carts(doc)
     doc["name"] = "gb"
     root(doc)["name"] = "gb"
+    doc = with_tick_rate(doc, TICK_RATE)
     save(COMMITTED, doc)
     print(f"wrote {COMMITTED}/manifest.json (cartridges empty)")
     if args.rom:

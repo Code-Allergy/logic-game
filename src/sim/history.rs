@@ -80,6 +80,9 @@ pub(crate) struct Snapshot {
     /// The stored tests ([`WorkspaceTests`]): the ECS does not hold them,
     /// and an edit of only them is an edit all the same.
     tests: CircuitTests,
+    /// The watched signals of the waveform viewer: not part of the circuit,
+    /// but saved with it, so a change of the list is an edit.
+    watches: Vec<super::WatchedSignal>,
     /// The [`WorkspaceRevision`] the circuit had.
     revision: u64,
 }
@@ -91,6 +94,7 @@ impl Snapshot {
         mut root: CircuitDocument,
         definitions: HashMap<Uuid, Arc<CircuitDocument>>,
         tests: CircuitTests,
+        watches: Vec<super::WatchedSignal>,
         revision: u64,
     ) -> Self {
         root.name = String::new();
@@ -98,6 +102,7 @@ impl Snapshot {
             root,
             definitions,
             tests,
+            watches,
             revision,
         }
     }
@@ -105,6 +110,7 @@ impl Snapshot {
     pub(crate) fn same_circuit(&self, other: &Snapshot) -> bool {
         self.root == other.root
             && self.tests == other.tests
+            && super::waves::same_watches(&self.watches, &other.watches)
             && self.definitions.len() == other.definitions.len()
             && self.definitions.iter().all(|(id, def)| {
                 other
@@ -250,6 +256,7 @@ pub struct HistoryWorld<'w, 's> {
     view: ResMut<'w, CircuitView>,
     library: ResMut<'w, CircuitLibrary>,
     tests: Option<ResMut<'w, WorkspaceTests>>,
+    watches: Option<ResMut<'w, super::WorkspaceWatches>>,
     selected: Option<ResMut<'w, SelectedGate>>,
     items: ParamSet<'w, 's, (DocumentQueries<'w, 's, RootItems>, RestoreQueries<'w, 's>)>,
 }
@@ -260,6 +267,11 @@ impl HistoryWorld<'_, '_> {
             root: self.items.p0().document(self.active.uuid, String::new()),
             definitions: self.library.definitions.clone(),
             tests: self.tests.as_ref().map(|t| t.0.clone()).unwrap_or_default(),
+            watches: self
+                .watches
+                .as_ref()
+                .map(|w| w.to_saved())
+                .unwrap_or_default(),
             revision,
         }
     }
@@ -277,6 +289,11 @@ impl HistoryWorld<'_, '_> {
             if tests.0 != wanted {
                 tests.0 = wanted;
             }
+        }
+        if let Some(watches) = self.watches.as_mut()
+            && !super::waves::same_watches(&watches.to_saved(), &target.watches)
+        {
+            **watches = super::WorkspaceWatches::from_saved(&target.watches);
         }
         let library_before = self.library.definitions.clone();
         let changed_defs: Vec<Uuid> = target
@@ -524,6 +541,7 @@ mod tests {
             root: root.clone(),
             definitions: HashMap::new(),
             tests: CircuitTests::new(),
+            watches: Vec::new(),
             revision,
         }
     }

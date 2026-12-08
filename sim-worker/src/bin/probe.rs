@@ -49,7 +49,7 @@ mod probe {
         {
             let mut c = wc.client_mut();
             c.load(&design, 1);
-            c.set_probes(probes, vec![]);
+            c.set_probes(probes, vec![], vec![]);
             c.set_input(en, 1);
             c.set_rate(Rate::Unlimited);
         }

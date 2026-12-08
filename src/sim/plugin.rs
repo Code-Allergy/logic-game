@@ -106,10 +106,14 @@ impl Plugin for SimulationRuntimePlugin {
             .init_resource::<UndoHistory>()
             .init_resource::<LoadedRoot>()
             .init_resource::<crate::sim::WorkspaceTests>()
+            .init_resource::<crate::sim::WorkspaceWatches>()
+            .init_resource::<crate::sim::WorkspaceTickRate>()
             .init_resource::<crate::sim::SaveOutcome>()
             .init_resource::<PendingChipUpdates>()
             .add_message::<HistoryCommand>()
             .add_message::<MakeChip>()
+            .init_resource::<crate::sim::Clipboard>()
+            .add_message::<crate::sim::ClipboardCommand>()
             .add_message::<RefreshDefinitions>()
             .add_message::<CreateGate>()
             .add_message::<CreateWire>()
@@ -140,6 +144,7 @@ impl Plugin for SimulationRuntimePlugin {
             .add_systems(
                 Update,
                 (
+                    crate::sim::record_tick_rate_system,
                     load_workspace_system,
                     view_navigation_system,
                     apply_register_definitions_system,
@@ -148,6 +153,7 @@ impl Plugin for SimulationRuntimePlugin {
                     apply_create_wire_system,
                     apply_delete_system,
                     apply_make_chip_system,
+                    crate::sim::clipboard::apply_clipboard_system,
                     apply_set_kind_system,
                     apply_set_input_system,
                     apply_authoring_messages_system,
@@ -244,6 +250,8 @@ impl Plugin for SimulationViewPlugin {
                     (multi_select_pointer_system, prune_multi_selection_system)
                         .chain()
                         .after(update_selected_gate)
+                        // A paste selects the parts it spawns.
+                        .after(crate::sim::clipboard::apply_clipboard_system)
                         .after(canvas_pointer_system),
                     move_group_system.after(canvas_pointer_system),
                     draw_box_select_system,

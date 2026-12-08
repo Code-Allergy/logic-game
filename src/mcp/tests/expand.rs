@@ -180,6 +180,42 @@ fn a_gate_level_copy_follows_its_source() {
     assert_eq!(suite.results.len(), 2);
 }
 
+/// A copy made again because its source gained a port: the placements
+/// the workspace had keep their wires by port, and the placements made
+/// in the same request, wired for the new ports already, are left as
+/// they are (they used to be moved a second time, and lost a wire).
+#[test]
+fn a_copy_made_again_with_another_port_keeps_every_wire() {
+    let (ws, _) = edit(&empty(), counter_request());
+    let (ws, _) = edit(&ws, gates_of("counter", "counter_gates"));
+    // The adder gains a carry in, between `a` and `b` in port order.
+    let (ws, report) = edit(
+        &ws,
+        json!({"circuit": "adder", "ops": [
+            {"add": [{"name": "a0", "type": "Input"}]},
+            {"wire": [["a0", "add.cin"]]}
+        ]}),
+    );
+    assert!(report.circuits[0].dropped_wires.is_empty(), "{report}");
+    let check = |ws: &WorkspaceDocument, report: &batch::Report, tests: usize| {
+        assert!(report.build.is_ok(), "{report}");
+        for c in &report.circuits {
+            assert!(c.dropped_wires.is_empty(), "{report}");
+        }
+        let suite = testing::run_suite(ws, None, Some("same")).unwrap();
+        assert_eq!(suite.failed(), 0, "{}", suite.text());
+        assert_eq!(suite.results.len(), tests);
+    };
+    // The new placement is in a copy made again (datapath_gates), below
+    // the circuit edited; counter_gates keeps the datapath_gates it had.
+    let (nested, report) = edit(&ws, gates_of("counter", "counter_gates2"));
+    check(&nested, &report, 2);
+    // The new placement is in the circuit edited itself; the stale one,
+    // in the datapath_gates the workspace had, follows its ports.
+    let (direct, report) = edit(&ws, gates_of("datapath", "datapath2"));
+    check(&direct, &report, 2);
+}
+
 #[test]
 fn deep_expansion_keeps_away_from_chips_a_person_made() {
     let (ws, _) = edit(&empty(), counter_request());

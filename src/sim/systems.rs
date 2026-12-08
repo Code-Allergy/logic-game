@@ -950,6 +950,7 @@ fn edit_screen_params(ui: &mut egui::Ui, palette: &crate::theme::Palette, kind: 
         height,
         palette: colours,
         scale,
+        visible,
     } = kind
     else {
         return;
@@ -1002,6 +1003,31 @@ fn edit_screen_params(ui: &mut egui::Ui, palette: &crate::theme::Palette, kind: 
                 }
             }
         });
+    }
+    // The part shown: all of the memory, or its top-left corner (a
+    // picture whose sides are not powers of two, such as 160 × 144).
+    let mut part = visible.is_some();
+    if ui
+        .checkbox(&mut part, "Show only the top-left part")
+        .on_hover_text(
+            "The memory keeps its size and addresses; the screen shows only this many \
+             columns and rows of it.",
+        )
+        .changed()
+    {
+        *visible = part.then_some([*width, *height]);
+    }
+    if let Some([vw, vh]) = visible {
+        ui.horizontal(|ui| {
+            ui.label(if text { "Columns" } else { "Width" });
+            ui.add(egui::DragValue::new(vw).range(1..=*width));
+            ui.label(if text { "Rows" } else { "Height" });
+            ui.add(egui::DragValue::new(vh).range(1..=*height));
+        });
+    }
+    if let Some([vw, vh]) = visible {
+        *vw = (*vw).clamp(1, *width);
+        *vh = (*vh).clamp(1, *height);
     }
     ui.horizontal(|ui| {
         ui.label("Pixel size");
@@ -1328,6 +1354,8 @@ pub fn ui_for_selected_gate(
     active: Res<crate::sim::ActiveCircuit>,
     mut editor: Option<ResMut<crate::editor::EditorState>>,
     multi: Option<Res<crate::sim::MultiSelection>>,
+    mut trace: Option<ResMut<crate::sim::WorkspaceWatches>>,
+    mut revision: Option<ResMut<crate::sim::WorkspaceRevision>>,
 ) -> Result<(), BevyError> {
     // Several parts selected: the selection card stands in for the
     // inspector (`crate::editor::chips`).
@@ -1380,6 +1408,40 @@ pub fn ui_for_selected_gate(
         .is_some_and(|e| e.watched.contains(&identity.uuid));
     let mut close = false;
     let mut toggle_watch = false;
+    // The pins the waveform viewer can trace: the outputs, or for a sink
+    // (output port, readout) the inputs.
+    let trace_input = out_names.is_empty();
+    let trace_pins: Vec<crate::sim::WatchedSignal> = {
+        let (names, widths) = if trace_input {
+            (&in_names, &in_widths)
+        } else {
+            (&out_names, &out_widths)
+        };
+        let base = gate_name(identity.uuid);
+        (0..names.len().min(widths.len()))
+            .map(|i| crate::sim::WatchedSignal {
+                path: view.instance_path().unwrap_or_default(),
+                gate: identity.uuid,
+                pin: i as u8,
+                port: match ty.kind {
+                    GateKind::SubCircuit { definition } => library.get(definition).and_then(|d| {
+                        let (ins, outs) = d.interface();
+                        let ports = if trace_input { ins } else { outs };
+                        ports.get(i).map(|n| n.id)
+                    }),
+                    _ => None,
+                },
+                input: trace_input,
+                label: if names.len() == 1 {
+                    base.clone()
+                } else {
+                    format!("{base}.{}", names[i])
+                },
+                width: widths[i],
+            })
+            .collect()
+    };
+    let mut toggle_trace: Option<crate::sim::WatchedSignal> = None;
 
     let size = ctx.content_rect().size();
     let layout = HudLayout::new(Vec2::new(size.x, size.y));
@@ -1687,6 +1749,36 @@ pub fn ui_for_selected_gate(
                             {
                                 toggle_watch = true;
                             }
+                            if let (Some(watches), false) = (trace.as_deref(), trace_pins.is_empty())
+                                && (view.is_root() || view.instance_path().is_some())
+                            {
+                                if let [only] = trace_pins.as_slice() {
+                                    if chunky_button(
+                                        ui,
+                                        &palette,
+                                        if watches.contains(only) { "Tracing" } else { "Trace" },
+                                        watches.contains(only),
+                                    )
+                                    .on_hover_text("Show it in the waveform viewer")
+                                    .clicked()
+                                    {
+                                        toggle_trace = Some(only.clone());
+                                    }
+                                } else {
+                                    ui.menu_button("Trace", |ui| {
+                                        for pin in &trace_pins {
+                                            if ui
+                                                .selectable_label(watches.contains(pin), &pin.label)
+                                                .clicked()
+                                            {
+                                                toggle_trace = Some(pin.clone());
+                                            }
+                                        }
+                                    })
+                                    .response
+                                    .on_hover_text("Show a pin in the waveform viewer");
+                                }
+                            }
                             if matches!(ty.kind, GateKind::SubCircuit { .. })
                                 && chunky_button(ui, &palette, "Open inside", false)
                                     .on_hover_text("Open this instance, with live values")
@@ -1750,8 +1842,21 @@ pub fn ui_for_selected_gate(
                     });
             });
         });
-    if toggle_watch && let Some(mut editor) = editor {
+    if toggle_watch && let Some(editor) = editor.as_mut() {
         editor.toggle_watch(identity.uuid);
+    }
+    if let (Some(signal), Some(watches)) = (toggle_trace, trace.as_mut()) {
+        let adding = !watches.contains(&signal);
+        watches.toggle(signal);
+        // The list is saved with the workspace: an unsaved change.
+        if !active.read_only
+            && let Some(revision) = revision.as_mut()
+        {
+            revision.mark_dirty();
+        }
+        if adding && let Some(editor) = editor.as_mut() {
+            editor.waves_open = true;
+        }
     }
     if close {
         sel.0 = None;

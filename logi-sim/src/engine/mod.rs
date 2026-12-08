@@ -24,6 +24,9 @@
 
 #[cfg(test)]
 mod tests;
+mod wave;
+
+pub use wave::{Change, SignalTrace, WAVE_CAPACITY, Watch, WaveRecorder, WaveSnapshot};
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -86,6 +89,9 @@ pub struct ProbeFrame {
     /// the memory changed, so an unchanged memory keeps the same `Arc`
     /// from frame to frame: compare with `Arc::ptr_eq` to skip redrawing.
     pub mems: Vec<Option<Arc<[u64]>>>,
+    /// What was recorded for the watched nets (see [`EngineCore::set_watches`]).
+    /// Unchanged while nothing was recorded: compare with `Arc::ptr_eq`.
+    pub waves: Arc<WaveSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -143,6 +149,11 @@ pub struct EngineCore {
     chunk: u64,
     probes: Vec<Probe>,
     probe_slots: Vec<Option<u32>>,
+    /// Value-change recording of the watched nets.
+    waves: WaveRecorder,
+    /// The slots of the watched nets (for [`Sim::run_observed`]).
+    wave_roots: Vec<u32>,
+    wave_snapshot: Arc<WaveSnapshot>,
     mem_probes: Vec<MemProbe>,
     /// Memory index of each mem probe in the running program.
     mem_index: Vec<Option<u32>>,
@@ -223,6 +234,9 @@ impl EngineCore {
             chunk: 1,
             probes: Vec::new(),
             probe_slots: Vec::new(),
+            waves: WaveRecorder::default(),
+            wave_roots: Vec::new(),
+            wave_snapshot: Arc::new(WaveSnapshot::default()),
             mem_probes: Vec::new(),
             mem_index: Vec::new(),
             mem_copies: Vec::new(),
@@ -288,12 +302,14 @@ impl EngineCore {
     pub fn reset(&mut self) {
         if let Some(sim) = &mut self.sim {
             sim.reset();
+            self.waves.clear();
             self.pending_steps = 0;
             self.anchor = None;
             // Memories went back to their initial contents: publish fresh
             // copies (`Sim::reset` moved their versions on).
             self.mem_requested = true;
             self.dirty = true;
+            self.sample_waves();
         }
     }
 
@@ -312,6 +328,31 @@ impl EngineCore {
         self.probes = probes;
         self.resolve_probes();
         self.dirty = true;
+    }
+
+    /// Nets to record value changes of, tick by tick (see
+    /// [`ProbeFrame::waves`]). Replaces the list: a net kept keeps its
+    /// history. An empty list stops recording and costs nothing.
+    pub fn set_watches(&mut self, watches: Vec<Watch>) {
+        self.waves.set_watches(watches);
+        self.resolve_probes();
+        self.sample_waves();
+        self.dirty = true;
+    }
+
+    /// Forget the recorded history (keep watching, from the present
+    /// values on).
+    pub fn clear_waves(&mut self) {
+        self.waves.clear();
+        self.sample_waves();
+        self.dirty = true;
+    }
+
+    /// Record the watched nets' present values (no tick has run).
+    fn sample_waves(&mut self) {
+        if let Some(sim) = &self.sim {
+            self.waves.sample(sim.tick_count(), |s| sim.read(s));
+        }
     }
 
     /// Memories to read back (see [`ProbeFrame::mems`]).
@@ -345,6 +386,14 @@ impl EngineCore {
     }
 
     fn resolve_probes(&mut self) {
+        match &self.sim {
+            Some(sim) => {
+                let dbg = &sim.program().debug;
+                self.waves.resolve(|p| dbg.slot(&p.path, p.net));
+            }
+            None => self.waves.resolve(|_| None),
+        }
+        self.wave_roots = self.waves.slots();
         self.probe_slots = match &self.sim {
             Some(sim) => {
                 let dbg = &sim.program().debug;
@@ -429,6 +478,7 @@ impl EngineCore {
         // (Native code only ever arrives with the feature.)
         self.jit_wait = self.jit_tiered && cfg!(feature = "jit");
         self.resolve_probes();
+        self.sample_waves();
         self.mem_requested = true;
         self.dirty = true;
         event
@@ -624,7 +674,16 @@ impl EngineCore {
         while ran < max {
             let n = self.chunk.min(max - ran);
             let t = clock();
-            sim.run(n);
+            if self.waves.active() {
+                // Watched nets: read after every tick, in bodies that settle
+                // their cone besides the commits' (`Sim::run_observed`).
+                let waves = &mut self.waves;
+                sim.run_observed(n, &self.wave_roots, |s| {
+                    waves.sample(s.tick_count(), |slot| s.read(slot));
+                });
+            } else {
+                sim.run(n);
+            }
             ran += n;
             let now = clock();
             if n == self.chunk {
@@ -672,7 +731,7 @@ impl EngineCore {
 
     /// Whether probe values changed since the last [`Self::publish`].
     pub fn dirty(&self) -> bool {
-        self.dirty
+        self.dirty || self.waves.stale()
     }
 
     /// Copy probe values into `frame`, reusing its buffers.
@@ -701,6 +760,10 @@ impl EngineCore {
             }
             self.mem_requested = false;
         }
+        if self.waves.stale() {
+            self.wave_snapshot = self.waves.snapshot();
+        }
+        frame.waves = Arc::clone(&self.wave_snapshot);
         frame.mems.clear();
         frame.mems.extend(
             self.mem_copies
@@ -873,6 +936,8 @@ mod threaded {
         Reset,
         SetProbes(Vec<Probe>),
         SetMemProbes(Vec<MemProbe>),
+        SetWatches(Vec<Watch>),
+        ClearWaves,
         RequestMems,
         Load(Arc<Design>, u64),
         Compiled(u64, Result<Arc<Program>, Vec<CompileError>>),
@@ -1109,6 +1174,14 @@ mod threaded {
         pub fn set_probes(&self, probes: Vec<Probe>) {
             let _ = self.tx.send(Msg::SetProbes(probes));
         }
+        /// See [`EngineCore::set_watches`].
+        pub fn set_watches(&self, watches: Vec<Watch>) {
+            let _ = self.tx.send(Msg::SetWatches(watches));
+        }
+        /// See [`EngineCore::clear_waves`].
+        pub fn clear_waves(&self) {
+            let _ = self.tx.send(Msg::ClearWaves);
+        }
         pub fn set_mem_probes(&self, probes: Vec<MemProbe>) {
             let _ = self.tx.send(Msg::SetMemProbes(probes));
         }
@@ -1205,6 +1278,8 @@ mod threaded {
                 Msg::Reset => core.reset(),
                 Msg::SetProbes(p) => core.set_probes(p),
                 Msg::SetMemProbes(p) => core.set_mem_probes(p),
+                Msg::SetWatches(w) => core.set_watches(w),
+                Msg::ClearWaves => core.clear_waves(),
                 Msg::RequestMems => core.request_mems(),
                 Msg::Load(d, rev) => {
                     let _ = compile_tx.send(Job::Compile(d, rev));

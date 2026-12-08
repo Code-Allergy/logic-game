@@ -20,6 +20,7 @@
 //! - [`bridge`] – `SimBridge`: maps the ECS onto a `logi_sim` v2 `Design`,
 //!   sends revisions to the engine and reads probes back.
 //! - [`chip`] – make chip: a selection becomes a subcircuit definition.
+//! - [`clipboard`] – copy, cut, paste and duplicate of the selection.
 //! - [`multi_select`] – selecting several parts (Shift+click, Shift+drag).
 //! - [`history`] – undo and redo of edits (workspace snapshots).
 //! - [`view`] – instance views: opening a subcircuit shows its definition
@@ -44,6 +45,7 @@ pub mod authoring;
 pub mod bridge;
 pub mod challenges;
 pub mod chip;
+pub mod clipboard;
 pub mod demos;
 pub mod document;
 pub mod history;
@@ -58,9 +60,11 @@ pub mod screen;
 pub mod shapes;
 pub mod source;
 pub mod spatial_grid;
+pub mod stats;
 pub mod systems;
 pub mod view;
 pub mod visuals;
+pub mod waves;
 #[cfg(target_arch = "wasm32")]
 pub mod webbench;
 pub mod wiring;
@@ -68,10 +72,11 @@ pub mod wiring;
 pub use authoring::*;
 pub use bridge::{CompileFailure, LoopNode, SimBridge, SimDiagnostics, SimRuntime};
 pub use chip::{ChipPlan, MakeChip, plan_chip};
+pub use clipboard::{ClipContent, Clipboard, ClipboardCommand};
 pub use demos::{Demo, DemoCatalog};
 pub use document::{
     CircuitDocument, CircuitLibrary, CircuitTests, DEFAULT_LAYER_UUID, DocNode, DocWire, Incoming,
-    MergeReport, PinAddr, WorkspaceDocument,
+    MergeReport, PinAddr, TickRate, WorkspaceDocument,
 };
 pub use history::{HISTORY_LIMIT, HistoryCommand, UndoHistory};
 pub use kind::{GateKind, MAX_SCREEN_SCALE, SCREEN_BEZEL, ScreenMode, ScreenPalette, TEXT_CELL};
@@ -80,6 +85,7 @@ pub use view::{
     CircuitView, CloseView, InstanceViewItem, OpenDefinitionView, OpenInstanceView, ViewFrame,
 };
 pub use visuals::{EntityWorkCounter, LoopHighlight, ON_TOP_Z, OnTop, SimulationVisualsPlugin};
+pub use waves::{MAX_WATCHES, ResolvedWatch, WatchRequest, WatchedSignal, WorkspaceWatches};
 
 use bevy::prelude::*;
 use bevy::reflect::Reflect;

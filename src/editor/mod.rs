@@ -22,11 +22,14 @@
 //! - `systems`: wire-building selection.
 //! - `challenge`: the open build-it challenge, its card and Check.
 //! - `undo`: the undo shortcuts and the file card's Undo and Redo buttons.
+//! - `clipboard`: the copy, cut, paste and duplicate keys, and the system
+//!   clipboard.
 //! - `workspace`: the workspace store (the player's data folder, or
 //!   browser storage in the web build), safe names, Save As, atomic writes.
-//! - `romload`: memory contents and NES cartridges from files (the
-//!   inspector's "Load from file…", the drawer's "Insert cartridge…",
-//!   files dropped on the window); `cartridge`: the iNES side of it.
+//! - `romload`: memory contents and NES and Game Boy cartridges from
+//!   files (the inspector's "Load from file…", the drawer's "Insert
+//!   cartridge…", files dropped on the window); `cartridge`: the iNES
+//!   side of it, `gb_cartridge`: the `.gb` side.
 //! - `files`: replacing the open circuit, behind the unsaved-changes
 //!   guard, and messages about browser storage.
 //! - `transfer`: export the open workspace to a file and import one.
@@ -40,16 +43,20 @@
 pub mod cartridge;
 pub mod challenge;
 pub mod chips;
+pub mod clipboard;
 pub mod demo_map;
 pub mod files;
+pub mod gb_cartridge;
 pub mod hide_save;
 pub mod hud;
 pub mod parts;
 pub mod romload;
+pub mod stats;
 mod systems;
 pub mod transfer;
 mod ui;
 pub mod undo;
+pub mod waveform;
 
 pub mod workspace;
 
@@ -109,6 +116,8 @@ pub struct EditorState {
     pub dragging_part: Option<(GateKind, Option<String>)>,
     /// Gates (by id) pinned to the top of the Signals card.
     pub watched: Vec<Uuid>,
+    /// The waveform viewer is open (`waveform`).
+    pub waves_open: bool,
     /// A workspace, demo or copy waiting to replace the open circuit until
     /// the player answers the unsaved-changes question.
     pub pending_open: Option<files::PendingOpen>,
@@ -148,6 +157,7 @@ impl Default for EditorState {
             part_tab: PartTab::default(),
             dragging_part: None,
             watched: Vec::new(),
+            waves_open: false,
             pending_open: None,
             last_save: None,
             confirm_delete: None,
@@ -205,7 +215,9 @@ pub struct EditorPlugin;
 impl Plugin for EditorPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<EditorState>()
+            .init_resource::<waveform::WaveUi>()
             .init_resource::<chips::MakeChipDialog>()
+            .init_resource::<stats::StatsPanel>()
             .init_resource::<challenge::ActiveChallenge>()
             .add_plugins(demo_map::DemoMapPlugin)
             .init_resource::<crate::storage::StorageStatus>()
@@ -217,11 +229,13 @@ impl Plugin for EditorPlugin {
                     transfer::export_workspace_system,
                     transfer::import_workspace_system,
                     hide_save::hide_saved_system,
+                    clipboard::system_clipboard_write_system,
                 ),
             )
             .add_plugins(romload::RomLoadPlugin)
             .add_systems(Update, challenge::track_challenge_system)
             .add_systems(EguiPrimaryContextPass, challenge::challenge_card_system)
+            .add_systems(Update, stats::stats_compute_system)
             .add_systems(
                 EguiPrimaryContextPass,
                 (
@@ -231,10 +245,13 @@ impl Plugin for EditorPlugin {
                     hud::minimap_system,
                     hud::build_pill_system,
                     hud::signals_card_system,
+                    waveform::waveform_card_system,
+                    stats::stats_panel_system,
                     hud::toast_system,
                     hud::drawer_sound_system.after(editor_ui_system),
                     hud::editor_keys_system,
                     undo::undo_keys_system,
+                    clipboard::clipboard_keys_system,
                     chips::selection_card_system,
                     chips::chip_update_prompt_system,
                 ),
