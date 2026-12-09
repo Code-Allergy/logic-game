@@ -66,9 +66,9 @@ static inline uint32_t random_below(uint32_t n) { return RANDOM % n; }
  * at whatever rate it keeps. Both are write only. */
 #define TONE (*(volatile uint32_t *)0x40000014)
 #define SAMPLE (*(volatile uint32_t *)0x40000018)
-/* Start a square wave of `hz` (about 16 Hz to 250 kHz) and go on; 0 is
+/* Start a square wave of `hz` (about 7.6 Hz to 500 kHz) and go on; 0 is
  * silence. The pitch is the nearest a whole half period gives: within
- * 0.2% from 100 Hz to 2.5 kHz. */
+ * 0.2% from 100 Hz to 2 kHz, 0.25% to 2.5 kHz. */
 void tone_on(uint32_t hz);
 void silence(void);
 /* Play `hz` for `ms` milliseconds, then silence (`hz` 0 is a rest). */

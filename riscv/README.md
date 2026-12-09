@@ -331,7 +331,8 @@ sample_out(0x80);    // a level, for a program that plays its own samples
 ```
 
 `tone(hz, ms)` rounds the half period to a whole number of ticks: within
-0.2% of the pitch between 100 Hz and 2.5 kHz, 0.5% at 5 kHz. `tune.c`
+0.2% of the pitch between 100 Hz and 2 kHz, 0.25% to 2.5 kHz and 0.5% at
+5 kHz. `tune.c`
 plays eight notes: open the workspace, fill the ROM with it (the next
 section), press Run, and switch Sound on.
 
