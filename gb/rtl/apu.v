@@ -191,10 +191,10 @@ module gb_wave (input clk, input ce, input half, input power,
             if (length == 9'd0 & ~d[7]) on = 1'b0;
           end
           if (d[7]) begin
-            if (on & just_read) begin
+            if (on & (timer == 12'd1)) begin
               // The DMG's retrigger bug: the byte being read, or the four
               // bytes around it, overwrite the first ones.
-              i = pos[4:1];
+              i = next_pos[4:1];
               if (i < 4'd4) rl[7:0] = byte_at(i);
               else begin
                 case (i[3:2])

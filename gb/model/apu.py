@@ -202,10 +202,11 @@ class Wave:
                 self.on = False
 
     def trigger(self, next_odd):
-        if self.on and self.just_read:
-            # The DMG's retrigger bug: the byte being read, or the four
-            # bytes around it, overwrite the first ones.
-            i = self.pos >> 1
+        if self.on and self.timer == 1:
+            # The DMG's retrigger bug, when the next half cycle would read
+            # a sample: the byte it reads, or the four bytes around it,
+            # overwrite the first ones.
+            i = ((self.pos + 1) & 31) >> 1
             if i < 4:
                 self.ram[0] = self.ram[i]
             else:
