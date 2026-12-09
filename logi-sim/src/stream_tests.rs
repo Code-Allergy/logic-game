@@ -941,3 +941,36 @@ fn a_recording_that_runs_out_of_room_ends_at_the_first_tick_that_did_not_fit() {
     assert_eq!(count(1), span.div_ceil(3), "an edge every third tick");
     assert_eq!(r.reached, r.end);
 }
+
+/// A Restart that a full ring refuses is not forgotten: the next batch
+/// (ticks from 0 again) begins with a `Lost`, not joined to the old
+/// timeline.
+#[test]
+fn a_restart_refused_by_a_full_ring_is_not_dropped_silently() {
+    let (d, spk) = beeper(2, 1, 8);
+    let mut sim = sim_of(&d, SimOptions::default());
+    let ring = StreamRing::new(8);
+    let mut st = state_of(&sim, spk, &ring);
+    // Two batches of three events and a mark: the ring is exactly full,
+    // and both were accepted (no loss pending).
+    for _ in 0..2 {
+        sim.run(3);
+        st.drain(&sim);
+    }
+    assert_eq!((ring.len(), st.dropped_batches), (8, 0));
+    // A reset while the ring is full: the Restart does not fit.
+    sim.reset();
+    st.restart(&sim);
+    // The consumer catches up, then the next batch arrives.
+    while ring.pop().is_some() {}
+    sim.run(3);
+    st.drain(&sim);
+    let first = ring.pop();
+    assert!(
+        matches!(
+            first,
+            Some(StreamMsg::Restart { .. } | StreamMsg::Lost { .. })
+        ),
+        "time went back to 0 with no marker: first message {first:?}"
+    );
+}

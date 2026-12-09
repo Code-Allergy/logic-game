@@ -478,13 +478,18 @@ impl StreamState {
             c.resync(sim);
         }
         // A restart makes up for what was lost before it: the consumer
-        // starts afresh at it.
-        if let Some(sink) = &self.sink
-            && sink.push_all(&[StreamMsg::Restart {
+        // starts afresh at it. A full sink refuses it like any batch: the
+        // `Lost` that the next batch begins with then says the same (time
+        // goes on from that batch, earlier than before).
+        if let Some(sink) = &self.sink {
+            if sink.push_all(&[StreamMsg::Restart {
                 tick: sim.tick_count(),
-            }])
-        {
-            self.lost = false;
+            }]) {
+                self.lost = false;
+            } else {
+                self.lost = true;
+                self.dropped_batches += 1;
+            }
         }
         self.break_recording();
     }

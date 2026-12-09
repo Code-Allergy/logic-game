@@ -763,3 +763,40 @@ fn a_speed_a_little_over_the_clock_is_not_too_fast() {
     rig.run(4.0);
     assert_eq!(rig.feed.status(0).unwrap().mode(), SpeakerMode::Playing);
 }
+
+/// Messages that arrive while a channel fades out after an underrun
+/// (`Then::Rebuffer`) go on the tape when the fade ends; they are not left
+/// in `held` (to be replayed stale at a later restart, or to fill it).
+#[test]
+fn messages_during_an_underrun_fade_are_applied_not_left_held() {
+    let cfg = one_bit();
+    let mut ch = Channel::new(cfg, 1000.0, 0.01, 0);
+    ch.mode = Mode::Playing;
+    ch.gain = 1.0;
+    ch.gain_target = 1.0;
+    // The queue ran dry: fade out, then buffer again (same timeline).
+    ch.fade_to(Then::Rebuffer);
+    ch.message(
+        StreamMsg::Event {
+            stream: 0,
+            tick: 5,
+            value: 1,
+        },
+        0,
+        0,
+    );
+    ch.message(StreamMsg::Mark { tick: 100 }, 0, 0);
+    let mut f = 0;
+    while ch.mode == Mode::Fading && f < 10_000 {
+        ch.frame(0, f);
+        f += 1;
+    }
+    assert_eq!(ch.mode, Mode::Buffering);
+    assert!(ch.held.is_empty(), "left in held: {:?}", ch.held);
+    assert_eq!(ch.mark_tick, 100, "the mark never reached the channel");
+    assert_eq!(
+        ch.tape.level,
+        cfg.amplitude(1),
+        "the event never reached the tape"
+    );
+}
