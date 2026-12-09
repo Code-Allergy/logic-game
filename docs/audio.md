@@ -766,6 +766,14 @@ refill, which now happens while it still plays, so each source plays a
 snapshot of it (a ring of four, no per-period allocation). `window.__gqEarly`
 overrides the constant, for measuring.
 
+The early deadline is kept on the audio clock, not the wall clock: while the
+context is not running (suspended until the first user gesture, or by the
+browser) its clock stands still and no early refill runs, or each one would
+queue silence ahead of it that later sounds wait behind (about 0.8 s after
+3 s suspended, growing with the wait). `scripts/web-audio-early-check.js`
+checks both: the queue at a refill with and without the early refill, and
+the cursor against a suspended clock.
+
 Measured with `scripts/web-audio-underruns.js` (headless Chromium, software
 rendering; a late buffer is one scheduled behind the context clock):
 

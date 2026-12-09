@@ -54,11 +54,10 @@
   var add = proto.addEventListener;
   proto.addEventListener = function (type, fn, opts) {
     if (type !== 'ended' || typeof fn !== 'function') return add.call(this, type, fn, opts);
-    var fired = false;
     var self = this;
     var once = function (ev) {
-      if (fired) return;
-      fired = true;
+      if (once.done) return;
+      once.done = true;
       return fn.call(self, ev);
     };
     listeners.set(this, once);
@@ -73,9 +72,31 @@
     if (once && buf && early > 0) {
       var period = buf.length / buf.sampleRate;
       var lead = Math.min(early, 1) * period;
-      var wait = (when || 0) - this.context.currentTime + period - lead;
-      setTimeout(function () { once(new Event('ended')); }, Math.max(0, wait * 1000));
+      dueOnAudioClock(this.context, once, (when || 0) + period - lead);
     }
     return r;
   };
+
+  // Call `once` when the audio clock reaches `due`. The deadline is checked
+  // against the audio clock, not the wall clock: while the context is not
+  // running (suspended until a user gesture, or by the browser) its clock
+  // stands still, and refilling on wall-clock time would queue silence
+  // ahead of it, which every later sound would wait behind.
+  function dueOnAudioClock(ctx, once, due) {
+    function check() {
+      if (once.done) return;
+      if (ctx.state !== 'running') {
+        if (ctx.state !== 'closed') ctx.addEventListener('statechange', check, { once: true });
+        return;
+      }
+      var left = due - ctx.currentTime;
+      if (left > 0.001) {
+        setTimeout(check, left * 1000);
+        return;
+      }
+      once(new Event('ended'));
+    }
+    // Never from inside `start`: the refill it runs schedules again.
+    setTimeout(check, 0);
+  }
 })(typeof window.__gqEarly === 'number' ? window.__gqEarly : @EARLY@);
