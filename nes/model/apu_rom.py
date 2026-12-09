@@ -46,7 +46,7 @@ def script(seed, frames):
         ev.append((gap, addr, val))
 
     w(3000, 0x4017, 0x00)
-    w(4, 0x4015, 0x03)
+    w(4, 0x4015, 0x0F)
     for f in range(frames):
         frame_gap = 29780 + r.choice((0, 0, 1, -1, 2, r.randint(-300, 300)))
         # a note on each channel, with small gaps between the writes
@@ -63,15 +63,20 @@ def script(seed, frames):
                 period = r.choice((r.randrange(2048), r.randrange(8, 600), r.randrange(8, 100), 0x7FF, 7, 8))
                 w(r.randint(2, 30), ch + 2, period & 0xFF)
                 w(r.randint(2, 30), ch + 3, r.randrange(32) << 3 | period >> 8)
-        # the triangle's and noise length counters ($4015 sees them)
-        if r.random() < 0.3:
-            w(r.randint(2, 30), 0x4008, r.choice((0x00, 0x80, 0xFF)))
-            w(r.randint(2, 30), 0x400B, r.randrange(256))
-        if r.random() < 0.3:
-            w(r.randint(2, 30), 0x400C, r.choice((0x00, 0x20, 0x30)))
+        # the triangle: control and linear reload, period, length load (which also
+        # sets the linear counter's reload flag)
+        if r.random() < 0.45:
+            w(r.randint(2, 30), 0x4008, r.choice((0x00, 0x80, 0xFF, 0x40 | r.randrange(128), r.randrange(256))))
+            tp = r.choice((r.randrange(2048), r.randrange(2, 200), r.randrange(0, 8)))
+            w(r.randint(2, 30), 0x400A, tp & 0xFF)
+            w(r.randint(2, 30), 0x400B, r.randrange(32) << 3 | tp >> 8)
+        # the noise channel: envelope, mode and period, length load
+        if r.random() < 0.45:
+            w(r.randint(2, 30), 0x400C, r.choice((0x00, 0x20, 0x30, 0x1F, r.randrange(64))))
+            w(r.randint(2, 30), 0x400E, r.randrange(256) & 0x8F)
             w(r.randint(2, 30), 0x400F, r.randrange(256))
         if r.random() < 0.25:
-            w(r.randint(1, 40), 0x4015, r.choice((0x00, 0x01, 0x02, 0x03, 0x0F, 0x1F, 0x0C)))
+            w(r.randint(1, 40), 0x4015, r.choice((0x00, 0x01, 0x02, 0x03, 0x0F, 0x1F, 0x0C, 0x04, 0x08)))
         if r.random() < 0.15:
             w(r.randint(1, 40), 0x4017, r.choice((0x00, 0x40, 0x80, 0xC0)))
         # writes aimed at the frame clocks: a $4017 write then a length/sweep write a
@@ -79,7 +84,7 @@ def script(seed, frames):
         if r.random() < 0.1:
             w(r.randint(1, 8), 0x4017, r.choice((0x80, 0xC0, 0x00)))
             w(r.randint(1, 8), 0x4003, r.randrange(256))
-        w(max(1, frame_gap - 600), 0x4015, 0x03 if r.random() < 0.9 else 0x00)
+        w(max(1, frame_gap - 600), 0x4015, 0x0F if r.random() < 0.9 else 0x00)
     return ev
 
 

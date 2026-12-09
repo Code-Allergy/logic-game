@@ -129,7 +129,8 @@ def main():
     rtl = [(t, v) for t, v in rtl if not (t <= 1 and v == 0)]
     skew = LEAD
     expect = [(3 * (c + skew) + 3, v) for c, v in model]
-    got = rtl
+    # the console ran a few ticks past the model's last cycle
+    got = [(t, v) for t, v in rtl if t <= 3 * (a.cycles + skew) + 3]
     n = min(len(expect), len(got))
     for i in range(n):
         if expect[i] != got[i]:
