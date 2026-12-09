@@ -1502,6 +1502,11 @@ impl Group<'_> {
             Some(Value::String(l)) if source::valid_name(&l) => Some(l),
             Some(_) => return err("\"label\" must be a name: letters, digits and '_'"),
         };
+        // One name for several parts that are not a whole array would label
+        // them all alike.
+        if label.is_some() && ids.len() > 1 && !is_array {
+            return err("\"label\" names one part or a whole array, not a range of one");
+        }
         let at = match params.shift_remove("at") {
             None => None,
             Some(Value::Array(p)) if ids.len() == 1 && p.len() == 2 => {

@@ -768,3 +768,41 @@ fn array_elements_with_other_pin_names_are_not_one_array() {
     let e = refused(&other, json!({"ops": [{"wire": [["x", "arr[1].B"]]}]}));
     assert!(e.contains("no node \"arr\""), "{e}");
 }
+
+/// A label on a range of an array would name every element alike; it is
+/// refused, while the whole array and one element are relabelled.
+#[test]
+fn a_label_for_part_of_an_array_is_refused() {
+    let (ws, _) = edit(
+        &empty(),
+        json!({"ops": [{"add": [{"name": "n", "type": "Not", "count": 4}]}]}),
+    );
+    let e = refused(
+        &ws,
+        json!({"ops": [{"set": [{"part": "n[1..3]", "label": "inv"}]}]}),
+    );
+    assert!(e.contains("not a range"), "{e}");
+    let (one, _) = edit(
+        &ws,
+        json!({"ops": [{"set": [{"part": "n[1]", "label": "inv"}]}]}),
+    );
+    let labels: Vec<_> = one
+        .root
+        .nodes
+        .iter()
+        .filter_map(|n| n.label.clone())
+        .collect();
+    assert!(labels.iter().any(|l| l == "inv"), "{labels:?}");
+    let (all, _) = edit(
+        &ws,
+        json!({"ops": [{"set": [{"part": "n", "label": "inv"}]}]}),
+    );
+    let mut labels: Vec<_> = all
+        .root
+        .nodes
+        .iter()
+        .filter_map(|n| n.label.clone())
+        .collect();
+    labels.sort();
+    assert_eq!(labels, ["inv[0]", "inv[1]", "inv[2]", "inv[3]"]);
+}
