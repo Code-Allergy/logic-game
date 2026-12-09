@@ -31,10 +31,18 @@ class Machine:
         self.ram = bytearray(0x800)
         self.wram = bytearray(0x2000)
         self.apu = Apu()
+        # The console's power-on: the reset holds for the first CPU-clock
+        # tick (the APU is reset in it), so the APU is one cycle old at the
+        # CPU's cycle 0, the first of its reset sequence.
+        self.apu.reset()
+        self.apu.cycles = 1
         self.writes = []          # (cycle, addr, data) of writes to $4000-$4017
         self.vbl = False
         self.open_bus = 0
         self.cycle = 0
+        self.record_mix = False   # keep `events`: (cycle, mixer value) changes
+        self.events = []
+        self._mix = 0
         self.cpu = Cpu(self.read, self.write)
         self.cpu.on_cycle = self.start_cycle
         self.cpu.reset()
@@ -66,8 +74,7 @@ class Machine:
             v = self.prg[(a - 0x8000) % len(self.prg)]
         if apu_read is None:
             self.open_bus = v      # a $4015 read does not drive the data bus
-        self.apu.cycle(None, apu_read)
-        self.cycle += 1
+        self._apu(None, apu_read)
         return v
 
     def write(self, a, d):
@@ -80,7 +87,13 @@ class Machine:
             w = (a, d)
         elif 0x6000 <= a < 0x8000:
             self.wram[a - 0x6000] = d
-        self.apu.cycle(w, None)
+        self._apu(w, None)
+
+    def _apu(self, w, r):
+        self.apu.cycle(w, r)
+        if self.record_mix and self.apu.out != self._mix:
+            self._mix = self.apu.out
+            self.events.append((self.cycle, self._mix))
         self.cycle += 1
 
 

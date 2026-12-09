@@ -57,54 +57,81 @@ module apu_len (input clk, input ce, input res, input half, input load, input [4
   end
 endmodule
 
-// A pulse channel: envelope (quarter-frame clock), sweep (half-frame
-// clock), the timer on the APU cycle, the duty sequencer and its length
-// counter. `w0`-`w3` are writes of its four registers, `d` their data.
+// A pulse channel's envelope (quarter-frame clock): the decay counter and
+// its divider; `start` is the $4003 write, `loop` the length halt flag.
+module apu_env (input clk, input ce, input quarter, input start, input loop, input cnst,
+                input [3:0] vol, output [3:0] out);
+  reg [3:0] div, decay;
+  reg pending;
+  wire zero = div == 4'd0;
+  assign out = cnst ? vol : decay;
+  always @(posedge clk) if (ce) begin
+    pending <= start ? 1'b1 : quarter ? 1'b0 : pending;
+    if (quarter) begin
+      div <= (pending | zero) ? vol : div - 4'd1;
+      decay <= pending ? 4'd15 : (zero & (decay != 4'd0)) ? decay - 4'd1
+             : (zero & loop) ? 4'd15 : decay;
+    end
+  end
+endmodule
+
+// A pulse channel's sweep unit (half-frame clock), writes of its register
+// ($4001 / $4005) included. `period` is the channel's timer period; the
+// unit gives the period the sweep leaves it with (`next`, the current one
+// unless the sweep applies) and whether it mutes the channel. `ones`: pulse 1
+// negates by ones' complement, pulse 2 by two's.
+module apu_sweep (input clk, input ce, input half, input w1, input [7:0] d, input ones,
+                  input [10:0] period, output [10:0] next, output muted);
+  reg en, neg, reload;
+  reg [2:0] speriod, shift, div;
+  wire [10:0] delta = period >> shift;
+  wire [11:0] target = neg ? {1'b0, period} - {1'b0, delta} - {11'd0, ones}
+                           : {1'b0, period} + {1'b0, delta};
+  assign muted = (period < 11'd8) | (~neg & target[11]);
+  wire zero = div == 3'd0;
+  assign next = (half & zero & en & (shift != 3'd0) & ~muted) ? target[10:0] : period;
+  always @(posedge clk) if (ce) begin
+    if (w1) begin en <= d[7]; speriod <= d[6:4]; neg <= d[3]; shift <= d[2:0]; end
+    reload <= w1 ? 1'b1 : (half & (zero | reload)) ? 1'b0 : reload;
+    if (half) div <= (zero | reload) ? speriod : div - 3'd1;
+  end
+endmodule
+
+// A pulse channel: envelope, sweep, the timer on the APU cycle, the duty
+// sequencer and its length counter. `w0`-`w3` are writes of its four
+// registers, `d` their data.
 module apu_pulse (input clk, input ce, input res, input ones, input phase, input quarter,
                   input half, input w0, input w1, input w2, input w3, input [7:0] d,
                   input en_we, input en_d, output [3:0] out, output nz);
   reg [1:0] duty;
-  reg cnst, sw_en, sw_neg, sw_reload, env_start;
-  reg [3:0] vol, env_div, env_decay;
-  reg [2:0] sw_period, sw_shift, sw_div, step;
+  reg cnst;
+  reg [3:0] vol;
+  reg [2:0] step;
   reg [10:0] period, timer;
-  wire halt;
+  wire halt, muted;
+  wire [10:0] period_s;
+  wire [3:0] volume;
   apu_len len (.clk(clk), .ce(ce), .res(res), .half(half), .load(w3), .idx(d[7:3]),
                .halt_we(w0), .halt_d(d[5]), .en_we(en_we), .en_d(en_d), .nz(nz), .halt(halt));
-  // Sweep unit: the target period and the mute.
-  wire [10:0] delta = period >> sw_shift;
-  wire [11:0] target = sw_neg ? {1'b0, period} - {1'b0, delta} - {11'd0, ones}
-                              : {1'b0, period} + {1'b0, delta};
-  wire muted = (period < 11'd8) | (~sw_neg & target[11]);
-  wire sw_apply = half & (sw_div == 3'd0) & sw_en & (sw_shift != 3'd0) & ~muted;
-  wire [10:0] period_s = sw_apply ? target[10:0] : period;
-  // Envelope.
-  wire env_zero = env_div == 4'd0;
-  // Duty sequencer: the output bit of {duty, step}.
+  apu_sweep sweep (.clk(clk), .ce(ce), .half(half), .w1(w1), .d(d), .ones(ones), .period(period),
+                   .next(period_s), .muted(muted));
+  apu_env env (.clk(clk), .ce(ce), .quarter(quarter), .start(w3), .loop(halt), .cnst(cnst),
+               .vol(vol), .out(volume));
+  // Duty sequencer: the output bit of {duty, step} (the step counts down).
   reg seq;
   always @* case (duty)
-    2'd0: seq = step == 3'd0;
-    2'd1: seq = step <= 3'd1;
-    2'd2: seq = step <= 3'd3;
-    default: seq = step >= 3'd2;
+    2'd0: seq = step == 3'd7;
+    2'd1: seq = step >= 3'd6;
+    2'd2: seq = step >= 3'd4;
+    default: seq = step <= 3'd5;
   endcase
-  assign out = (seq & nz & ~muted) ? (cnst ? vol : env_decay) : 4'd0;
+  assign out = (seq & nz & ~muted) ? volume : 4'd0;
+  wire tick = phase & (timer == 11'd0);
   always @(posedge clk) if (ce) begin
     if (w0) begin duty <= d[7:6]; cnst <= d[4]; vol <= d[3:0]; end
-    if (w1) begin
-      sw_en <= d[7]; sw_period <= d[6:4]; sw_neg <= d[3]; sw_shift <= d[2:0];
-    end
-    sw_reload <= w1 ? 1'b1 : (half & ((sw_div == 3'd0) | sw_reload)) ? 1'b0 : sw_reload;
-    if (half) sw_div <= ((sw_div == 3'd0) | sw_reload) ? sw_period : sw_div - 3'd1;
     period <= {w3 ? d[2:0] : period_s[10:8], w2 ? d : period_s[7:0]};
     if (phase) timer <= (timer == 11'd0) ? period : timer - 11'd1;
-    step <= w3 ? 3'd0 : (phase & (timer == 11'd0)) ? step - 3'd1 : step;
-    env_start <= w3 ? 1'b1 : quarter ? 1'b0 : env_start;
-    if (quarter) begin
-      env_div <= env_start ? vol : env_zero ? vol : env_div - 4'd1;
-      env_decay <= env_start ? 4'd15 : (env_zero & (env_decay != 4'd0)) ? env_decay - 4'd1
-                 : (env_zero & halt) ? 4'd15 : env_decay;
-    end
+    step <= w3 ? 3'd0 : tick ? step - 3'd1 : step;
   end
 endmodule
 
