@@ -7,7 +7,8 @@
 //! mapper), `cart_mbc1`, `cart_mbc3` (without its clock) and `cart_mbc5`.
 //! Each holds the image in `rom` (an 8-bit `Rom`; the MBC chips have 1 MiB
 //! there and the next MiB in `rom_hi`) and its sizes in the one-word ROMs
-//! `rom_mask` (ROM banks − 1) and `ram_mask` (8 KiB RAM banks − 1).
+//! `rom_mask` (ROM banks − 1) and `ram_mask` (8 KiB RAM banks − 1, or
+//! [`NO_RAM`]).
 //! Inserting a ROM:
 //!
 //! - checks the header (see [`parse`]): the Nintendo logo that every
@@ -391,6 +392,16 @@ fn set_rom(doc: &mut CircuitDocument, label: &str, words: Vec<u64>) {
     }
 }
 
+/// `ram_mask` for a cartridge without RAM: bit 7, which the mappers
+/// (`gb/rtl/mbc.v`) read as "no RAM", so $A000-$BFFF answers $FF even
+/// when the program enables RAM.
+const NO_RAM: u64 = 0x80;
+
+/// `ram_mask` for `banks` 8 KiB RAM banks (as `cartridge.py`'s `ram_mask`).
+fn ram_mask(banks: usize) -> u64 {
+    if banks == 0 { NO_RAM } else { banks as u64 - 1 }
+}
+
 fn words(bytes: &[u8]) -> Vec<u64> {
     bytes.iter().map(|&b| u64::from(b)).collect()
 }
@@ -422,7 +433,7 @@ pub fn insert(
                 words(&rom.image[..split]),
                 words(&rom.image[split..]),
                 rom.banks as u64 - 1,
-                rom.ram_banks.max(1) as u64 - 1,
+                ram_mask(rom.ram_banks),
             )
         } else {
             (Vec::new(), Vec::new(), 1, 0)
@@ -646,11 +657,64 @@ mod tests {
             .unwrap();
         assert_eq!(rom_words(mbc1, "rom_mask"), vec![3]);
         assert_eq!(rom_words(mbc1, "ram_mask"), vec![0]);
+        // No RAM: bit 7.
+        let rom = parse(&image(0x01, 1, 0, 4 * BANK)).unwrap();
+        let ins = insert(&c, &lib, &rom, "none.gb").unwrap();
+        let mbc1 = ins
+            .definitions
+            .iter()
+            .find(|d| d.name == "cart_mbc1")
+            .unwrap();
+        assert_eq!(rom_words(mbc1, "ram_mask"), vec![NO_RAM]);
         assert!(rom_words(mbc1, "rom_hi").is_empty());
         let rom = parse(&image(0x10, 2, 3, 8 * BANK)).unwrap();
         assert_eq!(rom.chip, "cart_mbc3");
         let ins = insert(&c, &lib, &rom, "clock.gb").unwrap();
         assert!(ins.summary.contains("real-time clock"), "{}", ins.summary);
+    }
+
+    /// A mapper cartridge whose header has no RAM answers $FF at $A000
+    /// with RAM enabled, and keeps nothing written there; with one bank,
+    /// the byte is kept.
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn a_cartridge_without_ram_reads_ff_where_the_ram_would_be() {
+        use crate::mcp::batch::Place;
+        use crate::mcp::rig::Rig;
+        use crate::mcp::run::{self, RunState};
+
+        let ws = gb();
+        let c = console(&ws);
+        let lib = library(&ws);
+        for (kind, ram, mapper) in [
+            (0x01, 0, "cart_mbc1"),
+            (0x03, 2, "cart_mbc1"),
+            (0x11, 0, "cart_mbc3"),
+            (0x13, 2, "cart_mbc3"),
+            (0x19, 0, "cart_mbc5"),
+            (0x1A, 2, "cart_mbc5"),
+        ] {
+            let rom = parse(&image(kind, 1, ram, 4 * BANK)).unwrap();
+            let ins = insert(&c, &lib, &rom, "t.gb").unwrap();
+            let cart = ins.definitions.iter().find(|d| d.name == mapper).unwrap();
+            let mut chip = WorkspaceDocument::new((**cart).clone());
+            chip.definitions = ws.definitions.clone();
+            chip.definitions.remove(&cart.id);
+            // Enable RAM ($0A to $0000), write $42 to $A000, read it back.
+            let script = serde_json::json!({"steps": [
+                {"set": {"res": 1}}, {"ticks": 1}, {"set": {"res": 0}},
+                {"set": {"a": 0, "d": 10, "wr": 1}}, {"ticks": 1}, {"set": {"wr": 0}},
+                {"set": {"a": 0xA000, "d": 0x42, "wr": 1}}, {"ticks": 1},
+                {"set": {"wr": 0, "d": 0}}, {"ticks": 1},
+                {"expect": {"q": if ram == 0 { 0xFF } else { 0x42 }}}
+            ]});
+            let serde_json::Value::Object(script) = script else {
+                unreachable!()
+            };
+            let mut state = RunState::new(Rig::build(&chip, Place::Root).unwrap());
+            let out = run::run(&mut state, &script).unwrap();
+            assert!(!out.failed, "{mapper} with RAM code {ram}: {}", out.text);
+        }
     }
 
     #[test]

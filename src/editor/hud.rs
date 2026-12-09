@@ -1148,6 +1148,13 @@ pub fn signals_card_system(
                 {
                     toggle_collapsed = true;
                 }
+                if ui
+                    .small_button("Waves")
+                    .on_hover_text("Open the waveform viewer")
+                    .clicked()
+                {
+                    state.waves_open = !state.waves_open;
+                }
                 ui.label(
                     egui::RichText::new("live")
                         .monospace()

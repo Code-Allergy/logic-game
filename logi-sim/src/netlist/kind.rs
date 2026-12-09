@@ -38,6 +38,33 @@ pub enum ScreenMode {
     Scan,
 }
 
+/// Widest speaker sample, in bits.
+pub const MAX_SPEAKER_WIDTH: u8 = 16;
+
+/// Smallest and largest speaker ring, in address bits (the ring holds
+/// `2^ring_bits` events; its memory has one more word, see
+/// [`NodeKind::Speaker`]).
+pub const MIN_RING_BITS: u8 = 4;
+pub const MAX_RING_BITS: u8 = MAX_ADDR_BITS - 1;
+
+/// Bits of a speaker's event word that hold the value; the tick is above.
+pub const SPEAKER_TICK_SHIFT: u32 = 24;
+
+/// Bits of a speaker's tick counter (2^40 ticks is 57 hours of a 5.4 MHz
+/// clock); the counter wraps.
+pub const SPEAKER_TICK_BITS: u8 = 40;
+
+/// Where a [`NodeKind::Speaker`] writes its events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
+pub enum SpeakerMode {
+    /// Pins: `value(w) →`. An event on every tick whose value differs from
+    /// the previous tick's (the first tick compares with 0).
+    Level,
+    /// Pins: `value(w), strobe(1) →`. An event on every tick `strobe` is 1.
+    Strobe,
+}
+
 /// Pin widths of one node: one entry per input pin and per output pin.
 pub type PinWidths = SmallVec<[u8; 4]>;
 
@@ -200,6 +227,24 @@ pub enum NodeKind {
         y_bits: u8,
         w: u8,
     },
+    /// A speaker: logs the values of its input as events a host turns into
+    /// sound. No outputs. Pins: see [`SpeakerMode`].
+    ///
+    /// The node owns one memory of `2^(ring_bits + 1)` words of 64 bits.
+    /// Words `0 .. 2^ring_bits` are a ring of events, `tick << 24 |
+    /// value` (`value` has `w <= 16` bits; `tick` is the simulation's tick
+    /// count while the value was on the pin, modulo 2^40). Word
+    /// `2^ring_bits` is the number of events written so far, modulo 2^32:
+    /// event number `n` is at word `n mod 2^ring_bits`, so a reader that
+    /// saw `n0` and now sees `n1` finds the events `n0 .. n1` there as long
+    /// as `n1 - n0 <= 2^ring_bits`. The event of a tick is committed at the
+    /// start of the next tick. The node's one state word is `prev | tick
+    /// << 16` (`prev` is the last value in `Level` mode, 0 in `Strobe`).
+    Speaker {
+        mode: SpeakerMode,
+        w: u8,
+        ring_bits: u8,
+    },
 }
 
 /// Which pins of a node form combinational (same-tick) dependencies.
@@ -230,6 +275,7 @@ impl NodeKind {
                 | NodeKind::Ram { .. }
                 | NodeKind::Ram2 { .. }
                 | NodeKind::Screen { .. }
+                | NodeKind::Speaker { .. }
         )
     }
 
@@ -239,7 +285,8 @@ impl NodeKind {
             NodeKind::Delay { .. }
             | NodeKind::Register { .. }
             | NodeKind::SrLatch
-            | NodeKind::Screen { .. } => CombDeps::None,
+            | NodeKind::Screen { .. }
+            | NodeKind::Speaker { .. } => CombDeps::None,
             NodeKind::Ram { .. } => CombDeps::Pins(&[0]),
             NodeKind::Ram2 { .. } => CombDeps::Diagonal { first: 3 },
             NodeKind::Instance(def) => CombDeps::Instance(*def),
@@ -301,6 +348,10 @@ impl NodeKind {
                 ScreenMode::Pixel => p(&[*x_bits, *y_bits, *w, 1, 1], &[]),
                 ScreenMode::Memory => p(&[x_bits + y_bits, 1, *w], &[]),
                 ScreenMode::Scan => p(&[*w, 1, 1], &[]),
+            },
+            Speaker { mode, w, .. } => match mode {
+                SpeakerMode::Level => p(&[*w], &[]),
+                SpeakerMode::Strobe => p(&[*w, 1], &[]),
             },
         }
     }
@@ -415,6 +466,16 @@ impl NodeKind {
                     (1..=MAX_SCREEN_BITS).contains(x_bits)
                         && (1..=MAX_SCREEN_BITS).contains(y_bits),
                     "screen sides must be 1..=8 address bits",
+                )
+            }
+            Speaker { w, ring_bits, .. } => {
+                need(
+                    (1..=MAX_SPEAKER_WIDTH).contains(w),
+                    "speaker width must be 1..=16",
+                )?;
+                need(
+                    (MIN_RING_BITS..=MAX_RING_BITS).contains(ring_bits),
+                    "speaker ring must be 4..=19 address bits",
                 )
             }
             SrLatch | Instance(_) => Ok(()),

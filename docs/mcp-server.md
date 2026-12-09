@@ -147,7 +147,7 @@ indices and bit ranges are those of version 6 references
 
 ## Tools
 
-Seven tools in the first stage. Each takes its bulk argument inline or as
+Eight tools in the first stage. Each takes its bulk argument inline or as
 `file`.
 
 | Tool | Tier | Milestone | Does |
@@ -158,6 +158,7 @@ Seven tools in the first stage. Each takes its bulk argument inline or as
 | `test` | document | 2 | Run stored tests of one chip or the whole workspace |
 | `run` | document | 2 | Run an experiment script on a private simulation |
 | `import_rtl` | document | 3 | Verilog or Yosys JSON into chips |
+| `record_audio` | document | – | Run a circuit's Speaker parts on a private simulation and write what they play as a WAV file |
 | `transport` | app | 4 | Drive the simulation the editor shows |
 | `app` | app | 4, stage 2 | `state`: what the editor shows, as text. Stage 2: screenshots, actions, input |
 
@@ -529,6 +530,22 @@ VCD's times never go back).
 script asks for more, up to 1,000,000,000), records at most 5,000,000
 rows, and reads memory files up to 64 MB. File paths are used as given,
 relative to the server's working directory.
+
+### `record_audio`
+
+`{"seconds": 4, "out": "tune.wav"}` (or `"ticks"`; `"circuit"` names a
+chip, `"tick_rate"` is what a tick is, in Hz, for a speaker that follows
+the transport, 1000 by default). Builds the circuit on a private
+simulation, runs it from power-on for that much simulated time, as fast
+as it goes, reads what every Speaker part logged (inside chips too),
+renders it at exactly real speed (the synthesis of the game's live sound:
+`docs/audio.md`, "Speakers") and writes it as a stereo 16-bit 44.1 kHz WAV.
+The answer says how many events each speaker logged and how the sound
+measures: peak and RMS in dBFS, the DC offset, and the strongest line of
+its first, middle and last third as a frequency and a note name. It is
+the check for a tune or a tone without listening: the music box's notes
+are in the numbers. The same recording is what the game's Record button
+makes. The file is deterministic.
 
 ### `import_rtl` (milestone 3)
 

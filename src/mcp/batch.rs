@@ -760,7 +760,8 @@ fn as_name(label: &str) -> Option<String> {
 
 /// Name the parts of `doc`: by label where the label is a name
 /// (letters, digits, `_`) that only one part has, as arrays where parts
-/// are labelled `base[0]`, `base[1]`, ... and have the same pins, by the
+/// are labelled `base[0]`, `base[1]`, ... and have the same pins (as wide
+/// and named alike), by the
 /// label made a name ([`as_name`]) where that is free, and always by
 /// short id.
 pub fn names_of(doc: &CircuitDocument, library: &CircuitLibrary) -> Names {
@@ -838,8 +839,14 @@ pub fn names_of(doc: &CircuitDocument, library: &CircuitLibrary) -> Names {
     for (base, elements) in arrays {
         let last = *elements.keys().next_back().expect("an array has elements");
         let first = *elements.values().next().expect("an array has elements");
+        // One array shares the first element's pins, by width and by name:
+        // an element whose chip names its pins otherwise is not one of
+        // them (a pin named on it would resolve to another of its pins).
         let pins = library.pins(&first.kind);
-        let alike = elements.values().all(|n| library.pins(&n.kind) == pins);
+        let names = library.pin_names(&first.kind);
+        let alike = elements
+            .values()
+            .all(|n| library.pins(&n.kind) == pins && library.pin_names(&n.kind) == names);
         if last >= MAX_ARRAY || !alike || table.contains_key(base) || ambiguous.contains(base) {
             continue;
         }
@@ -1495,6 +1502,11 @@ impl Group<'_> {
             Some(Value::String(l)) if source::valid_name(&l) => Some(l),
             Some(_) => return err("\"label\" must be a name: letters, digits and '_'"),
         };
+        // One name for several parts that are not a whole array would label
+        // them all alike.
+        if label.is_some() && ids.len() > 1 && !is_array {
+            return err("\"label\" names one part or a whole array, not a range of one");
+        }
         let at = match params.shift_remove("at") {
             None => None,
             Some(Value::Array(p)) if ids.len() == 1 && p.len() == 2 => {
@@ -1940,7 +1952,7 @@ impl Group<'_> {
             }
             let def_id = self.gate_chip(&kind)?;
             let chip = Arc::clone(&self.library.definitions[&def_id]);
-            let (in_map, out_map) = chips::pin_maps(&kind, &chip);
+            let (in_map, out_map) = chips::pin_maps(&kind, &chip).map_err(SourceError)?;
             for wire in &mut self.doc.wires {
                 if wire.to.node == id {
                     wire.to.pin = in_map.get(usize::from(wire.to.pin)).copied().unwrap_or(0);

@@ -19,9 +19,39 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::compile::{CompileError, Options};
-use crate::engine::{Clock, EngineEvent, LocalEngine, MemProbe, Probe, ProbeFrame, Rate};
+use crate::engine::{
+    Clock, EngineEvent, LocalEngine, MemProbe, Probe, ProbeFrame, Rate, Watch, WaveSnapshot,
+};
 use crate::netlist::{Design, NodeId};
 use crate::sim::SimOptions;
+use crate::stream::{
+    DEFAULT_RING_RECORDS, Recording, SharedRecording, StreamMsg, StreamProbe, StreamRing,
+};
+
+/// The wire format's version: bump it when a message changes.
+pub const PROTOCOL_VERSION: u32 = 3;
+
+/// Identifies the simulator sources this build was made from (a hash of
+/// `logi-sim/src`, taken by its build script). The page and the worker are
+/// separate files, so a page can meet a worker of another deploy (a cached
+/// one): they must agree on this as well as on [`PROTOCOL_VERSION`].
+pub const BUILD_ID: &str = env!("LOGI_SIM_SRC_HASH");
+
+/// Whether a worker that reports `version` and `build` can be used by this
+/// build. `Err` says why not.
+pub fn check_compatible(version: u32, build: &str) -> Result<(), String> {
+    if version != PROTOCOL_VERSION {
+        Err(format!(
+            "the worker speaks protocol {version}, this page {PROTOCOL_VERSION}"
+        ))
+    } else if build != BUILD_ID {
+        Err(format!(
+            "the worker is build {build}, this page is build {BUILD_ID}"
+        ))
+    } else {
+        Ok(())
+    }
+}
 
 /// Page to worker.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,12 +71,50 @@ pub enum ToWorker {
         epoch: u32,
         probes: Vec<Probe>,
         mem_probes: Vec<MemProbe>,
+        /// The nets to record value changes of (`EngineCore::set_watches`);
+        /// part of the same message so that a frame's epoch covers them.
+        watches: Vec<Watch>,
     },
+    /// Forget the recorded traces (the watches stay).
+    ClearWaves,
     /// Fresh copies of the probed memories at the next frame (once per
     /// drawn frame).
     RequestMems,
     /// The reader used frame `seq`.
     Ack(u64),
+    /// The speakers to read out (see [`crate::stream`]), in stream order.
+    StreamProbes(Vec<StreamProbe>),
+    /// Whether to send the speakers' events ([`FromWorker::Stream`]).
+    StreamSink(bool),
+    /// Record the speakers' events for `ticks` ticks from now on (as
+    /// fast as the simulation goes) and send them as
+    /// [`FromWorker::Recorded`]; `None` stops.
+    StreamRecord(Option<RecordSpec>),
+    /// The reader took stream batch `seq` (and all before it).
+    StreamAck(u64),
+}
+
+/// What to record ([`ToWorker::StreamRecord`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordSpec {
+    pub ticks: u64,
+    /// See [`Recording::max_events`].
+    pub max_events: usize,
+}
+
+/// A batch of stream messages, numbered to be acknowledged.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamBatch {
+    pub seq: u64,
+    pub msgs: Vec<StreamMsg>,
+}
+
+/// A recording's progress: its header and the events recorded since the
+/// last update (`events` continue at index `offset`; 0 starts over).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordedUpdate {
+    pub header: Recording,
+    pub offset: usize,
 }
 
 /// A probed memory in a frame.
@@ -57,6 +125,14 @@ pub enum MemUpdate {
     /// The same contents as in the last frame that carried them.
     Unchanged,
     Data(Vec<u64>),
+}
+
+/// The recorded waves in a frame.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum WaveUpdate {
+    /// The same snapshot as in the last frame that carried one.
+    Unchanged,
+    Data(WaveSnapshot),
 }
 
 /// The wire form of a [`ProbeFrame`].
@@ -70,17 +146,25 @@ pub struct WireFrame {
     pub values: Vec<u64>,
     pub present: Vec<bool>,
     pub mems: Vec<MemUpdate>,
+    pub waves: WaveUpdate,
 }
 
 /// Worker to page.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum FromWorker {
-    /// The worker runs; `jit` is whether it can run generated code.
+    /// The worker runs; `jit` is whether it can run generated code. Its
+    /// `version` and `build` are checked with [`check_compatible`].
     Ready {
         jit: bool,
+        version: u32,
+        build: String,
     },
     Event(WireEvent),
     Frame(WireFrame),
+    /// The speakers' events since the last batch, in order.
+    Stream(StreamBatch),
+    /// A recording's progress (`header.events` holds the new events).
+    Recorded(RecordedUpdate),
 }
 
 /// [`EngineEvent`] on the wire.
@@ -159,7 +243,14 @@ pub struct FrameReceiver {
 impl FrameReceiver {
     /// The probe list the app uses now (see [`ToWorker::SetProbes`]):
     /// frames of another epoch are dropped.
+    ///
+    /// The frame shown so far was built for the old list: it goes, so that
+    /// nothing reads the old probes' values at the new indices. (Until the
+    /// first frame of the new epoch arrives the frame is empty.)
     pub fn set_epoch(&mut self, epoch: u32) {
+        if epoch != self.epoch {
+            self.frame = ProbeFrame::default();
+        }
         self.epoch = epoch;
     }
 
@@ -174,8 +265,12 @@ impl FrameReceiver {
         let f = &mut self.frame;
         f.revision = w.revision;
         f.tick = w.tick;
+        f.epoch = w.epoch;
         f.values = w.values;
         f.present = w.present;
+        if let WaveUpdate::Data(d) = w.waves {
+            f.waves = Arc::new(d);
+        }
         let old = std::mem::take(&mut f.mems);
         f.mems = w
             .mems
@@ -201,7 +296,6 @@ impl FrameReceiver {
 /// frame) and consumes [`FromWorker`] ones ([`Client::receive`]).
 pub struct Client {
     out: Vec<ToWorker>,
-    inputs: Vec<(NodeId, u64)>,
     rx: FrameReceiver,
     events: std::collections::VecDeque<EngineEvent>,
     epoch: u32,
@@ -210,6 +304,13 @@ pub struct Client {
     revision: u64,
     /// The worker said it runs (and whether it can run generated code).
     ready: Option<bool>,
+    /// Why the worker cannot be used (another build, or messages that do
+    /// not decode), if so.
+    incompatible: Option<String>,
+    /// Speaker events received and not yet taken.
+    stream: Vec<StreamMsg>,
+    /// Where an asked-for recording is assembled.
+    recorder: Option<SharedRecording>,
 }
 
 impl Default for Client {
@@ -222,14 +323,58 @@ impl Client {
     pub fn new() -> Self {
         Client {
             out: Vec::new(),
-            inputs: Vec::new(),
             rx: FrameReceiver::default(),
             events: Default::default(),
             epoch: 0,
             tick: 0,
             revision: 0,
             ready: None,
+            incompatible: None,
+            stream: Vec::new(),
+            recorder: None,
         }
+    }
+
+    /// The speakers to read out, in stream order.
+    pub fn set_stream_probes(&mut self, probes: Vec<StreamProbe>) {
+        self.out.retain(|m| !matches!(m, ToWorker::StreamProbes(_)));
+        self.out.push(ToWorker::StreamProbes(probes));
+    }
+
+    /// Whether the worker sends the speakers' events.
+    pub fn set_stream_sink(&mut self, on: bool) {
+        self.out.push(ToWorker::StreamSink(on));
+    }
+
+    /// Record `ticks` ticks of the speakers into `rec` (which is reset),
+    /// starting where the simulation is when the worker gets this.
+    /// `None` stops.
+    pub fn set_stream_recorder(&mut self, rec: Option<(SharedRecording, u64)>) {
+        match rec {
+            Some((rec, ticks)) => {
+                let max_events = rec.lock().map_or(0, |r| r.max_events);
+                if let Ok(mut r) = rec.lock() {
+                    *r = Recording {
+                        max_events,
+                        ..Recording::default()
+                    };
+                }
+                self.recorder = Some(rec);
+                self.out.push(ToWorker::StreamRecord(Some(RecordSpec {
+                    ticks,
+                    max_events,
+                })));
+            }
+            None => {
+                self.recorder = None;
+                self.out.push(ToWorker::StreamRecord(None));
+            }
+        }
+    }
+
+    /// The speaker events received since the last call.
+    pub fn take_stream(&mut self) -> Vec<StreamMsg> {
+        std::mem::take(&mut self.stream)
     }
 
     /// Send a design revision (a whole snapshot).
@@ -245,7 +390,12 @@ impl Client {
     /// Queued; the last value per node is sent, in one message per page
     /// frame.
     pub fn set_input(&mut self, node: NodeId, value: u64) {
-        self.inputs.push((node, value));
+        // In order with the rest: an input set before a load is applied
+        // at that load's first settle, one set after it by the next tick.
+        match self.out.last_mut() {
+            Some(ToWorker::SetInputs(v)) => v.push((node, value)),
+            _ => self.out.push(ToWorker::SetInputs(vec![(node, value)])),
+        }
     }
 
     pub fn set_rate(&mut self, rate: Rate) {
@@ -261,14 +411,25 @@ impl Client {
     }
 
     /// New probe lists. Frames built for older lists are not shown.
-    pub fn set_probes(&mut self, probes: Vec<Probe>, mem_probes: Vec<MemProbe>) {
+    pub fn set_probes(
+        &mut self,
+        probes: Vec<Probe>,
+        mem_probes: Vec<MemProbe>,
+        watches: Vec<Watch>,
+    ) {
         self.epoch += 1;
         self.rx.set_epoch(self.epoch);
         self.out.push(ToWorker::SetProbes {
             epoch: self.epoch,
             probes,
             mem_probes,
+            watches,
         });
+    }
+
+    /// Forget the recorded traces (the watches stay).
+    pub fn clear_waves(&mut self) {
+        self.out.push(ToWorker::ClearWaves);
     }
 
     pub fn request_mems(&mut self) {
@@ -285,23 +446,20 @@ impl Client {
     /// instantiated has no message handler yet, and a message that
     /// arrives then is lost.
     pub fn take_outgoing(&mut self) -> Vec<ToWorker> {
-        if self.ready.is_none() {
+        if self.ready.is_none() || self.incompatible.is_some() {
             return Vec::new();
         }
         let mut out = std::mem::take(&mut self.out);
-        if !self.inputs.is_empty() {
-            // Last value per node wins; keep first-seen order.
-            let mut seen = std::collections::HashSet::new();
-            let mut v: Vec<(NodeId, u64)> = self
-                .inputs
-                .drain(..)
-                .rev()
-                .filter(|(n, _)| seen.insert(*n))
-                .collect();
-            v.reverse();
-            // Inputs follow a load that is waiting (they apply to the
-            // program it makes), and precede nothing else that matters.
-            out.push(ToWorker::SetInputs(v));
+        // Last value per node wins within a run of inputs (first-seen
+        // order); a run stays where it was, between the messages around it.
+        for m in &mut out {
+            if let ToWorker::SetInputs(v) = m {
+                let mut seen = std::collections::HashSet::new();
+                let mut kept: Vec<(NodeId, u64)> =
+                    v.drain(..).rev().filter(|(n, _)| seen.insert(*n)).collect();
+                kept.reverse();
+                *v = kept;
+            }
         }
         out
     }
@@ -309,8 +467,35 @@ impl Client {
     /// Take a message from the worker.
     pub fn receive(&mut self, msg: FromWorker) {
         match msg {
-            FromWorker::Ready { jit } => self.ready = Some(jit),
+            FromWorker::Ready {
+                jit,
+                version,
+                build,
+            } => match check_compatible(version, &build) {
+                Ok(()) => self.ready = Some(jit),
+                Err(why) => self.incompatible = Some(why),
+            },
             FromWorker::Event(e) => self.events.push_back(e.into()),
+            FromWorker::Stream(b) => {
+                self.stream.extend(b.msgs);
+                self.out.push(ToWorker::StreamAck(b.seq));
+            }
+            FromWorker::Recorded(u) => {
+                if let Some(rec) = &self.recorder
+                    && let Ok(mut r) = rec.lock()
+                {
+                    let mut h = u.header;
+                    if u.offset == 0 {
+                        h.max_events = r.max_events;
+                        *r = h;
+                    } else if r.events.len() == u.offset {
+                        r.events.append(&mut h.events);
+                        h.events = std::mem::take(&mut r.events);
+                        h.max_events = r.max_events;
+                        *r = h;
+                    }
+                }
+            }
             FromWorker::Frame(f) => {
                 self.tick = f.tick;
                 self.revision = f.revision;
@@ -338,6 +523,17 @@ impl Client {
         self.revision
     }
 
+    /// The worker is of another build, or its messages do not decode (an
+    /// older worker has another format): never use it.
+    pub fn mark_incompatible(&mut self, why: String) {
+        self.incompatible.get_or_insert(why);
+    }
+
+    /// Why the worker must not be used, if it must not.
+    pub fn incompatible(&self) -> Option<&str> {
+        self.incompatible.as_deref()
+    }
+
     /// `None` until the worker has said it runs.
     pub fn ready(&self) -> Option<bool> {
         self.ready
@@ -363,7 +559,22 @@ pub struct SimHost {
     frame: ProbeFrame,
     /// The memory copies last sent, to send `Unchanged` for the same one.
     sent_mems: Vec<Option<Arc<[u64]>>>,
+    /// The wave snapshot last sent (`None`: send the next one).
+    sent_waves: Option<Arc<WaveSnapshot>>,
+    /// The speakers' events come out of the engine through this ring.
+    stream: Option<Arc<StreamRing>>,
+    stream_seq: u64,
+    stream_acked: u64,
+    /// The recording asked for, and how many of its events were sent.
+    recording: Option<SharedRecording>,
+    rec_sent: usize,
+    rec_finished: bool,
 }
+
+/// Stream batches the page may hold unread before the worker stops
+/// taking events out of the ring (which then drops what does not fit
+/// and says so, as for any slow reader).
+const STREAM_WINDOW: u64 = 64;
 
 impl SimHost {
     pub fn new(options: Options, sim_options: SimOptions) -> Self {
@@ -377,6 +588,56 @@ impl SimHost {
             last_frame: None,
             frame: ProbeFrame::default(),
             sent_mems: Vec::new(),
+            sent_waves: None,
+            stream: None,
+            stream_seq: 0,
+            stream_acked: 0,
+            recording: None,
+            rec_sent: 0,
+            rec_finished: false,
+        }
+    }
+
+    /// Send what the speakers logged, and a recording's progress.
+    fn flush_stream(&mut self) {
+        if let Some(ring) = &self.stream
+            && self.stream_seq - self.stream_acked < STREAM_WINDOW
+        {
+            let mut msgs = Vec::new();
+            while let Some(m) = ring.pop() {
+                msgs.push(m);
+            }
+            if !msgs.is_empty() {
+                self.stream_seq += 1;
+                self.outbox.push(FromWorker::Stream(StreamBatch {
+                    seq: self.stream_seq,
+                    msgs,
+                }));
+            }
+        }
+        if let Some(rec) = &self.recording
+            && !self.rec_finished
+            && let Ok(r) = rec.lock()
+        {
+            let new = r.events.len() > self.rec_sent;
+            if new || r.done || self.rec_sent == 0 {
+                let header = Recording {
+                    events: r.events[self.rec_sent.min(r.events.len())..].to_vec(),
+                    start: r.start,
+                    end: r.end,
+                    reached: r.reached,
+                    done: r.done,
+                    broken: r.broken,
+                    lost: r.lost,
+                    max_events: r.max_events,
+                    truncated: r.truncated,
+                };
+                let offset = self.rec_sent.min(r.events.len());
+                self.rec_sent = r.events.len();
+                self.rec_finished = r.done;
+                self.outbox
+                    .push(FromWorker::Recorded(RecordedUpdate { header, offset }));
+            }
         }
     }
 
@@ -421,18 +682,57 @@ impl SimHost {
                     epoch,
                     probes,
                     mem_probes,
+                    watches,
                 } => {
                     self.epoch = epoch;
                     self.sent_mems.clear();
+                    // The reader dropped its waves with the old epoch.
+                    self.sent_waves = None;
+                    self.engine.core.set_watches(watches);
                     self.engine.core.set_probes(probes);
                     self.engine.core.set_mem_probes(mem_probes);
                 }
+                ToWorker::ClearWaves => self.engine.core.clear_waves(),
                 ToWorker::RequestMems => self.engine.core.request_mems(),
                 ToWorker::Ack(seq) => {
                     if seq == self.seq {
                         self.in_flight = false;
                     }
                 }
+                ToWorker::StreamProbes(p) => self.engine.core.set_stream_probes(p),
+                ToWorker::StreamSink(on) => {
+                    if on {
+                        let ring = self
+                            .stream
+                            .get_or_insert_with(|| StreamRing::new(DEFAULT_RING_RECORDS))
+                            .clone();
+                        self.engine.core.set_stream_sink(Some(ring));
+                    } else {
+                        self.stream = None;
+                        self.engine.core.set_stream_sink(None);
+                    }
+                }
+                ToWorker::StreamRecord(spec) => {
+                    self.rec_sent = 0;
+                    self.rec_finished = false;
+                    match spec {
+                        Some(RecordSpec { ticks, max_events }) => {
+                            let rec = Arc::new(std::sync::Mutex::new(Recording {
+                                max_events,
+                                ..Recording::default()
+                            }));
+                            self.engine
+                                .core
+                                .set_stream_recorder(Some((Arc::clone(&rec), ticks)));
+                            self.recording = Some(rec);
+                        }
+                        None => {
+                            self.engine.core.set_stream_recorder(None);
+                            self.recording = None;
+                        }
+                    }
+                }
+                ToWorker::StreamAck(seq) => self.stream_acked = self.stream_acked.max(seq),
             }
         }
     }
@@ -445,6 +745,7 @@ impl SimHost {
             self.outbox.push(FromWorker::Event(e.into()));
         }
         let ran = self.engine.run_batch(budget, clock);
+        self.flush_stream();
         let now = clock();
         let core = &mut self.engine.core;
         if !self.in_flight
@@ -464,6 +765,11 @@ impl SimHost {
             });
             let mems: Vec<MemUpdate> = mems.collect();
             self.sent_mems = self.frame.mems.clone();
+            let waves = match &self.sent_waves {
+                Some(sent) if Arc::ptr_eq(sent, &self.frame.waves) => WaveUpdate::Unchanged,
+                _ => WaveUpdate::Data((*self.frame.waves).clone()),
+            };
+            self.sent_waves = Some(Arc::clone(&self.frame.waves));
             self.outbox.push(FromWorker::Frame(WireFrame {
                 seq: self.seq,
                 revision: self.frame.revision,
@@ -472,6 +778,7 @@ impl SimHost {
                 values: self.frame.values.clone(),
                 present: self.frame.present.clone(),
                 mems,
+                waves,
             }));
             self.in_flight = true;
             self.last_frame = Some(now);
@@ -533,6 +840,46 @@ mod tests {
         (ps, root.inputs.clone())
     }
 
+    fn ready(jit: bool) -> FromWorker {
+        FromWorker::Ready {
+            jit,
+            version: PROTOCOL_VERSION,
+            build: BUILD_ID.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_worker_of_another_version_or_build_is_refused() {
+        assert!(check_compatible(PROTOCOL_VERSION, BUILD_ID).is_ok());
+        assert!(check_compatible(PROTOCOL_VERSION + 1, BUILD_ID).is_err());
+        assert!(check_compatible(PROTOCOL_VERSION, "0123456789abcdef").is_err());
+
+        // A client given such a worker never sends it anything.
+        let mut c = Client::new();
+        c.set_rate(Rate::Unlimited);
+        c.receive(FromWorker::Ready {
+            jit: true,
+            version: PROTOCOL_VERSION,
+            build: "stale".to_string(),
+        });
+        assert!(c.incompatible().is_some());
+        assert_eq!(c.ready(), None);
+        assert!(c.take_outgoing().is_empty());
+
+        // A worker whose messages do not decode is refused as well.
+        let mut c = Client::new();
+        c.mark_incompatible("undecodable".into());
+        c.receive(ready(true));
+        assert!(c.take_outgoing().is_empty());
+        assert_eq!(c.incompatible(), Some("undecodable"));
+    }
+
+    #[test]
+    fn the_worker_reports_the_builds_identity_it_would_be_checked_against() {
+        // The id is a hash of the sources: never empty.
+        assert!(BUILD_ID.len() >= 8);
+    }
+
     fn host() -> SimHost {
         SimHost::new(Options::debug(), SimOptions::default())
     }
@@ -590,6 +937,7 @@ mod tests {
             epoch: 3,
             probes: ps,
             mem_probes: vec![],
+            watches: vec![],
         });
         h.push(ToWorker::SetInputs(vec![(inputs[0], 1)]));
         h.push(ToWorker::Step(1000));
@@ -625,6 +973,7 @@ mod tests {
             epoch: 1,
             probes: ps,
             mem_probes: vec![],
+            watches: vec![],
         });
         h.push(ToWorker::SetInputs(vec![(inputs[0], 1)]));
         h.push(ToWorker::SetRate(Rate::Unlimited));
@@ -664,6 +1013,7 @@ mod tests {
             values: vec![tick],
             present: vec![true],
             mems: vec![],
+            waves: WaveUpdate::Unchanged,
         };
         assert_eq!(rx.accept(f(1, 1, 10)), 1);
         assert_eq!(rx.frame().tick, 0, "epoch 1 frame is dropped");
@@ -682,6 +1032,7 @@ mod tests {
             values: vec![],
             present: vec![],
             mems,
+            waves: WaveUpdate::Unchanged,
         };
         rx.accept(f(
             1,
@@ -740,6 +1091,142 @@ mod tests {
         assert_eq!(h.engine().core.revision(), 1);
     }
 
+    /// Run a client and a host against each other until `rounds` rounds
+    /// have passed, through the bytes; returns the stream messages seen.
+    fn pump(c: &mut Client, h: &mut SimHost, rounds: usize) -> Vec<StreamMsg> {
+        let clk = clock();
+        let mut seen = Vec::new();
+        for _ in 0..rounds {
+            for m in c.take_outgoing() {
+                h.push(decode(&encode(&m)).unwrap());
+            }
+            h.run_batch(Duration::from_millis(2), &clk);
+            for m in h.drain() {
+                c.receive(decode(&encode(&m)).unwrap());
+            }
+            seen.extend(c.take_stream());
+        }
+        seen
+    }
+
+    fn event_list(msgs: &[StreamMsg]) -> Vec<(u16, u64, u32)> {
+        msgs.iter()
+            .filter_map(|m| match *m {
+                StreamMsg::Event {
+                    stream,
+                    tick,
+                    value,
+                } => Some((stream, tick, value)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_beeper_streams_the_same_events_over_the_wire_as_in_the_engine() {
+        let (d, spk) = fixtures::beeper(8, 4, 8);
+        let probes = vec![StreamProbe {
+            path: vec![],
+            node: spk,
+        }];
+        // The engine itself.
+        let mut core = crate::engine::EngineCore::new(Options::debug());
+        let ring = StreamRing::new(4096);
+        core.set_stream_sink(Some(ring.clone()));
+        core.set_stream_probes(probes.clone());
+        core.load(&d, 1);
+        core.step(300);
+        let start = std::time::Instant::now();
+        let clk = || start.elapsed();
+        for _ in 0..20 {
+            core.run(Duration::from_millis(2), &clk);
+        }
+        let mut direct = Vec::new();
+        while let Some(m) = ring.pop() {
+            direct.push(m);
+        }
+        // The same over the wire.
+        let mut c = Client::new();
+        let mut h = host();
+        c.receive(ready(false));
+        c.load(&d, 1);
+        c.set_stream_probes(probes);
+        c.set_stream_sink(true);
+        c.step(300);
+        let wired = pump(&mut c, &mut h, 20);
+        assert!(!event_list(&direct).is_empty());
+        assert_eq!(event_list(&wired), event_list(&direct));
+        assert!(
+            wired
+                .iter()
+                .any(|m| matches!(m, StreamMsg::Mark { tick } if *tick >= 300))
+        );
+        // Switched off, nothing more comes.
+        c.set_stream_sink(false);
+        c.step(100);
+        assert!(event_list(&pump(&mut c, &mut h, 10)).is_empty());
+    }
+
+    #[test]
+    fn a_recording_is_made_in_the_worker_and_arrives_whole() {
+        let (d, spk) = fixtures::beeper(8, 4, 8);
+        let mut c = Client::new();
+        let mut h = host();
+        c.receive(ready(false));
+        c.load(&d, 1);
+        c.set_stream_probes(vec![StreamProbe {
+            path: vec![],
+            node: spk,
+        }]);
+        let rec = SharedRecording::default();
+        c.set_stream_recorder(Some((rec.clone(), 400)));
+        c.set_rate(Rate::Unlimited);
+        for _ in 0..40 {
+            pump(&mut c, &mut h, 1);
+            if rec.lock().unwrap().done {
+                break;
+            }
+        }
+        let r = rec.lock().unwrap().clone();
+        assert!(r.done && !r.broken, "{r:?}");
+        assert_eq!(r.end - r.start, 400);
+        // An edge every four ticks.
+        let ticks: Vec<u64> = r.events.iter().map(|e| e.1).collect();
+        assert!(ticks.len() >= 90, "{}", ticks.len());
+        assert!(ticks.windows(2).all(|w| w[1] - w[0] == 4), "{ticks:?}");
+    }
+
+    #[test]
+    fn a_page_that_stops_reading_does_not_make_the_worker_queue_without_end() {
+        let (d, spk) = fixtures::beeper(2, 1, 8);
+        let mut c = Client::new();
+        let mut h = host();
+        c.receive(ready(false));
+        c.load(&d, 1);
+        c.set_stream_probes(vec![StreamProbe {
+            path: vec![],
+            node: spk,
+        }]);
+        c.set_stream_sink(true);
+        c.set_rate(Rate::Unlimited);
+        let clk = clock();
+        for m in c.take_outgoing() {
+            h.push(m);
+        }
+        // Never acknowledged.
+        let mut batches = 0;
+        for _ in 0..300 {
+            h.run_batch(Duration::from_millis(1), &clk);
+            batches += h
+                .drain()
+                .iter()
+                .filter(|m| matches!(m, FromWorker::Stream(_)))
+                .count();
+        }
+        assert!(batches as u64 <= STREAM_WINDOW, "{batches}");
+        assert!(batches > 0);
+    }
+
     #[test]
     fn a_client_and_a_host_in_a_loop_agree() {
         let d = fixtures::counter(16);
@@ -747,13 +1234,13 @@ mod tests {
         let mut c = Client::new();
         let mut h = host();
         c.load(&d, 1);
-        c.set_probes(ps, vec![]);
+        c.set_probes(ps, vec![], vec![]);
         c.set_input(inputs[0], 0);
         c.set_input(inputs[0], 1); // the last one wins
         c.set_rate(Rate::Unlimited);
         let clk = clock();
         assert!(c.take_outgoing().is_empty(), "nothing before Ready");
-        c.receive(FromWorker::Ready { jit: false });
+        c.receive(ready(false));
         let mut frames_seen = 0;
         for _ in 0..40 {
             for m in c.take_outgoing() {
@@ -779,5 +1266,150 @@ mod tests {
         ));
         // The counter counts: the output differs from tick to tick.
         assert!(c.frame().values.iter().any(|&v| v != 0));
+    }
+
+    #[test]
+    fn a_new_probe_list_hides_the_old_frame_and_its_frame_is_a_new_one() {
+        let mut c = Client::new();
+        c.receive(ready(false));
+        c.set_probes(vec![], vec![], vec![]);
+        let f = |epoch| WireFrame {
+            seq: u64::from(epoch),
+            revision: 1,
+            tick: 7,
+            epoch,
+            values: vec![u64::from(epoch)],
+            present: vec![true],
+            mems: vec![],
+            waves: WaveUpdate::Unchanged,
+        };
+        c.receive(FromWorker::Frame(f(1)));
+        assert_eq!(c.frame().values, vec![1]);
+        let before = (c.frame().revision, c.frame().tick, c.frame().epoch);
+
+        // Switching views while paused: nothing of the old view remains.
+        c.set_probes(vec![], vec![], vec![]);
+        assert!(c.frame().values.is_empty(), "the old frame is gone");
+        assert_eq!(c.frame().epoch, 0);
+
+        // The frame for the new list has the same revision and tick, and
+        // is told apart from the old one by its epoch (a reader's cache
+        // key includes it).
+        c.receive(FromWorker::Frame(f(2)));
+        let after = (c.frame().revision, c.frame().tick, c.frame().epoch);
+        assert_eq!(c.frame().values, vec![2]);
+        assert_eq!((before.0, before.1), (after.0, after.1));
+        assert_ne!(before, after);
+    }
+
+    #[test]
+    fn inputs_set_before_a_load_are_settled_by_it() {
+        // `en` set to 1 before the load, nothing running (paused): the
+        // first frame is what a local engine shows in the same order.
+        let d = fixtures::counter(8);
+        let (ps, inputs) = probes(&d);
+        let en = inputs[0];
+
+        let mut local = LocalEngine::new(Options::debug());
+        local.core.set_input(en, 1);
+        local.load(&d, 1);
+        local.core.set_probes(ps.clone());
+        local.run_frame(Duration::from_millis(1), &clock());
+
+        let run = |inputs_first: bool| {
+            let mut c = Client::new();
+            let mut h = host();
+            c.receive(ready(false));
+            if inputs_first {
+                c.set_input(en, 1);
+                c.load(&d, 1);
+            } else {
+                c.load(&d, 1);
+                c.set_input(en, 1);
+            }
+            c.set_probes(ps.clone(), vec![], vec![]);
+            let clk = clock();
+            for _ in 0..3 {
+                for m in c.take_outgoing() {
+                    h.push(decode(&encode(&m)).unwrap());
+                }
+                h.run_batch(Duration::from_millis(1), &clk);
+                for m in h.drain() {
+                    c.receive(decode(&encode(&m)).unwrap());
+                }
+            }
+            c.frame().clone()
+        };
+        let first = run(true);
+        assert_eq!(first.tick, 0, "paused");
+        assert_eq!(first.values, local.frame().values);
+        // Sensitive to the order: an input set after the load only takes
+        // effect at the next tick.
+        assert_ne!(run(false).values, first.values);
+    }
+
+    #[test]
+    fn watches_through_the_client_record_what_the_local_engine_records() {
+        let d = fixtures::counter(8);
+        let (ps, inputs) = probes(&d);
+        let en = inputs[0];
+        // Watch the counter's output net, the last probe of the root.
+        let watch = |p: &Probe| Watch {
+            id: 9,
+            probe: Some(p.clone()),
+        };
+        let watches: Vec<Watch> = ps.iter().map(watch).take(1).collect();
+
+        let mut local = LocalEngine::new(Options::debug());
+        local.load(&d, 1);
+        local.core.set_input(en, 1);
+        local.core.set_watches(watches.clone());
+        local.core.set_probes(ps.clone());
+        local.core.step(50);
+        local.run_frame(Duration::from_secs(1), &clock());
+        assert!(
+            !local.frame().waves.signals[0].changes.is_empty(),
+            "the counter counts: there are changes to compare"
+        );
+
+        let mut c = Client::new();
+        let mut h = host();
+        c.receive(ready(false));
+        c.load(&d, 1);
+        c.set_input(en, 1);
+        c.set_probes(ps, vec![], watches);
+        c.step(50);
+        let clk = clock();
+        let pump = |c: &mut Client, h: &mut SimHost| {
+            for m in c.take_outgoing() {
+                h.push(decode(&encode(&m)).unwrap());
+            }
+            h.run_batch(Duration::from_millis(1), &clk);
+            for m in h.drain() {
+                c.receive(decode(&encode(&m)).unwrap());
+            }
+            // Let the frame interval pass.
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        for _ in 0..4 {
+            pump(&mut c, &mut h);
+        }
+        assert_eq!(*c.frame().waves, *local.frame().waves);
+
+        // Unchanged waves are not sent again (the same `Arc` stays), and
+        // clearing them reaches the worker and comes back.
+        let before = Arc::clone(&c.frame().waves);
+        for _ in 0..3 {
+            pump(&mut c, &mut h);
+        }
+        assert!(Arc::ptr_eq(&before, &c.frame().waves));
+        local.core.clear_waves();
+        local.run_frame(Duration::from_millis(1), &clock());
+        c.clear_waves();
+        for _ in 0..4 {
+            pump(&mut c, &mut h);
+        }
+        assert_eq!(*c.frame().waves, *local.frame().waves);
+        assert_ne!(*c.frame().waves, *before);
     }
 }

@@ -21,8 +21,9 @@ mod tests;
 
 pub use builder::Builder;
 pub use kind::{
-    CombDeps, MAX_ADDR_BITS, MAX_READ_PORTS, MAX_SCREEN_BITS, MAX_WIDTH, NodeKind, PinWidths,
-    ScreenMode, mask,
+    CombDeps, MAX_ADDR_BITS, MAX_READ_PORTS, MAX_RING_BITS, MAX_SCREEN_BITS, MAX_SPEAKER_WIDTH,
+    MAX_WIDTH, MIN_RING_BITS, NodeKind, PinWidths, SPEAKER_TICK_BITS, SPEAKER_TICK_SHIFT,
+    ScreenMode, SpeakerMode, mask,
 };
 pub use validate::ValidationError;
 

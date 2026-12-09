@@ -1279,6 +1279,11 @@ fn image_compares_a_memory_with_a_file_when_done() {
     let report = run_suite(&ws, &dir, config([7, 8, 9], "t == 200"), &options(1));
     let p = program_result(&report);
     assert_eq!(p.verdict, "\"done\" never held in 100 cycles (max_cycles)");
+
+    // An empty reference compares nothing: refused, not passed.
+    std::fs::write(dir.join("want.bin"), []).unwrap();
+    let e = run_error(&ws, &dir, config([7, 8, 9], "t == 3"));
+    assert!(e.contains("want.bin: empty"), "{e}");
 }
 
 /// The SM83 suite's cycle kinds: "r-m" reads, "-wm" writes, and "---" is

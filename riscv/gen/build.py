@@ -72,7 +72,10 @@ def program_test(name, max_ticks, ticks=None):
     lit = [i for i, c in enumerate(m.screen) if c]
     expect.update({f"screen@{i}": m.screen[i] for i in lit[::max(1, len(lit) // 200)]})
     steps.append({"expect": expect})
-    return {"name": f"runs {name}", "script": {"steps": steps}}
+    script = {"steps": steps}
+    if max_ticks > 900000:
+        script["max_ticks"] = max_ticks  # a call runs at most 1 000 000 ticks otherwise
+    return {"name": f"runs {name}", "script": script}
 
 
 def main():
@@ -85,7 +88,7 @@ def main():
             subprocess.run([sys.executable, os.path.join(HERE, gen + ".py")], stdout=f, check=True, env=env)
     tests = [program_test("selftest", 200000), program_test("hello", 100000), program_test("hello_rs", 200000),
              program_test("mtest", 20000), program_test("primes", 60000),
-             program_test("plasma", 300000, ticks=250000)]
+             program_test("plasma", 300000, ticks=250000), program_test("tune", 1500000)]
     with open(os.path.join(BUILD, "tests.json"), "w") as f:
         json.dump({"edits": [{"circuit": "main", "ops": [{"tests": tests}]}]}, f)
 

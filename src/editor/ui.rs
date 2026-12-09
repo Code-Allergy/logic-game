@@ -1539,6 +1539,30 @@ pub fn sound_settings(
             }
         });
     }
+    // The speed below which a speaker in a circuit goes quiet.
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        ui.allocate_ui_with_layout(
+            egui::vec2(LABEL + MUTE + GAP, 24.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_width(LABEL + MUTE + GAP);
+                ui.label(caption(palette, "Floor")).on_hover_text(
+                    "Below this speed a circuit's speakers go quiet, and Record is the way \
+                         to hear them (a tape that slows pitch and tempo together)",
+                );
+            },
+        );
+        let mut percent = (audio.speaker_floor * 100.0).round() as u8;
+        ui.spacing_mut().slider_width = (width - LABEL - MUTE - VALUE - 4.0 * GAP - 8.0).max(40.0);
+        let slider = ui.add(egui::Slider::new(&mut percent, 5..=95).suffix("%"));
+        if slider.changed() {
+            audio.speaker_floor = f32::from(percent) / 100.0;
+        }
+        if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
+            out.commit = true;
+        }
+    });
     if toggle_chip(ui, palette, "Reduce sound", audio.reduce)
         .on_hover_text("Only confirmations and errors make a sound")
         .clicked()
@@ -1748,10 +1772,11 @@ mod tests {
             let room = layout.library_width - 2.0 * 14.0;
             for reduce in [false, true] {
                 let before = crate::audio::AudioSettings {
-                    volume: [1.0, 0.0, 0.5, 0.07, 0.6],
-                    muted: [false, true, false, true, false],
+                    volume: [1.0, 0.0, 0.5, 0.07, 0.6, 0.6],
+                    muted: [false, true, false, true, false, false],
                     reduce,
                     clock_ticks: !reduce,
+                    speaker_floor: 0.5,
                 };
                 let mut audio = before;
                 let mut response = None;
@@ -1760,8 +1785,9 @@ mod tests {
                     response = Some(sound_settings(ui, &theme.palette, &mut audio));
                 });
                 assert!(rect.width() <= room + 0.5, "{} at {w}x{h}", rect.width());
-                // Five bus rows and the "Reduce sound" and "Clock ticks" switches.
-                assert!(rect.height() < 290.0, "{} at {w}x{h}", rect.height());
+                // Six bus rows, the speaker floor and the "Reduce sound"
+                // and "Clock ticks" switches.
+                assert!(rect.height() < 350.0, "{} at {w}x{h}", rect.height());
                 assert_eq!(audio, before, "drawing changes nothing");
                 assert_eq!(response, Some(SoundSettingsResponse::default()));
             }

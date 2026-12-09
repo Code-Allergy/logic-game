@@ -21,7 +21,8 @@ other type, such as MBC2 or ROM with RAM, is refused, as is an image over
 2 MiB or one that wants more RAM than the chip has), the
 image goes into its `rom` (and `rom_hi` past 1 MiB; 2 MiB at most), and
 the one-word ROMs `rom_mask` and `ram_mask` get the bank counts - 1 that
-the sizes at $0148/$0149 give. The chip is plugged into the root's `cart`
+the sizes at $0148/$0149 give (`ram_mask` $80 for no RAM: the mapper then
+answers $FF at $A000-$BFFF). The chip is plugged into the root's `cart`
 slot and the other cartridges are emptied, so a workspace holds one ROM.
 The game's own loader (`src/editor/gb_cartridge.rs`, "Insert cartridge…"
 in the Library drawer) takes exactly these steps and refuses the same
@@ -176,6 +177,12 @@ def plan(rom):
     return name, banks, ram_banks, warning
 
 
+def ram_mask(ram_banks):
+    """`ram_mask` for a cartridge with `ram_banks` 8 KiB banks: the count
+    - 1, or $80 (bit 7, which the mappers read as "no RAM") for none."""
+    return ram_banks - 1 if ram_banks else 0x80
+
+
 def insert(args):
     rom = open(args.rom, "rb").read()
     try:
@@ -189,7 +196,7 @@ def insert(args):
     if len(rom) > MIB:
         part(cart, "rom_hi")["kind"]["contents"] = list(rom[MIB:])
     part(cart, "rom_mask")["kind"]["contents"] = [banks - 1]
-    part(cart, "ram_mask")["kind"]["contents"] = [max(ram_banks, 1) - 1]
+    part(cart, "ram_mask")["kind"]["contents"] = [ram_mask(ram_banks)]
     part(root(doc), "cart")["kind"]["definition"] = cart["id"]
     save(args.workspace, doc)
     title = rom[0x134:0x144].split(b"\0")[0].decode("ascii", "replace")

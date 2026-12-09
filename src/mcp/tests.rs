@@ -837,6 +837,7 @@ mod protocol {
                     "app",
                     "edit",
                     "import_rtl",
+                    "record_audio",
                     "run",
                     "test",
                     "transport",

@@ -24,6 +24,9 @@
 
 #[cfg(test)]
 mod tests;
+mod wave;
+
+pub use wave::{Change, SignalTrace, WAVE_CAPACITY, Watch, WaveRecorder, WaveSnapshot};
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -33,6 +36,7 @@ use crate::compile::func::MatchCache;
 use crate::compile::{CompileError, NodePath, Options, Program, compile_cached};
 use crate::netlist::{Design, NetId, NodeId};
 use crate::sim::{Sim, SimOptions, SpecBuilt, SpecRequest, SpecStats};
+use crate::stream::{SharedRecording, StreamProbe, StreamRing, StreamState};
 
 /// Tick pacing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,6 +74,11 @@ pub struct ProbeFrame {
     /// Design revision of the running program (0 before any load).
     pub revision: u64,
     pub tick: u64,
+    /// The probe list the frame was built for, when the frame crossed a
+    /// message boundary (`wire`; 0 otherwise, and for no frame yet). A
+    /// reader that caches what it projected from a frame keys the cache on
+    /// it too: the same revision and tick can come with other probes.
+    pub epoch: u32,
     /// One value per registered probe, in registration order. 0 where the
     /// probe does not resolve (see `present`).
     pub values: Vec<u64>,
@@ -81,6 +90,9 @@ pub struct ProbeFrame {
     /// the memory changed, so an unchanged memory keeps the same `Arc`
     /// from frame to frame: compare with `Arc::ptr_eq` to skip redrawing.
     pub mems: Vec<Option<Arc<[u64]>>>,
+    /// What was recorded for the watched nets (see [`EngineCore::set_watches`]).
+    /// Unchanged while nothing was recorded: compare with `Arc::ptr_eq`.
+    pub waves: Arc<WaveSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -138,6 +150,11 @@ pub struct EngineCore {
     chunk: u64,
     probes: Vec<Probe>,
     probe_slots: Vec<Option<u32>>,
+    /// Value-change recording of the watched nets.
+    waves: WaveRecorder,
+    /// The slots of the watched nets (for [`Sim::run_observed`]).
+    wave_roots: Vec<u32>,
+    wave_snapshot: Arc<WaveSnapshot>,
     mem_probes: Vec<MemProbe>,
     /// Memory index of each mem probe in the running program.
     mem_index: Vec<Option<u32>>,
@@ -173,6 +190,8 @@ pub struct EngineCore {
     /// build has not come back: the `Sim` asks again after a plan window,
     /// but one plan build (seconds) at a time is all that is wanted.
     plan_inflight: bool,
+    /// The speakers read out after every run (see [`crate::stream`]).
+    streams: StreamState,
 }
 
 /// A specialization build to run off the tick loop: `request` was made by
@@ -218,6 +237,9 @@ impl EngineCore {
             chunk: 1,
             probes: Vec::new(),
             probe_slots: Vec::new(),
+            waves: WaveRecorder::default(),
+            wave_roots: Vec::new(),
+            wave_snapshot: Arc::new(WaveSnapshot::default()),
             mem_probes: Vec::new(),
             mem_index: Vec::new(),
             mem_copies: Vec::new(),
@@ -230,6 +252,7 @@ impl EngineCore {
             spec_queue: VecDeque::new(),
             spec_inflight: 0,
             plan_inflight: false,
+            streams: StreamState::default(),
         }
     }
 
@@ -269,6 +292,50 @@ impl EngineCore {
         if rate != self.rate {
             self.rate = rate;
             self.anchor = None;
+            self.publish_follow_rate();
+        }
+    }
+
+    /// Speakers (see [`crate::stream`]) to read out after every run, in
+    /// stream order. They are found again in every program installed.
+    pub fn set_stream_probes(&mut self, probes: Vec<StreamProbe>) {
+        self.streams.set_probes(probes, self.sim.as_ref());
+    }
+
+    /// Where the speakers' events go; `None` stops them. The rate the
+    /// simulation is paced at is published in the ring
+    /// ([`StreamRing::follow_hz`]).
+    pub fn set_stream_sink(&mut self, sink: Option<Arc<StreamRing>>) {
+        self.streams.set_sink(sink);
+        self.publish_follow_rate();
+        if let Some(sim) = &self.sim {
+            self.streams.resolve(Some(sim));
+            self.streams.restart(sim);
+        }
+    }
+
+    /// Record the speakers' events for the next `ticks` ticks into
+    /// `recording` (see [`crate::stream::Recording`]); the recording is
+    /// reset, and starts at the tick the simulation is at. `None` stops.
+    /// Run the simulation as fast as it goes while recording.
+    pub fn set_stream_recorder(&mut self, recording: Option<(SharedRecording, u64)>) {
+        let start = self.tick_count();
+        let has_sim = self.sim.is_some();
+        self.streams
+            .set_recorder(recording.map(|(rec, ticks)| (rec, start, ticks)));
+        // No program, or no speaker in it: nothing will ever be recorded.
+        if has_sim && !self.streams.probes().is_empty() {
+            return;
+        }
+        self.streams.break_recording();
+    }
+
+    fn publish_follow_rate(&self) {
+        if let Some(sink) = self.streams.sink() {
+            sink.set_follow_hz(match self.rate {
+                Rate::Hz(hz) => hz,
+                _ => 0.0,
+            });
         }
     }
 
@@ -282,13 +349,18 @@ impl EngineCore {
     /// dropped; the rate is unchanged. No-op before the first load.
     pub fn reset(&mut self) {
         if let Some(sim) = &mut self.sim {
+            // The speakers' last events go out before time restarts.
+            self.streams.drain(sim);
             sim.reset();
+            self.streams.restart(sim);
+            self.waves.clear();
             self.pending_steps = 0;
             self.anchor = None;
             // Memories went back to their initial contents: publish fresh
             // copies (`Sim::reset` moved their versions on).
             self.mem_requested = true;
             self.dirty = true;
+            self.sample_waves();
         }
     }
 
@@ -307,6 +379,31 @@ impl EngineCore {
         self.probes = probes;
         self.resolve_probes();
         self.dirty = true;
+    }
+
+    /// Nets to record value changes of, tick by tick (see
+    /// [`ProbeFrame::waves`]). Replaces the list: a net kept keeps its
+    /// history. An empty list stops recording and costs nothing.
+    pub fn set_watches(&mut self, watches: Vec<Watch>) {
+        self.waves.set_watches(watches);
+        self.resolve_probes();
+        self.sample_waves();
+        self.dirty = true;
+    }
+
+    /// Forget the recorded history (keep watching, from the present
+    /// values on).
+    pub fn clear_waves(&mut self) {
+        self.waves.clear();
+        self.sample_waves();
+        self.dirty = true;
+    }
+
+    /// Record the watched nets' present values (no tick has run).
+    fn sample_waves(&mut self) {
+        if let Some(sim) = &self.sim {
+            self.waves.sample(sim.tick_count(), |s| sim.read(s));
+        }
     }
 
     /// Memories to read back (see [`ProbeFrame::mems`]).
@@ -340,6 +437,14 @@ impl EngineCore {
     }
 
     fn resolve_probes(&mut self) {
+        match &self.sim {
+            Some(sim) => {
+                let dbg = &sim.program().debug;
+                self.waves.resolve(|p| dbg.slot(&p.path, p.net));
+            }
+            None => self.waves.resolve(|_| None),
+        }
+        self.wave_roots = self.waves.slots();
         self.probe_slots = match &self.sim {
             Some(sim) => {
                 let dbg = &sim.program().debug;
@@ -414,6 +519,10 @@ impl EngineCore {
         };
         self.sim = Some(sim);
         self.revision = revision;
+        if let Some(sim) = &self.sim {
+            self.streams.resolve(Some(sim));
+            self.streams.restart(sim);
+        }
         // Builds in flight were for the old program (their results are
         // dropped by revision, and refused by the `Sim` anyway).
         self.spec_queue.clear();
@@ -424,6 +533,7 @@ impl EngineCore {
         // (Native code only ever arrives with the feature.)
         self.jit_wait = self.jit_tiered && cfg!(feature = "jit");
         self.resolve_probes();
+        self.sample_waves();
         self.mem_requested = true;
         self.dirty = true;
         event
@@ -617,9 +727,27 @@ impl EngineCore {
         let target = budget / CHUNK_SHARE;
         let mut ran = 0;
         while ran < max {
-            let n = self.chunk.min(max - ran);
+            // A speaker's ring holds a chunk's events (one a tick at most).
+            let n = self
+                .chunk
+                .min(max - ran)
+                .min(self.streams.chunk_limit())
+                .max(1);
             let t = clock();
-            sim.run(n);
+            if self.waves.active() {
+                // Watched nets: read after every tick, in bodies that settle
+                // their cone besides the commits' (`Sim::run_observed`).
+                let waves = &mut self.waves;
+                sim.run_observed(n, &self.wave_roots, |s| {
+                    waves.sample(s.tick_count(), |slot| s.read(slot));
+                });
+            } else {
+                sim.run(n);
+            }
+            // Nothing when there is no speaker: an empty list.
+            if self.streams.active() {
+                self.streams.drain(sim);
+            }
             ran += n;
             let now = clock();
             if n == self.chunk {
@@ -667,7 +795,7 @@ impl EngineCore {
 
     /// Whether probe values changed since the last [`Self::publish`].
     pub fn dirty(&self) -> bool {
-        self.dirty
+        self.dirty || self.waves.stale()
     }
 
     /// Copy probe values into `frame`, reusing its buffers.
@@ -696,6 +824,10 @@ impl EngineCore {
             }
             self.mem_requested = false;
         }
+        if self.waves.stale() {
+            self.wave_snapshot = self.waves.snapshot();
+        }
+        frame.waves = Arc::clone(&self.wave_snapshot);
         frame.mems.clear();
         frame.mems.extend(
             self.mem_copies
@@ -868,6 +1000,11 @@ mod threaded {
         Reset,
         SetProbes(Vec<Probe>),
         SetMemProbes(Vec<MemProbe>),
+        SetStreamProbes(Vec<StreamProbe>),
+        SetStreamSink(Option<Arc<StreamRing>>),
+        SetStreamRecorder(Option<(SharedRecording, u64)>),
+        SetWatches(Vec<Watch>),
+        ClearWaves,
         RequestMems,
         Load(Arc<Design>, u64),
         Compiled(u64, Result<Arc<Program>, Vec<CompileError>>),
@@ -1104,8 +1241,34 @@ mod threaded {
         pub fn set_probes(&self, probes: Vec<Probe>) {
             let _ = self.tx.send(Msg::SetProbes(probes));
         }
+        /// See [`EngineCore::set_watches`].
+        pub fn set_watches(&self, watches: Vec<Watch>) {
+            let _ = self.tx.send(Msg::SetWatches(watches));
+        }
+        /// See [`EngineCore::clear_waves`].
+        pub fn clear_waves(&self) {
+            let _ = self.tx.send(Msg::ClearWaves);
+        }
         pub fn set_mem_probes(&self, probes: Vec<MemProbe>) {
             let _ = self.tx.send(Msg::SetMemProbes(probes));
+        }
+
+        /// Speakers to read out after every run (see
+        /// [`EngineCore::set_stream_probes`]).
+        pub fn set_stream_probes(&self, probes: Vec<StreamProbe>) {
+            let _ = self.tx.send(Msg::SetStreamProbes(probes));
+        }
+
+        /// Where the speakers' events go (see
+        /// [`EngineCore::set_stream_sink`]).
+        pub fn set_stream_sink(&self, sink: Option<Arc<StreamRing>>) {
+            let _ = self.tx.send(Msg::SetStreamSink(sink));
+        }
+
+        /// Record the speakers' events (see
+        /// [`EngineCore::set_stream_recorder`]).
+        pub fn set_stream_recorder(&self, recording: Option<(SharedRecording, u64)>) {
+            let _ = self.tx.send(Msg::SetStreamRecorder(recording));
         }
         /// Ask for fresh copies of the probed memories (once per drawn
         /// frame); they are in a frame published soon after, also while
@@ -1200,6 +1363,11 @@ mod threaded {
                 Msg::Reset => core.reset(),
                 Msg::SetProbes(p) => core.set_probes(p),
                 Msg::SetMemProbes(p) => core.set_mem_probes(p),
+                Msg::SetStreamProbes(p) => core.set_stream_probes(p),
+                Msg::SetStreamSink(k) => core.set_stream_sink(k),
+                Msg::SetStreamRecorder(r) => core.set_stream_recorder(r),
+                Msg::SetWatches(w) => core.set_watches(w),
+                Msg::ClearWaves => core.clear_waves(),
                 Msg::RequestMems => core.request_mems(),
                 Msg::Load(d, rev) => {
                     let _ = compile_tx.send(Job::Compile(d, rev));

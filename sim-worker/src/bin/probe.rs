@@ -22,6 +22,8 @@ mod probe {
     use wasm_bindgen::JsCast;
     use wasm_bindgen::prelude::*;
 
+    type Callback = Rc<RefCell<Option<Closure<dyn FnMut()>>>>;
+
     fn set(o: &js_sys::Object, k: &str, v: JsValue) {
         let _ = js_sys::Reflect::set(o, &k.into(), &v);
     }
@@ -34,7 +36,7 @@ mod probe {
         std::panic::set_hook(Box::new(|i| {
             web_sys::console::error_1(&format!("probe panicked: {i}").into());
         }));
-        let wc = Rc::new(WorkerClient::spawn("./sim-worker_loader.js").expect("worker"));
+        let wc = Rc::new(WorkerClient::spawn().expect("worker"));
         let design = fixtures::counter(32);
         let probes: Vec<Probe> = {
             let root = design.root_def();
@@ -47,7 +49,7 @@ mod probe {
         {
             let mut c = wc.client_mut();
             c.load(&design, 1);
-            c.set_probes(probes, vec![]);
+            c.set_probes(probes, vec![], vec![]);
             c.set_input(en, 1);
             c.set_rate(Rate::Unlimited);
         }
@@ -61,17 +63,16 @@ mod probe {
             Vec::<f64>::new(),
         )));
         let frames = Rc::new(RefCell::new(0u64));
-        let tick_cb: Rc<RefCell<Option<Closure<dyn FnMut()>>>> = Rc::new(RefCell::new(None));
+        let tick_cb: Callback = Rc::new(RefCell::new(None));
         let (wc2, state2, tcb2) = (Rc::clone(&wc), Rc::clone(&state), Rc::clone(&tick_cb));
         let mut last_seen_tick = 0u64;
         *tick_cb.borrow_mut() = Some(Closure::new(move || {
             let t = now();
             wc2.pump();
-            let (tick, rev, ready, jit_ev) = {
+            let (tick, rev, ready) = {
                 let c = wc2.client();
-                (c.frame().tick, c.revision(), c.ready(), ())
+                (c.frame().tick, c.revision(), c.ready())
             };
-            let _ = jit_ev;
             while let Some(e) = wc2.client_mut().try_event() {
                 web_sys::console::log_1(&format!("event: {e:?}").into());
             }
@@ -93,6 +94,14 @@ mod probe {
                 set(&o, "ticks", (tick as f64).into());
                 set(&o, "revision", (rev as f64).into());
                 set(&o, "ready", ready.map_or(JsValue::NULL, JsValue::from_bool));
+                set(&o, "build", logi_sim::wire::BUILD_ID.into());
+                set(
+                    &o,
+                    "incompatible",
+                    wc2.client()
+                        .incompatible()
+                        .map_or(JsValue::NULL, |f| f.into()),
+                );
                 set(
                     &o,
                     "failure",

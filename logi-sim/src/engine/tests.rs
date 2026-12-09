@@ -1298,3 +1298,201 @@ mod threaded {
         assert!(ratio > 0.95, "engine overhead too high: {ratio:.3}");
     }
 }
+
+// ── Waveform recording ───────────────────────────────────────────────────
+
+fn watch(id: u64, net: NetId) -> Watch {
+    Watch {
+        id,
+        probe: Some(Probe { path: vec![], net }),
+    }
+}
+
+fn counting_engine() -> (LocalEngine, NetId, NetId) {
+    let (d, en, q, mem) = counter_design(false);
+    let mut e = LocalEngine::new(Options::debug());
+    e.load(&d, 1);
+    e.core.set_input(en, 1);
+    (e, q, mem)
+}
+
+fn step_frame(e: &mut LocalEngine, n: u64) {
+    let clock = FakeClock::new();
+    let c = || clock.read();
+    e.core.step(n);
+    e.run_frame(Duration::from_secs(10), &c);
+}
+
+#[test]
+fn only_watched_nets_record_their_changes() {
+    let (mut e, q, _mem) = counting_engine();
+    e.core.set_watches(vec![watch(7, q)]);
+    step_frame(&mut e, 6);
+    let waves = Arc::clone(&e.frame().waves);
+    assert_eq!(waves.tick, 6);
+    assert_eq!(
+        waves.signals.len(),
+        1,
+        "the unwatched RAM net is not traced"
+    );
+    assert!(waves.signal(999).is_none());
+    let s = waves.signal(7).expect("watched");
+    // The count changes at every tick from tick 2 on (en lands at tick 1).
+    let ticks: Vec<u64> = s.changes.iter().map(|c| c.tick).collect();
+    assert_eq!(ticks, vec![0, 2, 3, 4, 5, 6]);
+    let values: Vec<u64> = s.changes.iter().map(|c| c.value).collect();
+    assert_eq!(values, vec![0, 1, 2, 3, 4, 5]);
+    assert_eq!(s.value_at(3), Some(2));
+    assert_eq!(s.value_at(1), Some(0));
+}
+
+#[test]
+fn nothing_is_recorded_when_nothing_is_watched() {
+    let (mut e, q, mem) = counting_engine();
+    e.core.set_probes(probes(q, mem));
+    step_frame(&mut e, 50);
+    assert!(e.frame().waves.signals.is_empty());
+    assert_eq!(e.frame().waves.tick, 0);
+    assert!(!e.core.waves.active());
+    // Watching later records from that tick on, not the past.
+    e.core.set_watches(vec![watch(1, q)]);
+    step_frame(&mut e, 2);
+    let s = Arc::clone(&e.frame().waves);
+    let ticks: Vec<u64> = s.signals[0].changes.iter().map(|c| c.tick).collect();
+    assert_eq!(ticks, vec![50, 51, 52]);
+    // Removing the watches empties the trace and stops recording.
+    e.core.set_watches(vec![]);
+    step_frame(&mut e, 2);
+    assert!(e.frame().waves.signals.is_empty());
+}
+
+#[test]
+fn the_ring_keeps_the_newest_changes() {
+    let mut r = WaveRecorder::with_capacity(4);
+    r.set_watches(vec![Watch {
+        id: 3,
+        probe: Some(Probe {
+            path: vec![],
+            net: NetId::default(),
+        }),
+    }]);
+    r.resolve(|_| Some(0));
+    for t in 0..100u64 {
+        r.sample(t, |_| t);
+    }
+    let snap = r.snapshot();
+    let c = &snap.signals[0].changes;
+    assert_eq!(c.len(), 4, "bounded");
+    assert_eq!(c.first().map(|c| c.tick), Some(96));
+    assert_eq!(c.last().map(|c| c.tick), Some(99));
+    assert_eq!(snap.signals[0].value_at(95), None, "older than the ring");
+    // An unchanged value records nothing and a clean snapshot is not stale.
+    r.sample(100, |_| 99);
+    assert_eq!(r.snapshot().signals[0].changes.len(), 4);
+    assert!(!r.stale());
+}
+
+#[test]
+fn a_reset_clears_the_trace_and_an_edit_keeps_it() {
+    let (mut e, q, _) = counting_engine();
+    e.core.set_watches(vec![watch(1, q)]);
+    step_frame(&mut e, 5);
+    let before = e.frame().waves.signals[0].changes.len();
+    // An edit swaps the program but keeps the history.
+    let (d2, _, _, _) = counter_design(true);
+    e.load(&d2, 2);
+    step_frame(&mut e, 1);
+    assert!(e.frame().waves.signals[0].changes.len() > before);
+    e.core.reset();
+    let clock = FakeClock::new();
+    e.run_frame(Duration::from_secs(1), &|| clock.read());
+    let s = &e.frame().waves.signals[0];
+    assert_eq!(s.changes.len(), 1);
+    assert_eq!((s.changes[0].tick, s.changes[0].value), (0, 0));
+}
+
+// ── Observed runs: cone-limited fused ticks read the same values ─────────
+
+/// Every root net of `design`, as slots.
+fn root_slots(program: &crate::compile::Program, design: &Design) -> Vec<u32> {
+    let root = design.root_def();
+    root.nets
+        .keys()
+        .filter_map(|n| program.debug.slot(&[], n))
+        .collect()
+}
+
+#[test]
+fn observed_ticks_read_what_single_ticks_read() {
+    use crate::compile::compile;
+    use crate::sim::Sim;
+    for extra in [false, true] {
+        let (d, en, _, _) = counter_design(extra);
+        let program = Arc::new(compile(&d, &Options::debug()).expect("compiles"));
+        let slots = root_slots(&program, &d);
+        let port = program.ports.input_by_node(en).expect("en");
+        let mut reference = Sim::new(Arc::clone(&program));
+        let mut fast = Sim::new(Arc::clone(&program));
+        reference.set_input(port, 1);
+        fast.set_input(port, 1);
+        let mut want: Vec<Vec<u64>> = Vec::new();
+        let mut got: Vec<Vec<u64>> = Vec::new();
+        for batch in [1u64, 2, 7, 40, 3] {
+            for _ in 0..batch {
+                reference.run(1);
+                want.push(slots.iter().map(|&s| reference.read(s)).collect());
+            }
+            fast.run_observed(batch, &slots, |s| {
+                got.push(slots.iter().map(|&k| s.read(k)).collect());
+            });
+        }
+        assert_eq!(got.len(), want.len());
+        assert_eq!(got, want, "extra={extra}");
+        assert_eq!(fast.tick_count(), reference.tick_count());
+        // The ticks after an observed run are the same as after a plain one.
+        reference.run(9);
+        fast.run(9);
+        assert_eq!(
+            slots.iter().map(|&s| fast.read(s)).collect::<Vec<_>>(),
+            slots.iter().map(|&s| reference.read(s)).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn observed_ticks_follow_clocks_and_a_changing_watch_list() {
+    use crate::compile::compile;
+    use crate::sim::Sim;
+    let mut d = Design::new("top");
+    let r = d.root;
+    let mut b = d.builder(r);
+    let clk = b.clock(4, 2, 0);
+    let (reg, q) = b.state_placeholder(NodeKind::Register { w: 8 });
+    let one = b.one();
+    let next = b.inc(q);
+    b.connect(one, (reg, 0));
+    b.connect(next, (reg, 1));
+    let nclk = b.not(clk);
+    let both = b.and(clk, nclk);
+    b.output("q", q);
+    b.output("both", both);
+    let program = Arc::new(compile(&d, &Options::debug()).expect("compiles"));
+    let all = root_slots(&program, &d);
+    let mut reference = Sim::new(Arc::clone(&program));
+    let mut fast = Sim::new(Arc::clone(&program));
+    for (i, roots) in [all.clone(), all[..1].to_vec(), all.clone()]
+        .iter()
+        .enumerate()
+    {
+        let mut want = Vec::new();
+        let mut got = Vec::new();
+        for _ in 0..50 {
+            reference.run(1);
+            want.push(roots.iter().map(|&s| reference.read(s)).collect::<Vec<_>>());
+        }
+        fast.run_observed(50, roots, |s| {
+            got.push(roots.iter().map(|&k| s.read(k)).collect::<Vec<_>>());
+        });
+        assert_eq!(got, want, "list {i}");
+    }
+}

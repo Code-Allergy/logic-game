@@ -684,3 +684,125 @@ fn a_reimported_hierarchy_keeps_the_wires_of_its_new_ports() {
     let top = ws.definitions.values().find(|d| d.name == "top").unwrap();
     assert_eq!(top.wires, again.root.wires);
 }
+
+/// A chip named for a part's gate-level form that is not of its shape (a
+/// port renamed, resized, missing) is refused, not wired by guess; the
+/// one made before, unchanged, is used again.
+#[test]
+fn a_reused_gate_chip_must_have_the_parts_ports() {
+    let root = json!({"ops": [
+        {"add": [
+            {"name": "x", "type": "Input", "w": 8}, {"name": "y", "type": "Input", "w": 8},
+            {"name": "g", "type": "And", "w": 8}, {"name": "q", "type": "Output", "w": 8}
+        ]},
+        {"wire": [["x", "g.a"], ["y", "g.b"], ["g", "q"]]}
+    ]});
+    let (ws, _) = edit(&empty(), root);
+    let (made, report) = edit(&ws, json!({"ops": [{"expand": true}]}));
+    assert_eq!(report.circuits[0].expanded, 1, "{report}");
+    let another = json!({"ops": [
+        {"add": [{"name": "h", "type": "And", "w": 8}]},
+        {"expand": ["h"]}
+    ]});
+    // Unchanged, it is used again.
+    let (again, report) = edit(&made, another.clone());
+    assert_eq!(report.circuits[0].expanded, 1, "{report}");
+    assert_eq!(again.definitions.len(), made.definitions.len());
+    for (change, says) in [
+        (
+            json!({"set": [{"part": "a", "label": "z"}]}),
+            "has not one input \"a\"",
+        ),
+        (
+            json!({"set": [{"part": "a", "w": 4}]}),
+            "input \"a\" is 4 bits wide, not 8",
+        ),
+        (json!({"remove": ["a"]}), "it has 1 inputs, not 2"),
+    ] {
+        let (bad, _) = edit(
+            &made,
+            json!({"circuit": "And_8_gates", "ops": [change.clone()]}),
+        );
+        let e = refused(&bad, another.clone());
+        assert!(e.contains(says), "{change}: {e}");
+        assert!(e.contains("chip \"And_8_gates\""), "{e}");
+    }
+}
+
+/// The elements of a chip array share pin names only when their chips
+/// name their pins alike: an element changed to a chip with pins as wide
+/// but named otherwise ends the array, so `arr[1].B` is refused instead of
+/// being wired to the second chip's `C` (the first chip's `B` is pin 1).
+#[test]
+fn array_elements_with_other_pin_names_are_not_one_array() {
+    let chips = json!({"edits": [
+        {"circuit": "ab", "ops": [{"add": [
+            {"name": "A", "type": "Input"}, {"name": "B", "type": "Input"},
+            {"name": "Q", "type": "Output"}
+        ]}]},
+        {"circuit": "bc", "ops": [{"add": [
+            {"name": "B", "type": "Input"}, {"name": "C", "type": "Input"},
+            {"name": "Q", "type": "Output"}
+        ]}]},
+        {"circuit": "ab2", "ops": [{"add": [
+            {"name": "A", "type": "Input"}, {"name": "B", "type": "Input"},
+            {"name": "Q", "type": "Output"}
+        ]}]},
+        {"ops": [
+            {"add": [{"name": "x", "type": "Input"}, {"name": "arr", "use": "ab", "count": 2}]}
+        ]}
+    ]});
+    let (ws, _) = edit(&empty(), chips);
+    // Another chip with the same pin names: still one array.
+    let (same, _) = edit(
+        &ws,
+        json!({"ops": [{"set": [{"part": "arr[1]", "use": "ab2"}]}]}),
+    );
+    let (wired, _) = edit(&same, json!({"ops": [{"wire": [["x", "arr[1].B"]]}]}));
+    assert!(wired.root.wires.iter().any(|w| w.to.pin == 1));
+    // Pins named otherwise: no array to name.
+    let (other, _) = edit(
+        &ws,
+        json!({"ops": [{"set": [{"part": "arr[1]", "use": "bc"}]}]}),
+    );
+    let e = refused(&other, json!({"ops": [{"wire": [["x", "arr[1].B"]]}]}));
+    assert!(e.contains("no node \"arr\""), "{e}");
+}
+
+/// A label on a range of an array would name every element alike; it is
+/// refused, while the whole array and one element are relabelled.
+#[test]
+fn a_label_for_part_of_an_array_is_refused() {
+    let (ws, _) = edit(
+        &empty(),
+        json!({"ops": [{"add": [{"name": "n", "type": "Not", "count": 4}]}]}),
+    );
+    let e = refused(
+        &ws,
+        json!({"ops": [{"set": [{"part": "n[1..3]", "label": "inv"}]}]}),
+    );
+    assert!(e.contains("not a range"), "{e}");
+    let (one, _) = edit(
+        &ws,
+        json!({"ops": [{"set": [{"part": "n[1]", "label": "inv"}]}]}),
+    );
+    let labels: Vec<_> = one
+        .root
+        .nodes
+        .iter()
+        .filter_map(|n| n.label.clone())
+        .collect();
+    assert!(labels.iter().any(|l| l == "inv"), "{labels:?}");
+    let (all, _) = edit(
+        &ws,
+        json!({"ops": [{"set": [{"part": "n", "label": "inv"}]}]}),
+    );
+    let mut labels: Vec<_> = all
+        .root
+        .nodes
+        .iter()
+        .filter_map(|n| n.label.clone())
+        .collect();
+    labels.sort();
+    assert_eq!(labels, ["inv[0]", "inv[1]", "inv[2]", "inv[3]"]);
+}

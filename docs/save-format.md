@@ -109,6 +109,33 @@ written, so a saved wire always names the port it was connected to
 (ports are followed by node id, else by label and width; wires to a port
 that is gone are removed, and the editor says so).
 
+### Watched signals
+
+The waveform viewer's signals are saved with the workspace: a top-level
+`watches` array in a version 5 file (a version 6 file does not carry them;
+a loaded one starts with none). The field is left out when there are none,
+and files from before it load with none. The editor keeps the list while a
+workspace is open and writes it back; it holds at most 16.
+
+```json
+"watches": [
+  {"gate": "6c1b…", "pin": 0, "label": "Clock", "width": 1},
+  {"path": ["a41f…"], "gate": "9d02…", "pin": 1, "input": true, "label": "Sum.out", "width": 8}
+]
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `gate` | UUID | The gate whose pin is traced. |
+| `pin` | integer | Output pin `pin`, or input pin `pin` when `input` is true (the net feeding it: the way to trace a sink such as an output port). |
+| `input` | boolean, optional | See `pin`; false when left out. |
+| `path` | array of UUIDs, optional | The subcircuit instances from the root to the circuit holding `gate` (as an open instance view has them); empty or left out for the root circuit. |
+| `label` | string | Name shown in the viewer. |
+| `width` | integer | Bits of the net: 1 draws a square trace, more a value lane. |
+
+A watch whose gate is gone shows no data and can be removed in the viewer.
+Only the list is saved, not the recorded history.
+
 ### Stored tests
 
 A workspace may keep tests with its circuits, so that a chip's tests run
@@ -214,6 +241,7 @@ from 0 in the order listed.
 | `Ram` | `addr_bits`, `w` | addr, we(1), wdata | rdata(w) |
 | `Ram2` | `addr_bits`, `w`, `reads` (1..=8), `mask` (bool, optional, default false), `init` (array of integers, optional) | waddr, we(1, or w with `mask`), wdata, raddr0 .. raddr{reads-1} | rdata0 .. rdata{reads-1} (w) |
 | `Screen` | `mode`, `width`, `height`, `palette`, `scale`, `visible` (optional) | per `mode`, see below | – |
+| `Speaker` | `w` (1..=16), `mode`, `signed`, `clock`, `volume`, `pan` | value(w), and strobe(1) in `Strobe` mode | – |
 | `SubCircuit` | `definition` (circuit id) | the definition's inputs | the definition's outputs |
 
 `Screen` is the graphical display. `mode` is `"Pixel"` (inputs x, y,
@@ -233,6 +261,19 @@ addresses stay `width` x `height`. It is written only when set, so a
 screen without it reads and writes as before. In version 6, `palette` defaults to `"Mono"` and
 `scale` to 4, and `Screen` has no `w`. It has no outputs and keeps its
 picture as state (like a `Ram`).
+
+`Speaker` is the circuit's loudspeaker: it logs what its `value` pin is
+(`w` bits, 1 to 16) as the sound of the circuit, and has no outputs
+(`docs/audio.md`, "Speakers"). `mode` is `"Level"` (every change of the pin
+is a step of the sound: a beeper) or `"Strobe"` (every tick the `strobe`
+pin is 1 takes a sample: a DAC); `signed` (default false) says the samples
+are two's complement, not unsigned centred on half scale (ignored for one
+bit); `clock` is what one tick is in real time, in Hz, or 0 (the default)
+to follow the transport's tick rate; `volume` is a percentage (default 100)
+and `pan` goes from -100 (left) to 100 (right), default 0. Every field but
+`type` may be left out: `{"type": "Speaker"}` is a one-bit level beeper at
+the transport's rate. Files from before the part existed have none, and
+load as they were.
 
 Semantics are those of `docs/sim-v2-design.md` section 3.
 

@@ -247,6 +247,28 @@ pub fn standard_configs() -> Vec<GenConfig> {
     ]
 }
 
+/// Generator configs with speakers (small rings, so that they
+/// overflow), alone and with screens. Kept apart from
+/// [`standard_configs`], whose design counts other tests assert.
+pub fn speaker_configs() -> Vec<GenConfig> {
+    vec![
+        GenConfig {
+            state_percent: 40,
+            speakers: true,
+            ..Default::default()
+        },
+        GenConfig {
+            state_percent: 50,
+            speakers: true,
+            screens: true,
+            max_depth: 3,
+            child_defs: 3,
+            instance_percent: 15,
+            ..Default::default()
+        },
+    ]
+}
+
 // ── Batches (tick fusion, clock-phase variants) ──────────────────────────
 
 /// The JIT backend (`SimOptions::jit`) is compiled in: logi-sim feature

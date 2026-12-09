@@ -140,6 +140,10 @@ struct WorkspaceFile {
     /// Stored tests by circuit id (left out when there are none).
     #[serde(default, skip_serializing_if = "CircuitTests::is_empty")]
     tests: CircuitTests,
+    /// Signals watched in the waveform viewer (left out when there are
+    /// none; older files have none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    watches: Vec<crate::sim::WatchedSignal>,
 }
 
 /// Environment variable that overrides the player's data folder (the
@@ -1106,6 +1110,7 @@ pub fn parse_workspace_text(name: &str, text: &str) -> Result<WorkspaceDocument,
             .map(|(id, c)| (id, Arc::new(c)))
             .collect(),
         tests: file.tests,
+        watches: file.watches,
         tick_rate: file.tick_rate,
     };
     workspace.tests = workspace.kept_tests();
@@ -1259,6 +1264,7 @@ fn workspace_json(name: &str, workspace: &WorkspaceDocument) -> Result<String, W
             .chain(definitions.into_iter().map(|d| (**d).clone()))
             .collect(),
         tests: workspace.kept_tests(),
+        watches: workspace.watches.clone(),
     };
     Ok(serde_json::to_string_pretty(&file)?)
 }
@@ -2045,6 +2051,7 @@ mod tests {
             let config = SimulationConfig {
                 tick_rate: hz,
                 unlimited_tick_rate: false,
+                ..Default::default()
             };
             let rate = TickRate::of(&config);
             assert_eq!(rate, want, "{hz}");

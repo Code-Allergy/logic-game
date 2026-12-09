@@ -14,7 +14,7 @@ use std::sync::Arc;
 use smallvec::SmallVec;
 
 use super::rng::Rng;
-use crate::netlist::{DefId, Design, NetId, NodeId, NodeKind, ScreenMode};
+use crate::netlist::{DefId, Design, NetId, NodeId, NodeKind, ScreenMode, SpeakerMode};
 
 #[derive(Debug, Clone)]
 pub struct GenConfig {
@@ -46,6 +46,9 @@ pub struct GenConfig {
     /// Also draw `Screen` state elements (all three modes). Off by default
     /// so the designs of existing seeds stay the same.
     pub screens: bool,
+    /// Also draw `Speaker` state elements (both modes, small rings so
+    /// that they overflow). Off by default for the same reason.
+    pub speakers: bool,
 }
 
 /// Combinational primitive mix for the generator.
@@ -76,6 +79,7 @@ impl Default for GenConfig {
             inject_loop: false,
             ops: OpMix::All,
             screens: false,
+            speakers: false,
         }
     }
 }
@@ -99,6 +103,7 @@ impl GenConfig {
             inject_loop: false,
             ops: OpMix::All,
             screens: false,
+            speakers: false,
         }
     }
 
@@ -333,8 +338,12 @@ impl<'a> DefGen<'a> {
         let w = self.width();
         let addr_bits = self.rng.range(1, 6) as u8;
         // Screens come last so that designs without them are unchanged.
-        let kinds = if self.cfg.screens { 7 } else { 6 };
-        match self.rng.below(kinds) {
+        let kinds = 6 + usize::from(self.cfg.screens) + usize::from(self.cfg.speakers);
+        let mut pick = self.rng.below(kinds);
+        if pick == 6 && !self.cfg.screens {
+            pick = 7;
+        }
+        match pick {
             0 => self.deferred_node(NodeKind::Delay { w }),
             1 => self.deferred_node(NodeKind::Register { w }),
             2 => self.deferred_node(NodeKind::SrLatch),
@@ -380,6 +389,17 @@ impl<'a> DefGen<'a> {
                 self.deferred.push((id, 0, addr_bits));
                 self.deferred.push((id, 1, if mask { w } else { 1 }));
                 self.deferred.push((id, 2, w));
+            }
+            // A speaker has no outputs and no combinational inputs.
+            7 => {
+                let mode = if self.rng.coin() {
+                    SpeakerMode::Level
+                } else {
+                    SpeakerMode::Strobe
+                };
+                let w = self.rng.range(1, 16) as u8;
+                let ring_bits = self.rng.range(4, 6) as u8;
+                self.deferred_node(NodeKind::Speaker { mode, w, ring_bits });
             }
             // A screen has no outputs and no combinational inputs.
             _ => {

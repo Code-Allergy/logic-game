@@ -54,16 +54,20 @@ use bevy::prelude::*;
 use logi_sim::compile::{CompileError, NodePath, Options};
 #[cfg(not(target_arch = "wasm32"))]
 use logi_sim::engine::Engine;
-use logi_sim::engine::{EngineEvent, LocalEngine, MemProbe, Probe, ProbeFrame, Rate};
+use logi_sim::engine::{EngineEvent, LocalEngine, MemProbe, Probe, ProbeFrame, Rate, Watch};
 use logi_sim::netlist::{DefId, Design, NodeId, NodeKind, PinRef};
+use logi_sim::stream::{
+    DEFAULT_RING_RECORDS, Recording, SharedRecording, StreamProbe, StreamRelay, StreamRing,
+};
 use uuid::Uuid;
 
 use super::document::{CircuitDocument, CircuitLibrary, DocNode};
+use super::speaker::{SpeakerParams, SpeakerSite, find_speakers};
 use super::view::{CircuitView, InstanceViewItem};
 use super::visuals::EntityWorkCounter;
 use super::{
-    GateIdentity, GateKind, GateLabel, GateProbes, GateType, GateValues, InputDrive,
-    SimulationConfig, WireEndpoints, WireState,
+    GateIdentity, GateKind, GateLabel, GateProbes, GateType, GateValues, InputDrive, ResolvedWatch,
+    SimulationConfig, WatchRequest, WireEndpoints, WireState, WorkspaceWatches,
 };
 
 /// Which engine runs the simulation.
@@ -115,8 +119,6 @@ mod web {
 
     use sim_worker::client::WorkerClient;
 
-    /// Where the worker's loader script is, relative to the page.
-    const WORKER_URL: &str = "./sim-worker_loader.js";
     /// A worker that has not said it runs after this long is given up on.
     pub const READY_TIMEOUT_SECS: u64 = 15;
 
@@ -131,7 +133,7 @@ mod web {
     }
 
     pub fn spawn() -> Result<(), String> {
-        let w = WorkerClient::spawn(WORKER_URL)?;
+        let w = WorkerClient::spawn()?;
         WORKER.with_borrow_mut(|slot| *slot = Some(w));
         Ok(())
     }
@@ -264,11 +266,33 @@ pub struct SimBridge {
     view_resolved: Option<(Vec<NodeId>, Uuid)>,
     /// Bumped whenever probe bindings may have changed.
     binding_generation: u64,
+    /// The signals the waveform viewer watches, resolved at every probe
+    /// rebuild and sent to the engine.
+    watches: Vec<WatchRequest>,
+    /// What they resolved to at the last probe rebuild.
+    resolved_watches: Vec<ResolvedWatch>,
     running: bool,
     tick_rate: Option<f64>,
     sent_rate: Option<Rate>,
     events: Vec<EngineEvent>,
     last_event_revision: u64,
+    /// The speakers of the whole design (every instance of every chip),
+    /// in stream order, and where their events go once there is one.
+    speakers: Vec<SpeakerSite>,
+    speaker_ring: Option<Arc<StreamRing>>,
+    /// Puts what the worker sends into the ring (see [`StreamRelay`]).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    speaker_relay: StreamRelay,
+    /// Changes whenever `speakers` does.
+    speaker_generation: u64,
+    /// The stream of each root-level speaker node.
+    speaker_stream: HashMap<NodeId, usize>,
+    /// The speakers the engine reads (without their parameters), and
+    /// whether it has been given the ring.
+    speaker_probes: Vec<StreamProbe>,
+    speaker_sink_set: bool,
+    /// A recording of the speakers in progress (see [`Self::start_recording`]).
+    recording: Option<SharedRecording>,
     /// The last value driven onto each root input, to hand to another
     /// engine if the worker has to be given up on.
     driven: Mutex<HashMap<NodeId, u64>>,
@@ -333,6 +357,8 @@ impl SimBridge {
             probe_index: HashMap::new(),
             mem_probe_index: HashMap::new(),
             view_open: false,
+            watches: Vec::new(),
+            resolved_watches: Vec::new(),
             view_path: None,
             view_resolved: None,
             binding_generation: 0,
@@ -341,6 +367,14 @@ impl SimBridge {
             sent_rate: None,
             events: Vec::new(),
             last_event_revision: 0,
+            speakers: Vec::new(),
+            speaker_ring: None,
+            speaker_relay: StreamRelay::default(),
+            speaker_generation: 0,
+            speaker_stream: HashMap::new(),
+            speaker_probes: Vec::new(),
+            speaker_sink_set: false,
+            recording: None,
             driven: Mutex::new(HashMap::new()),
         };
         bridge.apply_rate();
@@ -431,6 +465,21 @@ impl SimBridge {
             && entry.kind.as_ref() == Some(kind)
             && entry.uuid == uuid
         {
+            return false;
+        }
+        // A speaker whose volume, pan, clock or signedness changed is the
+        // same node: its sound follows at once, with nothing recompiled
+        // and the circuit's state kept.
+        if let Some(entry) = self.gates.get_mut(&entity)
+            && entry.uuid == uuid
+            && entry.node.is_some()
+            && entry
+                .kind
+                .as_ref()
+                .is_some_and(|old| old.same_simulated(kind))
+        {
+            entry.kind = Some(kind.clone());
+            self.probes_dirty = true;
             return false;
         }
         self.remove_gate(entity);
@@ -629,7 +678,11 @@ impl SimBridge {
         let mut stale: HashSet<Uuid> = b
             .nodes
             .iter()
-            .filter(|(uuid, (_, kind))| wanted.get(*uuid).is_none_or(|n| &n.kind != kind))
+            .filter(|(uuid, (_, kind))| {
+                wanted
+                    .get(*uuid)
+                    .is_none_or(|n| !n.kind.same_simulated(kind))
+            })
             .map(|(uuid, _)| *uuid)
             .collect();
         if ports_changed {
@@ -641,6 +694,14 @@ impl SimBridge {
         for uuid in stale {
             if let Some((node, _)) = b.nodes.remove(&uuid) {
                 let _ = self.design.remove_node(def, node);
+            }
+        }
+        // A speaker whose sound parameters changed keeps its node.
+        for (uuid, (_, kind)) in &mut b.nodes {
+            if let Some(n) = wanted.get(uuid)
+                && n.kind != *kind
+            {
+                *kind = n.kind.clone();
             }
         }
 
@@ -879,6 +940,96 @@ impl SimBridge {
         Some((nodes, def))
     }
 
+    /// Watch these signals (replacing the list). Their value changes are
+    /// recorded by the engine, tick by tick, only while the list is not
+    /// empty; see [`ProbeFrame::waves`].
+    pub fn set_watches(&mut self, watches: &[WatchRequest]) {
+        if self.watches != watches {
+            self.watches = watches.to_vec();
+            self.probes_dirty = true;
+        }
+    }
+
+    /// Forget the recorded traces (the watches stay).
+    pub fn clear_waves(&self) {
+        self.with_runtime(|rt| match rt {
+            #[cfg(not(target_arch = "wasm32"))]
+            Runtime::Threaded(engine) => engine.clear_waves(),
+            Runtime::Local { engine, .. } => engine.core.clear_waves(),
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {
+                web::with(|w| w.client_mut().clear_waves());
+            }
+        });
+    }
+
+    /// What the watches resolved to at the last probe rebuild.
+    pub fn resolved_watches(&self) -> &[ResolvedWatch] {
+        &self.resolved_watches
+    }
+
+    /// The pin of a watched instance port as the definition orders its
+    /// ports now (`pin` for anything else).
+    fn watch_pin(&self, def: DefId, node: NodeId, w: &WatchRequest) -> Option<u8> {
+        let Some(port) = w.port else {
+            return Some(w.pin);
+        };
+        let Some(built) = self
+            .instance_target(def, node)
+            .and_then(|target| self.built.get(&target))
+        else {
+            return Some(w.pin);
+        };
+        let (ins, outs) = built.doc.interface();
+        let ports = if w.input { ins } else { outs };
+        let at = ports.iter().position(|n| n.id == port)?;
+        u8::try_from(at).ok()
+    }
+
+    /// The probe of a watched signal (its net at the instance path), the
+    /// pin it is on and the width of the net. A Display inside an
+    /// instance is not a node of the definition: it is read from the
+    /// source of its wire.
+    fn resolve_watch(&self, w: &WatchRequest) -> Option<(Probe, u8, u8)> {
+        let (nodes, def_id, built) = if w.path.is_empty() {
+            (Vec::new(), self.design.root, None)
+        } else {
+            let (nodes, doc) = self.resolve_instance_path(&w.path)?;
+            let built = self.built.get(&doc)?;
+            (nodes, built.def, Some(built))
+        };
+        let def = self.design.def(def_id).ok()?;
+        let node = match built {
+            None => self.node_by_uuid.get(&w.gate).copied(),
+            Some(b) => b.nodes.get(&w.gate).map(|(n, _)| *n),
+        };
+        let (net, pin) = match node {
+            Some(node) => {
+                let pin = self.watch_pin(def_id, node, w)?;
+                let net = if w.input {
+                    def.input_net(node, pin)?
+                } else {
+                    def.output_net(node, pin)?
+                };
+                (net, pin)
+            }
+            None => {
+                let b = built?;
+                if !w.input || !matches!(b.doc.node(w.gate)?.kind, GateKind::Display { .. }) {
+                    return None;
+                }
+                let wire = b
+                    .doc
+                    .wires
+                    .iter()
+                    .find(|x| x.to.node == w.gate && x.to.pin == w.pin)?;
+                let (src, _) = b.nodes.get(&wire.from.node)?;
+                (def.output_net(*src, wire.from.pin)?, w.pin)
+            }
+        };
+        Some((Probe { path: nodes, net }, pin, def.nets[net].width))
+    }
+
     /// The node path of the open instance view, as probed.
     pub fn view_node_path(&self) -> Option<&[NodeId]> {
         self.view_resolved.as_ref().map(|(path, _)| path.as_slice())
@@ -1017,24 +1168,245 @@ impl SimBridge {
             }
             self.view_resolved = Some(resolved);
         }
+        let mut resolved = Vec::new();
+        let watches: Vec<Watch> = self
+            .watches
+            .iter()
+            .map(|w| {
+                let found = self.resolve_watch(w);
+                if let Some((_, pin, width)) = &found {
+                    resolved.push(ResolvedWatch {
+                        id: w.id,
+                        pin: *pin,
+                        width: *width,
+                    });
+                }
+                Watch {
+                    id: w.id,
+                    probe: found.map(|(p, ..)| p),
+                }
+            })
+            .collect();
+        self.resolved_watches = resolved;
         self.with_runtime(|rt| match rt {
             #[cfg(not(target_arch = "wasm32"))]
             Runtime::Threaded(engine) => {
+                engine.set_watches(watches);
                 engine.set_probes(probes);
                 engine.set_mem_probes(mem_probes);
                 // Frames read after this use the new probe layout.
                 engine.sync();
             }
             Runtime::Local { engine, .. } => {
+                engine.core.set_watches(watches);
                 engine.core.set_probes(probes);
                 engine.core.set_mem_probes(mem_probes);
             }
             // Frames built for the old lists are not shown (their epoch).
             #[cfg(target_arch = "wasm32")]
             Runtime::Remote { .. } => {
-                web::with(|w| w.client_mut().set_probes(probes, mem_probes));
+                web::with(|w| w.client_mut().set_probes(probes, mem_probes, watches));
             }
         });
+        self.rebuild_speakers();
+    }
+
+    /// The editor's parameters of every speaker of the design, by
+    /// definition and node: the root's from the gates, a chip's from its
+    /// document.
+    fn speaker_table(&self) -> HashMap<(DefId, NodeId), SpeakerParams> {
+        let mut table = HashMap::new();
+        let root = self.design.root;
+        for entry in self.gates.values() {
+            if let (Some(node), Some(params)) = (
+                entry.node,
+                entry.kind.as_ref().and_then(GateKind::speaker_params),
+            ) {
+                table.insert((root, node), params);
+            }
+        }
+        for b in self.built.values() {
+            for (node, kind) in b.nodes.values() {
+                if let Some(params) = kind.speaker_params() {
+                    table.insert((b.def, *node), params);
+                }
+            }
+        }
+        table
+    }
+
+    /// Find the speakers of the whole design (every instance of every
+    /// chip), tell the engine to read them out, and note them for the
+    /// audio side. The ring is made when the first speaker appears.
+    fn rebuild_speakers(&mut self) {
+        let table = self.speaker_table();
+        let sites = find_speakers(&self.design, &|def, node| table.get(&(def, node)).copied());
+        if sites == self.speakers {
+            return;
+        }
+        let probes: Vec<StreamProbe> = sites
+            .iter()
+            .map(|s| StreamProbe {
+                path: s.path.clone(),
+                node: s.node,
+            })
+            .collect();
+        // A change of a speaker's volume, pan or clock changes its params
+        // only: the engine is not told (resolving the probes again would
+        // skip what is in the speakers' rings, and setting the sink
+        // restarts every stream), the audio side is, by the generation.
+        let probes_changed = probes != self.speaker_probes;
+        self.speakers = sites;
+        self.speaker_generation += 1;
+        if !probes_changed {
+            return;
+        }
+        self.speaker_stream = self
+            .speakers
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.path.is_empty())
+            .map(|(k, s)| (s.node, k))
+            .collect();
+        self.speaker_probes = probes.clone();
+        if self.speaker_ring.is_none() && !probes.is_empty() {
+            self.speaker_ring = Some(StreamRing::new(DEFAULT_RING_RECORDS));
+            #[cfg(target_arch = "wasm32")]
+            self.publish_follow_rate();
+        }
+        // The sink is given once (a recording takes it away and gives it
+        // back when it is done).
+        let sink = (self.recording.is_none() && !self.speaker_sink_set)
+            .then(|| self.speaker_ring.clone())
+            .flatten();
+        self.speaker_sink_set |= sink.is_some();
+        self.with_runtime(|rt| match rt {
+            #[cfg(not(target_arch = "wasm32"))]
+            Runtime::Threaded(engine) => {
+                engine.set_stream_probes(probes);
+                if let Some(ring) = sink {
+                    engine.set_stream_sink(Some(ring));
+                }
+            }
+            Runtime::Local { engine, .. } => {
+                engine.core.set_stream_probes(probes);
+                if let Some(ring) = sink {
+                    engine.core.set_stream_sink(Some(ring));
+                }
+            }
+            // The worker reads them out into its own ring and sends the
+            // events over (see `Self::pump_speaker_stream`).
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {
+                web::with(|w| {
+                    let mut c = w.client_mut();
+                    c.set_stream_probes(probes);
+                    if sink.is_some() {
+                        c.set_stream_sink(true);
+                    }
+                });
+            }
+        });
+    }
+
+    /// The ring the speakers' events are played from, once the design
+    /// has had a speaker.
+    pub fn speaker_ring(&self) -> Option<&Arc<StreamRing>> {
+        self.speaker_ring.as_ref()
+    }
+
+    /// Every speaker of the design in stream order.
+    pub fn speakers(&self) -> &[SpeakerSite] {
+        &self.speakers
+    }
+
+    /// Changes whenever [`Self::speakers`] does.
+    pub fn speaker_generation(&self) -> u64 {
+        self.speaker_generation
+    }
+
+    /// The stream of a speaker gate of the root circuit.
+    pub fn speaker_stream(&self, entity: Entity) -> Option<usize> {
+        self.speaker_stream.get(&self.node_of(entity)?).copied()
+    }
+
+    /// The clock the design declares (the first speaker's that has one),
+    /// for "Real speed".
+    pub fn declared_clock(&self) -> Option<f64> {
+        super::speaker::declared_clock(&self.speakers)
+    }
+
+    /// Record `ticks` ticks of the speakers from now on, with the live
+    /// sound off and the simulation running as fast as it goes. The
+    /// caller restores the rate with [`Self::set_running`] and
+    /// [`Self::set_tick_rate`] when [`Self::finish_recording`] says it is
+    /// done. `None` when no speaker is registered or a recording is
+    /// already under way.
+    pub fn start_recording(&mut self, ticks: u64) -> Option<SharedRecording> {
+        if self.speakers.is_empty() || self.recording.is_some() {
+            return None;
+        }
+        let rec = SharedRecording::default();
+        self.recording = Some(rec.clone());
+        let r = (rec.clone(), ticks);
+        self.with_runtime(|rt| match rt {
+            #[cfg(not(target_arch = "wasm32"))]
+            Runtime::Threaded(engine) => {
+                engine.set_stream_sink(None);
+                engine.set_stream_recorder(Some(r));
+            }
+            Runtime::Local { engine, .. } => {
+                engine.core.set_stream_sink(None);
+                engine.core.set_stream_recorder(Some(r));
+            }
+            // Recorded in the worker (as fast as it goes, whatever the
+            // page does); the events come over as it records.
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {
+                web::with(|w| {
+                    let mut c = w.client_mut();
+                    c.set_stream_sink(false);
+                    c.set_stream_recorder(Some(r));
+                });
+            }
+        });
+        // The rate is the recording's until it is finished.
+        self.apply_rate();
+        Some(rec)
+    }
+
+    /// The recording under way, if any.
+    pub fn recording(&self) -> Option<&SharedRecording> {
+        self.recording.as_ref()
+    }
+
+    /// End the recording and take what it kept; the live sound and the
+    /// transport's rate come back.
+    pub fn finish_recording(&mut self) -> Option<Recording> {
+        let rec = self.recording.take()?;
+        let ring = self.speaker_ring.clone();
+        self.with_runtime(|rt| match rt {
+            #[cfg(not(target_arch = "wasm32"))]
+            Runtime::Threaded(engine) => {
+                engine.set_stream_recorder(None);
+                engine.set_stream_sink(ring);
+            }
+            Runtime::Local { engine, .. } => {
+                engine.core.set_stream_recorder(None);
+                engine.core.set_stream_sink(ring);
+            }
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {
+                web::with(|w| {
+                    let mut c = w.client_mut();
+                    c.set_stream_recorder(None);
+                    c.set_stream_sink(ring.is_some());
+                });
+            }
+        });
+        self.apply_rate();
+        let r = rec.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Some(r)
     }
 
     /// Whether any screen is probed (see [`Self::request_screens`]).
@@ -1151,16 +1523,41 @@ impl SimBridge {
         self.apply_rate();
     }
 
+    /// The pacing in Hz that the speakers' ring publishes (0: not paced).
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+    fn follow_hz(rate: Option<Rate>) -> f64 {
+        match rate {
+            Some(Rate::Hz(hz)) => hz,
+            _ => 0.0,
+        }
+    }
+
+    /// Across the worker the page publishes the pacing in the ring (the
+    /// engine does it itself when it runs here). Also when the ring is
+    /// made or replaced, not only when the rate changes.
+    #[cfg(target_arch = "wasm32")]
+    fn publish_follow_rate(&self) {
+        if let Some(ring) = &self.speaker_ring {
+            ring.set_follow_hz(Self::follow_hz(self.sent_rate));
+        }
+    }
+
     fn apply_rate(&mut self) {
-        let rate = match (self.running, self.tick_rate) {
-            (false, _) => Rate::Paused,
-            (true, None) => Rate::Unlimited,
-            (true, Some(hz)) => Rate::Hz(hz.max(0.1)),
+        let rate = match (self.recording.is_some(), self.running, self.tick_rate) {
+            // A recording runs as fast as the circuit goes, paused or not.
+            (true, _, _) => Rate::Unlimited,
+            (false, false, _) => Rate::Paused,
+            (false, true, None) => Rate::Unlimited,
+            (false, true, Some(hz)) => Rate::Hz(hz.max(0.1)),
         };
         if self.sent_rate == Some(rate) {
             return;
         }
         self.sent_rate = Some(rate);
+        // The engine publishes the pacing in the ring; across the worker
+        // the page does.
+        #[cfg(target_arch = "wasm32")]
+        self.publish_follow_rate();
         self.with_runtime(|rt| match rt {
             #[cfg(not(target_arch = "wasm32"))]
             Runtime::Threaded(engine) => engine.set_rate(rate),
@@ -1288,7 +1685,10 @@ impl SimBridge {
             .unwrap_or_default(),
         });
         #[cfg(target_arch = "wasm32")]
-        self.check_worker();
+        {
+            self.pump_speaker_stream();
+            self.check_worker();
+        }
         for e in &new {
             let rev = match e {
                 EngineEvent::Loaded { revision, .. }
@@ -1297,6 +1697,19 @@ impl SimBridge {
             self.last_event_revision = self.last_event_revision.max(rev);
         }
         self.events.append(&mut new);
+    }
+
+    /// Hand the speakers' events the worker sent to the audio side's ring.
+    #[cfg(target_arch = "wasm32")]
+    fn pump_speaker_stream(&mut self) {
+        let msgs = web::with(|w| w.client_mut().take_stream()).unwrap_or_default();
+        if msgs.is_empty() {
+            return;
+        }
+        // No ring (no speaker any more): nothing listens.
+        if let Some(ring) = &self.speaker_ring {
+            self.speaker_relay.push(ring, &msgs);
+        }
     }
 
     /// Give up on the worker if it failed or never started, and run the
@@ -1310,6 +1723,8 @@ impl SimBridge {
             web::with(|w| {
                 if let Some(f) = w.failure() {
                     Some(f)
+                } else if let Some(why) = w.client().incompatible() {
+                    Some(format!("it is not this page's build: {why}"))
                 } else if w.client().ready().is_none()
                     && since.elapsed().as_secs() >= web::READY_TIMEOUT_SECS
                 {
@@ -1330,6 +1745,7 @@ impl SimBridge {
         self.probes_dirty = true;
         self.sent_rate = None;
         self.apply_rate();
+        self.resend_speakers_to_local();
         let driven: Vec<(NodeId, u64)> = self
             .driven
             .lock()
@@ -1344,6 +1760,35 @@ impl SimBridge {
                 }
             }
         });
+    }
+
+    /// The engine was replaced by the in-page one: tell it the speakers
+    /// and where their events go again. A recording the worker was making
+    /// is lost (it is over, broken).
+    #[cfg(target_arch = "wasm32")]
+    fn resend_speakers_to_local(&mut self) {
+        if let Some(rec) = &self.recording
+            && let Ok(mut r) = rec.lock()
+            && !r.done
+        {
+            r.broken = true;
+            r.done = true;
+        }
+        let probes = self.speaker_probes.clone();
+        let ring = self.speaker_ring.clone();
+        let sink = self.recording.is_none().then_some(ring).flatten();
+        self.speaker_sink_set = sink.is_some();
+        self.with_runtime(|rt| {
+            if let Runtime::Local { engine, .. } = rt {
+                engine.core.set_stream_probes(probes);
+                if let Some(ring) = sink {
+                    engine.core.set_stream_sink(Some(ring));
+                }
+            }
+        });
+        // Records its pacing in the ring.
+        self.sent_rate = None;
+        self.apply_rate();
     }
 
     pub fn take_events(&mut self) -> Vec<EngineEvent> {
@@ -1490,7 +1935,18 @@ pub fn sync_design_system(
     mut gate_probes: Query<(Entity, &mut GateProbes), RootOnly>,
     mut view_bindings: ViewBindings,
     work: Option<Res<EntityWorkCounter>>,
+    mut watches: Option<ResMut<WorkspaceWatches>>,
 ) {
+    if let Some(watches) = &watches
+        && (watches.is_changed() || bridge.is_added())
+    {
+        let requests: Vec<WatchRequest> = watches
+            .signals
+            .iter()
+            .map(|(id, signal)| WatchRequest::of(*id, signal))
+            .collect();
+        bridge.set_watches(&requests);
+    }
     if view.is_changed() {
         bridge.set_view(&view);
     }
@@ -1570,6 +2026,13 @@ pub fn sync_design_system(
     }
 
     let rebound = bridge.flush();
+    if rebound && let Some(watches) = watches.as_mut() {
+        // The widths and pins the watches resolved to (not a change the
+        // bridge needs to hear of: the request is the same pin).
+        watches
+            .bypass_change_detection()
+            .apply_resolved(bridge.resolved_watches());
+    }
     if bridge.view_open {
         if rebound || !view_bindings.changed.is_empty() {
             EntityWorkCounter::add(
@@ -1751,14 +2214,16 @@ pub fn drive_local_engine_system(bridge: Res<SimBridge>) {
 /// Copy the latest probe frame into [`GateValues`] and [`WireState`].
 pub fn project_probes_system(
     bridge: Res<SimBridge>,
-    mut last: Local<Option<(u64, u64, u64)>>,
+    mut last: Local<Option<(u64, u64, u64, u32)>>,
     mut gates: Query<(&GateProbes, &mut GateValues)>,
     mut wires: Query<&mut WireState>,
     work: Option<Res<EntityWorkCounter>>,
 ) {
     let generation = bridge.binding_generation();
     bridge.with_frame(|frame| {
-        let key = (frame.revision, frame.tick, generation);
+        // The epoch too: a view switch while paused brings a frame with
+        // the same revision and tick for other probes.
+        let key = (frame.revision, frame.tick, generation, frame.epoch);
         if *last == Some(key) {
             return;
         }
@@ -1788,16 +2253,23 @@ pub fn project_probes_system(
 }
 
 /// Forward tick-rate changes to the engine.
-pub fn update_tickrate_system(sim_config: Res<SimulationConfig>, mut bridge: ResMut<SimBridge>) {
+pub fn update_tickrate_system(
+    mut sim_config: ResMut<SimulationConfig>,
+    mut bridge: ResMut<SimBridge>,
+) {
+    // The clock the speakers declare follows the design (and is what
+    // "Real speed" runs at).
+    let clock = bridge.declared_clock();
+    if sim_config.speaker_clock != clock {
+        sim_config.speaker_clock = clock;
+    }
+    if sim_config.speakers != bridge.speakers().len() {
+        sim_config.speakers = bridge.speakers().len();
+    }
     if !sim_config.is_changed() {
         return;
     }
-    let rate = if sim_config.unlimited_tick_rate {
-        None
-    } else {
-        Some(sim_config.tick_rate)
-    };
-    bridge.set_tick_rate(rate);
+    bridge.set_tick_rate(sim_config.pacing());
 }
 
 /// The pin indices of a side with `count` pins that a wire or a probe can
@@ -1810,7 +2282,7 @@ fn pin_indices(count: usize) -> impl Iterator<Item = u8> {
 
 #[cfg(test)]
 mod pin_index_tests {
-    use super::pin_indices;
+    use super::{Rate, SimBridge, pin_indices};
 
     /// A side of exactly 256 pins has all of them (the count cast to `u8`
     /// was 0: none), and a longer one stops at the 256th.
@@ -1821,5 +2293,14 @@ mod pin_index_tests {
         assert_eq!(pin_indices(256).count(), 256);
         assert_eq!(pin_indices(256).last(), Some(255));
         assert_eq!(pin_indices(300).count(), 256);
+    }
+
+    #[test]
+    fn the_published_pacing_is_the_paced_rate_and_zero_otherwise() {
+        assert_eq!(SimBridge::follow_hz(Some(Rate::Hz(4.0e6))), 4.0e6);
+        assert_eq!(SimBridge::follow_hz(Some(Rate::Unlimited)), 0.0);
+        assert_eq!(SimBridge::follow_hz(Some(Rate::Paused)), 0.0);
+        // Nothing sent yet.
+        assert_eq!(SimBridge::follow_hz(None), 0.0);
     }
 }

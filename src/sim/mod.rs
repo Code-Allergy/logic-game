@@ -60,10 +60,12 @@ pub mod screen;
 pub mod shapes;
 pub mod source;
 pub mod spatial_grid;
+pub mod speaker;
 pub mod stats;
 pub mod systems;
 pub mod view;
 pub mod visuals;
+pub mod waves;
 #[cfg(target_arch = "wasm32")]
 pub mod webbench;
 pub mod wiring;
@@ -80,10 +82,12 @@ pub use document::{
 pub use history::{HISTORY_LIMIT, HistoryCommand, UndoHistory};
 pub use kind::{GateKind, MAX_SCREEN_SCALE, SCREEN_BEZEL, ScreenMode, ScreenPalette, TEXT_CELL};
 pub use plugin::{SimulationPlugin, SimulationRuntimePlugin, SimulationViewPlugin};
+pub use speaker::{SpeakerMode, SpeakerParams, SpeakerSite};
 pub use view::{
     CircuitView, CloseView, InstanceViewItem, OpenDefinitionView, OpenInstanceView, ViewFrame,
 };
 pub use visuals::{EntityWorkCounter, LoopHighlight, ON_TOP_Z, OnTop, SimulationVisualsPlugin};
+pub use waves::{MAX_WATCHES, ResolvedWatch, WatchRequest, WatchedSignal, WorkspaceWatches};
 
 use bevy::prelude::*;
 use bevy::reflect::Reflect;
@@ -181,6 +185,25 @@ impl MultiSelection {
 pub struct SimulationConfig {
     pub tick_rate: f64,
     pub unlimited_tick_rate: bool,
+    /// "Real speed": run at the clock the circuit's speakers declare (the
+    /// NES's 5.37 MHz), so that they sound as they would on the real
+    /// machine, whatever the tick rate says. Only offered, and only in
+    /// effect, while a speaker declares a clock.
+    pub real_speed: bool,
+    /// The clock the design's speakers declare, kept up to date by
+    /// [`bridge::update_tickrate_system`].
+    pub speaker_clock: Option<f64>,
+    /// How many speakers the design has (kept up to date like
+    /// `speaker_clock`): Record is offered when there are some.
+    pub speakers: usize,
+    /// Seconds of simulated time Record records.
+    pub record_seconds: u32,
+    /// The Record button was pressed (taken by `editor::record`).
+    pub record_request: bool,
+    /// How far a recording under way is, 0..=1.
+    pub record_progress: Option<f32>,
+    /// The Cancel button was pressed during a recording.
+    pub record_cancel: bool,
 }
 
 impl Default for SimulationConfig {
@@ -188,6 +211,25 @@ impl Default for SimulationConfig {
         Self {
             tick_rate: DEFAULT_TICK_RATE,
             unlimited_tick_rate: false,
+            real_speed: false,
+            speaker_clock: None,
+            speakers: 0,
+            record_seconds: 10,
+            record_request: false,
+            record_progress: None,
+            record_cancel: false,
+        }
+    }
+}
+
+impl SimulationConfig {
+    /// The rate the simulation is paced at: `None` is unlimited. With
+    /// "Real speed" on and a clock declared it is that clock.
+    pub fn pacing(&self) -> Option<f64> {
+        match (self.real_speed, self.speaker_clock) {
+            (true, Some(clock)) => Some(clock),
+            _ if self.unlimited_tick_rate => None,
+            _ => Some(self.tick_rate),
         }
     }
 }

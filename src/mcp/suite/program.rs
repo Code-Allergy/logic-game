@@ -159,9 +159,18 @@ pub(super) fn run(
         Kind::Image => {
             m.locate(0)?;
             let path = config.expect.as_ref().ok_or("no \"expect\"")?;
+            let expect = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            // Nothing to compare would pass whatever the screen shows (a
+            // reference that failed to be made, say).
+            if expect.is_empty() {
+                return Err(format!(
+                    "{}: empty; an image to compare has at least one byte",
+                    path.display()
+                ));
+            }
             Box::new(Image {
                 done: m.cond(config, config.done.as_deref().unwrap_or(""))?,
-                expect: std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?,
+                expect,
                 what: path.display().to_string(),
             })
         }

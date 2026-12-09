@@ -305,8 +305,13 @@ fn serve(world: &mut World, inbox: &mut McpInbox, request: AppRequest) {
                             // edit of only them is a step of the history
                             // too and the workspace stays unsaved.
                             let tests = ws.kept_tests();
-                            let target =
-                                Snapshot::of(ws.root, ws.definitions, tests, revision.current);
+                            let target = Snapshot::of(
+                                ws.root,
+                                ws.definitions,
+                                tests,
+                                ws.watches,
+                                revision.current,
+                            );
                             history.restore(&target);
                             revision.mark_dirty();
                             Ok(())
@@ -546,6 +551,7 @@ fn read(world: &mut World, chips: &HashSet<Uuid>) -> Result<AppWorkspace, String
                   library: Res<CircuitLibrary>,
                   revision: Res<WorkspaceRevision>,
                   tests: Option<Res<WorkspaceTests>>,
+                  watches: Option<Res<crate::sim::WorkspaceWatches>>,
                   tick_rate: Option<Res<crate::sim::WorkspaceTickRate>>| {
                 // The root, the chips it reaches, and the session's chips
                 // that are not placed yet.
@@ -563,6 +569,7 @@ fn read(world: &mut World, chips: &HashSet<Uuid>) -> Result<AppWorkspace, String
                     root,
                     definitions,
                     tests: tests.map(|t| t.0.clone()).unwrap_or_default(),
+                    watches: watches.map(|w| w.to_saved()).unwrap_or_default(),
                     tick_rate: tick_rate.and_then(|r| r.0),
                 };
                 workspace.tests = workspace.kept_tests();

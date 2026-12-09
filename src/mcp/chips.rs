@@ -146,21 +146,64 @@ pub fn gates_copy_name(source_name: &str) -> String {
 
 /// For an instance of a chip in place of a primitive: the instance pin
 /// (ports are in label order) of each primitive pin, inputs then outputs.
-pub fn pin_maps(kind: &GateKind, chip: &CircuitDocument) -> (Vec<u8>, Vec<u8>) {
-    let (in_names, out_names) = CircuitLibrary::default().pin_names(kind);
+///
+/// A chip of the right name is not always of the right shape (a person may
+/// have made one, or renamed or resized a port of the one made before):
+/// it must have one port per pin of the primitive, named and as wide as
+/// that pin, or the instance would be wired to the wrong ports.
+pub fn pin_maps(kind: &GateKind, chip: &CircuitDocument) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let library = CircuitLibrary::default();
+    let (in_names, out_names) = library.pin_names(kind);
+    let (in_widths, out_widths) = library
+        .pins(kind)
+        .ok_or_else(|| format!("a {} has no pins of its own", kind.display_name()))?;
     let (ins, outs) = chip.interface();
-    let map = |names: &[String], ports: &[&DocNode]| {
+    let wrong = |why: String| {
+        format!(
+            "chip \"{}\" is not the gate-level form of a {}: {why} (rename the chip, or \
+             give it the ports {:?} and {:?}, to make a new one)",
+            chip.name,
+            kind.display_name(),
+            in_names,
+            out_names
+        )
+    };
+    let map = |what: &str, names: &[String], widths: &[u8], ports: &[&DocNode]| {
+        if ports.len() != names.len() {
+            return Err(wrong(format!(
+                "it has {} {what}s, not {}",
+                ports.len(),
+                names.len()
+            )));
+        }
         names
             .iter()
-            .map(|n| {
-                ports
+            .zip(widths)
+            .map(|(n, &w)| {
+                let mut found = ports
                     .iter()
-                    .position(|p| p.label.as_deref() == Some(n))
-                    .unwrap_or(0) as u8
+                    .enumerate()
+                    .filter(|(_, p)| p.label.as_deref() == Some(n.as_str()));
+                let (Some((i, port)), None) = (found.next(), found.next()) else {
+                    return Err(wrong(format!("it has not one {what} \"{n}\"")));
+                };
+                let pw = match port.kind {
+                    GateKind::Input { w } | GateKind::Output { w } => w,
+                    _ => 0,
+                };
+                if pw != w {
+                    return Err(wrong(format!(
+                        "its {what} \"{n}\" is {pw} bits wide, not {w}"
+                    )));
+                }
+                u8::try_from(i).map_err(|_| wrong(format!("{what} \"{n}\" is past pin 255")))
             })
-            .collect()
+            .collect::<Result<Vec<u8>, String>>()
     };
-    (map(&in_names, &ins), map(&out_names, &outs))
+    Ok((
+        map("input", &in_names, &in_widths, &ins)?,
+        map("output", &out_names, &out_widths, &outs)?,
+    ))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -1,0 +1,41 @@
+{
+  "format": "gatequest-workspace",
+  "version": 6,
+  "root": "dac",
+  "circuits": [
+    {
+      "name": "dac",
+      "title": "4-bit DAC",
+      "nodes": [
+        {"name": "Step", "type": "Input", "w": 4, "at": [0, 160]},
+        {
+          "name": "rate",
+          "type": "Clock",
+          "period": 16,
+          "duty": 1,
+          "phase": 0,
+          "label": "Sample clock",
+          "at": [0, 0]
+        },
+        {"name": "add", "type": "Add", "w": 4, "label": "level + step", "at": [200, 160]},
+        {"name": "acc", "type": "Register", "w": 4, "label": "level", "at": [400, 0]},
+        {"name": "show", "type": "Display", "w": 4, "label": "Level", "at": [400, -160]},
+        {
+          "name": "spk",
+          "type": "Speaker",
+          "w": 4,
+          "mode": "Strobe",
+          "clock": 400000,
+          "label": "Speaker",
+          "at": [600, 0]
+        }
+      ],
+      "wires": [
+        ["Step", "add.b"],
+        ["rate", "acc.en", "spk.strobe"],
+        ["acc", "add.a", "spk.value", "show"],
+        ["add.sum", "acc.d"]
+      ]
+    }
+  ]
+}

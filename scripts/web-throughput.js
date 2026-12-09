@@ -4,7 +4,7 @@
 // publishes (`window.__gq`, src/sim/webbench.rs).
 //
 //   node scripts/web-throughput.js <dist dir> [--mode worker|main] [--seconds 20]
-//        [--warm 8] [--bench nes] [--runs 3] [--viewport 1280x720]
+//        [--warm 8] [--bench nes] [--runs 3] [--viewport 1280x720] [--watch]
 //
 // Headless Chromium has no GPU: the page renders in software, so its frame
 // rate (printed with every result) is far below a real machine's, and a
@@ -30,6 +30,7 @@ const seconds = +opt('seconds', 20);
 const warm = +opt('warm', 8);
 const bench = opt('bench', 'nes');
 const runs = +opt('runs', 3);
+const watch = args.includes('--watch');
 const [vw, vh] = opt('viewport', '1280x720').split('x').map(Number);
 const CLOCK = { nes: 5369318, gb: 4194304, riscv: 1e6 }[bench] || 1e6;
 
@@ -63,7 +64,7 @@ server.listen(0, async () => {
       const loop = (t) => { window.__raf.push(t - last); last = t; requestAnimationFrame(loop); };
       requestAnimationFrame(loop);
     });
-    const q = `?bench=${bench}` + (mode === 'main' ? '&sim=main' : '');
+    const q = `?bench=${bench}` + (mode === 'main' ? '&sim=main' : '') + (watch ? '&watch=1' : '');
     await page.goto(`http://127.0.0.1:${port}/${q}`);
     await page.waitForFunction(() => window.__gq && window.__gq.tick > 0, null, { timeout: 120000 }).catch(() => {});
     await page.waitForTimeout(warm * 1000);
@@ -82,7 +83,7 @@ server.listen(0, async () => {
     const gq = await page.evaluate(() => window.__gq);
     const rate = median(samples);
     console.log(JSON.stringify({
-      mode: gq && gq.mode, run: r + 1, ticksPerSecond: Math.round(rate),
+      mode: gq && gq.mode, waveChanges: gq && gq.waveChanges, run: r + 1, ticksPerSecond: Math.round(rate),
       percentOfRealTime: +(100 * rate / CLOCK).toFixed(1),
       framesPerSecond: +(1000 / (raf.reduce((a, b) => a + b, 0) / raf.length)).toFixed(1),
       medianFrameMs: +median(raf).toFixed(1), samples: samples.map((s) => Math.round(s)),

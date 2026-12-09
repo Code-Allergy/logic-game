@@ -1225,6 +1225,36 @@ fn counters_count_executed_work() {
     assert_eq!(sim.counters().settles, 11);
 }
 
+/// Feature `counters`: an observed run counts the same ticks, settles and
+/// commits as the plain run of as many ticks, and calls `seen` once per
+/// tick.
+#[cfg(feature = "counters")]
+#[test]
+fn counters_of_an_observed_run_match_a_plain_run() {
+    let d = fixtures::cpu(&fixtures::LOOP_PROGRAM);
+    let p = Arc::new(compile(&d, &Options::default()).unwrap());
+    let options = SimOptions {
+        guard: false,
+        ..SimOptions::default()
+    };
+    let mut plain = Sim::with_options(Arc::clone(&p), options.clone());
+    let mut observed = Sim::with_options(Arc::clone(&p), options);
+    plain.reset_counters();
+    observed.reset_counters();
+    plain.run(100);
+    let root = p.ports.outputs[0].slot;
+    let mut seen = 0;
+    observed.run_observed(100, &[root], |_| seen += 1);
+    let (a, b) = (*plain.counters(), *observed.counters());
+    assert_eq!(seen, 100);
+    assert_eq!(b.ticks, 100, "every tick counts, not only the last");
+    assert_eq!(
+        (b.ticks, b.settles, b.commits),
+        (a.ticks, a.settles, a.commits)
+    );
+    assert_eq!(observed.tick_count(), plain.tick_count());
+}
+
 /// Features `counters` and `jit`: a JIT'd fused run counts the same
 /// skipped guarded work as the interpreter, at every batch length. The
 /// counters re-test each guard's conditions after the settle, so the JIT
@@ -1505,6 +1535,37 @@ fn reset_restores_the_known_bits_folds() {
         want.reset();
         same_over_batches(&mut want, &mut sim, 14).unwrap();
     }
+}
+
+/// An observed run, a ROM write and a reset, over and over: the bodies
+/// that settle the watched nets are built again each time, not piled up
+/// beside the ones a reset puts back.
+#[test]
+fn rom_writes_while_watching_do_not_pile_up_bodies() {
+    // Logic past the registers that the commits do not read, so the
+    // watched register's bodies leave some out.
+    let mut d = rom_flag();
+    let mut b = d.builder(d.root);
+    let x = b.input("y", 8);
+    let t = b.not(x);
+    b.output("t", t);
+    let p = Arc::new(compile(&d, &Options::default()).unwrap());
+    let rom = (0..p.mems.len() as u32)
+        .find(|&m| !p.mems[m as usize].writable)
+        .unwrap();
+    let root = p.ports.outputs[0].slot;
+    let mut sim = Sim::with_options(Arc::clone(&p), SimOptions::default());
+    let mut sizes = Vec::new();
+    for _ in 0..4 {
+        sim.run_observed(5, &[root], |_| {});
+        assert!(sim.watch.is_some() && sim.folded, "watched, folded");
+        sizes.push(sim.runs.len());
+        let w = sim.mem(rom)[0];
+        sim.set_mem_word(rom, 0, w ^ 1);
+        sim.run_observed(5, &[root], |_| {});
+        sim.reset();
+    }
+    assert!(sizes.windows(2).all(|w| w[0] == w[1]), "{sizes:?}");
 }
 
 /// A ROM write, then `install_jit(None)`, then a reset: the folded bodies

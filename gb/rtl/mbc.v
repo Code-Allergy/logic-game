@@ -4,7 +4,8 @@
 //
 //   a, d, wr:  the console's cartridge bus; `wr` is one tick per write
 //   rom_mask:  ROM bank count - 1 (banks are 16 KiB)
-//   ram_mask:  RAM bank count - 1 (banks are 8 KiB)
+//   ram_mask:  RAM bank count - 1 (banks are 8 KiB); bit 7 set: no RAM,
+//              $A000-$BFFF reads $FF and ignores writes whatever the enable
 //   rom_q, ram_q: what the memories read at rom_a and ram_a
 //   q:         what the console reads ($FF where nothing answers)
 
@@ -30,7 +31,7 @@ module gb_mbc1 (input clk, input res, input [15:0] a, input [7:0] d, input wr,
   wire [6:0] bank = a[14] ? {bank2, b1} : mode ? {bank2, 5'd0} : 7'd0;
   assign rom_a = {bank & rom_mask[6:0], a[13:0]};
   assign ram_a = {2'd0, (mode ? bank2 : 2'd0) & ram_mask[1:0], a[12:0]};
-  wire s_ram = a[15:13] == 3'b101;
+  wire s_ram = (a[15:13] == 3'b101) & ~ram_mask[7];
   assign ram_we = wr & s_ram & ram_en;
   assign q = ~a[15] ? rom_q : (s_ram & ram_en) ? ram_q : 8'hFF;
 endmodule
@@ -55,7 +56,7 @@ module gb_mbc3 (input clk, input res, input [15:0] a, input [7:0] d, input wr,
   wire [6:0] b = (bank == 7'd0) ? 7'd1 : bank;
   assign rom_a = {(a[14] ? b : 7'd0) & rom_mask[6:0], a[13:0]};
   assign ram_a = {2'd0, rsel[1:0] & ram_mask[1:0], a[12:0]};
-  wire s_ram = (a[15:13] == 3'b101) & ram_en & ~rsel[3];
+  wire s_ram = (a[15:13] == 3'b101) & ram_en & ~rsel[3] & ~ram_mask[7];
   assign ram_we = wr & s_ram;
   assign q = ~a[15] ? rom_q : s_ram ? ram_q : 8'hFF;
 endmodule
@@ -80,7 +81,7 @@ module gb_mbc5 (input clk, input res, input [15:0] a, input [7:0] d, input wr,
   end
   assign rom_a = {(a[14] ? bank[6:0] : 7'd0) & rom_mask[6:0], a[13:0]};
   assign ram_a = {rbank & ram_mask[3:0], a[12:0]};
-  wire s_ram = (a[15:13] == 3'b101) & ram_en;
+  wire s_ram = (a[15:13] == 3'b101) & ram_en & ~ram_mask[7];
   assign ram_we = wr & s_ram;
   assign q = ~a[15] ? rom_q : s_ram ? ram_q : 8'hFF;
 endmodule
