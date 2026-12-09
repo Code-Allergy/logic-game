@@ -184,6 +184,20 @@
       "uses": ["edge_detector/rising"]
     },
     {
+      "id": "music_box",
+      "category": "systems",
+      "title": "Music box",
+      "description": "A speaker on one pin. A ROM holds the length of half a wave for each of sixteen notes; a down-counter reloads from it and flips the pin each time it reaches 0, so the pin makes a square wave at the note's pitch. A clock steps to the next note every 100 000 ticks. Press Real speed in the transport's more card (the speaker declares a 400 kHz clock) to hear Ode to Joy; at the default speed it is a slow click, because pitch is just how fast the pin flips.",
+      "uses": []
+    },
+    {
+      "id": "dac",
+      "category": "systems",
+      "title": "4-bit DAC",
+      "description": "A speaker that takes a sample from four wires every time the sample clock ticks. A 4-bit register adds Step to itself at each sample, so the level climbs in steps of Step and wraps: a sawtooth, whose pitch is Step times the sample rate over 16. Set Step to 1, 2, 3 and press Real speed in the transport's more card to hear the pitch rise.",
+      "uses": []
+    },
+    {
       "id": "reaction_timer",
       "category": "systems",
       "title": "Reaction timer",

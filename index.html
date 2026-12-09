@@ -5,6 +5,25 @@
         <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
         <title>Bevy game</title> <!-- ToDo -->
         
+        <!-- The game, and the simulator's worker (docs/web-worker-plan.md).
+             Neither is optimized by trunk (its wasm-opt rejects what rustc
+             emits without a feature list): the deploy workflow runs
+             wasm-opt over dist/ itself, -Os for the game and -O3 for the
+             worker. -->
+        
+<script type="module">
+import init, * as bindings from './gate_quest-bf10e108c38d8dbb.js';
+
+const wasm = await init({ module_or_path: './gate_quest-b38ac5d03f03928b_bg.wasm' });
+
+
+window.wasmBindings = bindings;
+
+
+dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
+
+</script>
+        
         <!-- <link data-trunk rel="copy-dir" href="credits"/>
         <link data-trunk rel="copy-file" href="build/windows/icon.ico"/> -->
         <!-- <link rel="icon" href="icon.ico"> -->
@@ -32,7 +51,7 @@
             }
         </style>
         <!-- <link data-trunk rel="inline" href="build/web/styles.css"/> -->
-    <link rel="modulepreload" href="./gate_quest-ee6e298f1eb3fc4a.js" crossorigin="anonymous" integrity="sha384-ZGn4MJPksLZkmkPDRNeOj8X1lDtKEfhikH/FFNcn+JthZfF5j9UbHJ2AtrbFeN1s"><link rel="preload" href="./gate_quest-4979a95b86853567_bg.wasm" crossorigin="anonymous" integrity="sha384-Q6buGdSXv4Wujg0h0GWb8LrDELshcUXF49epC/353QpJEdIGcq0b4QPie00syMQ7" as="fetch" type="application/wasm"></head>
+    <link rel="modulepreload" href="./gate_quest-bf10e108c38d8dbb.js" crossorigin="anonymous" integrity="sha384-diDg7RQ+JOH3gwuzrusFfGI3+lDOxWGxurE+ITYtwodOOIITAGI9lVbPfKViKSSR"><link rel="preload" href="./gate_quest-b38ac5d03f03928b_bg.wasm" crossorigin="anonymous" integrity="sha384-Py/TWHd8ux32INzn6dGgLW7Hr7m9dgkRLw13lRiRBpUM0cO7RBPVJs6npVFmey0a" as="fetch" type="application/wasm"></head>
     <body>
         <div class="game-container">
             <div class="lds-dual-ring"></div>
@@ -40,17 +59,5 @@
                 Javascript and support for canvas is required
             </canvas>
         </div>
-    
-<script type="module">
-import init, * as bindings from './gate_quest-ee6e298f1eb3fc4a.js';
-
-const wasm = await init({ module_or_path: './gate_quest-4979a95b86853567_bg.wasm' });
-
-
-window.wasmBindings = bindings;
-
-
-dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
-
-</script></body>
+    </body>
 </html>

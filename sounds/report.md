@@ -46,8 +46,13 @@ Levels are dBFS. Loudness is the A-weighted RMS over the active part of the soun
 | [slider_tick](#slider_tick) | ui_tick | 20 ms | -13.8 | -31.0 | -30 | 0 |
 | [toggle_on](#toggle_on) | ui_tick | 50 ms | -9.5 | -30.0 | -30 | 0 |
 | [toggle_off](#toggle_off) | ui_tick | 50 ms | -11.2 | -30.0 | -30 | 0 |
-| [title_ambience](#title_ambience) | ambient | 6000 ms | -14.7 | -38.2 | -38 | 0 |
-| [editor_room_tone](#editor_room_tone) | ambient | 6000 ms | -23.0 | -38.0 | -38 | 0 |
+| [clock_tick](#clock_tick) | circuit | 40 ms | -14.3 | -33.2 | -32 | 0 |
+| [clock_tock](#clock_tock) | circuit | 40 ms | -15.4 | -34.5 | -32 | 0 |
+| [relay_chatter](#relay_chatter) | circuit | 14 ms | -19.6 | -33.5 | -32 | 0 |
+| [check_pass](#check_pass) | reward | 920 ms | -5.8 | -20.8 | -20 | 0 |
+| [check_fail](#check_fail) | reward | 570 ms | -4.9 | -22.6 | -20 | 0 |
+| [title_ambience](#title_ambience) | ambient | 20000 ms | -13.8 | -38.0 | -38 | 0 |
+| [editor_room_tone](#editor_room_tone) | ambient | 20000 ms | -14.3 | -38.0 | -38 | 0 |
 | [ui_click.soft](#ui_clicksoft) | ui_tick | 45 ms | -17.1 | -29.2 | -30 | 0 |
 | [ui_click.bright](#ui_clickbright) | ui_tick | 45 ms | -17.7 | -29.6 | -30 | 0 |
 | [wire_start.chirp](#wire_startchirp) | ui_tick | 70 ms | -16.8 | -30.0 | -30 | 0 |
@@ -159,12 +164,25 @@ Levels are dBFS. Loudness is the A-weighted RMS over the active part of the soun
 | [toggle_on.knock](#toggle_onknock) | ui_tick | 50 ms | -9.5 | -30.0 | -30 | 0 |
 | [toggle_off.sine](#toggle_offsine) | ui_tick | 65 ms | -20.4 | -30.0 | -30 | 0 |
 | [toggle_off.knock](#toggle_offknock) | ui_tick | 50 ms | -11.2 | -30.0 | -30 | 0 |
-| [title_ambience.air](#title_ambienceair) | ambient | 6000 ms | -23.2 | -38.0 | -38 | 0 |
-| [title_ambience.hum](#title_ambiencehum) | ambient | 6000 ms | -14.7 | -38.2 | -38 | 0 |
-| [title_ambience.drift](#title_ambiencedrift) | ambient | 6000 ms | -13.9 | -37.9 | -38 | 0 |
-| [editor_room_tone.fan](#editor_room_tonefan) | ambient | 6000 ms | -23.0 | -38.0 | -38 | 0 |
-| [editor_room_tone.hum](#editor_room_tonehum) | ambient | 6000 ms | -19.2 | -38.3 | -38 | 0 |
-| [editor_room_tone.air](#editor_room_toneair) | ambient | 6000 ms | -24.0 | -38.0 | -38 | 0 |
+| [clock_tick.relay](#clock_tickrelay) | circuit | 40 ms | -14.3 | -33.2 | -32 | 0 |
+| [clock_tick.clock](#clock_tickclock) | circuit | 35 ms | -13.1 | -24.3 | -32 | 1 |
+| [clock_tick.wood](#clock_tickwood) | circuit | 40 ms | -12.9 | -27.7 | -32 | 1 |
+| [clock_tock.relay](#clock_tockrelay) | circuit | 40 ms | -15.4 | -34.5 | -32 | 0 |
+| [clock_tock.clock](#clock_tockclock) | circuit | 35 ms | -12.4 | -24.3 | -32 | 1 |
+| [clock_tock.wood](#clock_tockwood) | circuit | 40 ms | -12.5 | -29.0 | -32 | 1 |
+| [relay_chatter.relay](#relay_chatterrelay) | circuit | 14 ms | -19.6 | -33.5 | -32 | 0 |
+| [relay_chatter.dry](#relay_chatterdry) | circuit | 10 ms | -17.3 | -30.5 | -32 | 1 |
+| [check_pass.chime](#check_passchime) | reward | 920 ms | -5.8 | -20.8 | -20 | 0 |
+| [check_pass.rise](#check_passrise) | reward | 1100 ms | -8.0 | -22.0 | -20 | 0 |
+| [check_pass.fifth](#check_passfifth) | reward | 1040 ms | -6.0 | -21.7 | -20 | 0 |
+| [check_fail.settle](#check_failsettle) | reward | 570 ms | -4.9 | -22.6 | -20 | 0 |
+| [check_fail.hum](#check_failhum) | reward | 640 ms | -4.7 | -23.8 | -20 | 1 |
+| [title_ambience.drone](#title_ambiencedrone) | ambient | 20000 ms | -13.8 | -38.0 | -38 | 0 |
+| [title_ambience.warm](#title_ambiencewarm) | ambient | 20000 ms | -13.2 | -37.6 | -38 | 0 |
+| [title_ambience.air](#title_ambienceair) | ambient | 20000 ms | -15.8 | -37.9 | -38 | 0 |
+| [editor_room_tone.hvac](#editor_room_tonehvac) | ambient | 20000 ms | -14.3 | -38.0 | -38 | 0 |
+| [editor_room_tone.distant](#editor_room_tonedistant) | ambient | 20000 ms | -13.1 | -38.0 | -38 | 0 |
+| [editor_room_tone.hum](#editor_room_tonehum) | ambient | 20000 ms | -13.5 | -38.0 | -38 | 0 |
 
 ## Class targets
 
@@ -175,7 +193,7 @@ Levels are dBFS. Loudness is the A-weighted RMS over the active part of the soun
 | error | -22 dB | +-3 dB | 450 ms | yes |
 | reward | -20 dB | +-3 dB | 1500 ms | no |
 | circuit | -32 dB | +-3 dB | 250 ms | no |
-| ambient | -38 dB | +-3 dB | 10000 ms | no |
+| ambient | -38 dB | +-3 dB | 30000 ms | no |
 
 ## ui_click
 
@@ -1521,6 +1539,166 @@ Registered sound, interface bus. [toggle_off.wav](toggle_off.wav) · [toggle_off
 
 No warnings.
 
+## clock_tick
+
+Registered sound, circuit bus. [clock_tick.wav](clock_tick.wav) · [clock_tick.png](clock_tick.png)
+
+![clock_tick](clock_tick.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 40.0 ms (1764 frames at 44100 Hz, mono) |
+| Peak | -14.3 dBFS |
+| RMS | -30.1 dBFS |
+| Loudness (A-weighted RMS, active part) | -33.2 dBFS |
+| Class target | circuit: -32 dB +-3, at most 250 ms |
+| Loudness in context (default bus volume) | -40.9 dBFS (bus gain -7.8 dB) |
+| Crest factor | 15.8 dB |
+| Attack (10 to 90% of peak) | 0.48 ms |
+| Decay to -20 dB | 18.3 ms |
+| Decay to -60 dB | not reached |
+| DC offset | +0.0005 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 1450 per second |
+| Dominant frequency (start / middle / end) | 403 Hz (G4) / 361 Hz (F#4) / 325 Hz (E4) |
+| Spectral centroid (start / middle / end) | 1105 Hz / 382 Hz / 338 Hz |
+| Spectral rolloff 85% (start / middle / end) | 495 Hz / 420 Hz / 377 Hz |
+| Spectral flatness (start / middle / end) | 0.052 / 0.001 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 3.6% / 0.1% |
+| Picture | 960 x 532 px, 0.049 ms per pixel, amplitude scale +-0.2 |
+| File | file in sync with the spec |
+
+No warnings.
+
+## clock_tock
+
+Registered sound, circuit bus. [clock_tock.wav](clock_tock.wav) · [clock_tock.png](clock_tock.png)
+
+![clock_tock](clock_tock.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 40.0 ms (1764 frames at 44100 Hz, mono) |
+| Peak | -15.4 dBFS |
+| RMS | -29.5 dBFS |
+| Loudness (A-weighted RMS, active part) | -34.5 dBFS |
+| Class target | circuit: -32 dB +-3, at most 250 ms |
+| Loudness in context (default bus volume) | -42.3 dBFS (bus gain -7.8 dB) |
+| Crest factor | 14.1 dB |
+| Attack (10 to 90% of peak) | 0.59 ms |
+| Decay to -20 dB | 21.4 ms |
+| Decay to -60 dB | not reached |
+| DC offset | +0.0002 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 1100 per second |
+| Dominant frequency (start / middle / end) | 325 Hz (E4) / 294 Hz (D4) / 266 Hz (C4) |
+| Spectral centroid (start / middle / end) | 544 Hz / 306 Hz / 277 Hz |
+| Spectral rolloff 85% (start / middle / end) | 388 Hz / 345 Hz / 323 Hz |
+| Spectral flatness (start / middle / end) | 0.015 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 1.2% / 0.1% |
+| Picture | 960 x 532 px, 0.049 ms per pixel, amplitude scale +-0.2 |
+| File | file in sync with the spec |
+
+No warnings.
+
+## relay_chatter
+
+Registered sound, circuit bus. [relay_chatter.wav](relay_chatter.wav) · [relay_chatter.png](relay_chatter.png)
+
+![relay_chatter](relay_chatter.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 14.0 ms (617 frames at 44100 Hz, mono) |
+| Peak | -19.6 dBFS |
+| RMS | -31.9 dBFS |
+| Loudness (A-weighted RMS, active part) | -33.5 dBFS |
+| Class target | circuit: -32 dB +-3, at most 250 ms |
+| Loudness in context (default bus volume) | -41.3 dBFS (bus gain -7.8 dB) |
+| Crest factor | 12.3 dB |
+| Attack (10 to 90% of peak) | 0.59 ms |
+| Decay to -20 dB | 7.6 ms |
+| Decay to -60 dB | not reached |
+| DC offset | -0.0006 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 2430 per second |
+| Dominant frequency (start / middle / end) | 484 Hz (B4) / 448 Hz (A4) / 414 Hz (G#4) |
+| Spectral centroid (start / middle / end) | 1424 Hz / 472 Hz / 426 Hz |
+| Spectral rolloff 85% (start / middle / end) | 1561 Hz / 603 Hz / 571 Hz |
+| Spectral flatness (start / middle / end) | 0.079 / 0.001 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 4.1% / 0.1% |
+| Picture | 960 x 532 px, 0.017 ms per pixel, amplitude scale +-0.2 |
+| File | file in sync with the spec |
+
+No warnings.
+
+## check_pass
+
+Registered sound, interface bus. [check_pass.wav](check_pass.wav) · [check_pass.png](check_pass.png)
+
+![check_pass](check_pass.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 920.0 ms (40572 frames at 44100 Hz, mono) |
+| Peak | -5.8 dBFS |
+| RMS | -19.4 dBFS |
+| Loudness (A-weighted RMS, active part) | -20.8 dBFS |
+| Class target | reward: -20 dB +-3, at most 1500 ms |
+| Loudness in context (default bus volume) | -24.7 dBFS (bus gain -3.9 dB) |
+| Crest factor | 13.6 dB |
+| Attack (10 to 90% of peak) | 230.29 ms |
+| Decay to -20 dB | 353.4 ms |
+| Decay to -60 dB | not reached |
+| DC offset | +0.0000 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 1474 per second |
+| Dominant frequency (start / middle / end) | 659 Hz (E5) / 784 Hz (G5) / 784 Hz (G5) |
+| Spectral centroid (start / middle / end) | 646 Hz / 752 Hz / 754 Hz |
+| Spectral rolloff 85% (start / middle / end) | 662 Hz / 786 Hz / 786 Hz |
+| Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.0% / 0.0% |
+| Picture | 960 x 532 px, 1.122 ms per pixel, amplitude scale +-1 |
+| File | file in sync with the spec |
+
+No warnings.
+
+## check_fail
+
+Registered sound, interface bus. [check_fail.wav](check_fail.wav) · [check_fail.png](check_fail.png)
+
+![check_fail](check_fail.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 570.0 ms (25137 frames at 44100 Hz, mono) |
+| Peak | -4.9 dBFS |
+| RMS | -17.4 dBFS |
+| Loudness (A-weighted RMS, active part) | -22.6 dBFS |
+| Class target | reward: -20 dB +-3, at most 1500 ms |
+| Loudness in context (default bus volume) | -26.5 dBFS (bus gain -3.9 dB) |
+| Crest factor | 12.4 dB |
+| Attack (10 to 90% of peak) | 129.98 ms |
+| Decay to -20 dB | 210.8 ms |
+| Decay to -60 dB | not reached |
+| DC offset | +0.0000 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 684 per second |
+| Dominant frequency (start / middle / end) | 392 Hz (G4) / 330 Hz (E4) / 330 Hz (E4) |
+| Spectral centroid (start / middle / end) | 379 Hz / 336 Hz / 332 Hz |
+| Spectral rolloff 85% (start / middle / end) | 396 Hz / 334 Hz / 334 Hz |
+| Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.0% / 0.0% |
+| Picture | 960 x 532 px, 0.695 ms per pixel, amplitude scale +-1 |
+| File | file in sync with the spec |
+
+No warnings.
+
 ## title_ambience
 
 Registered sound, ambient bus. [title_ambience.wav](title_ambience.wav) · [title_ambience.png](title_ambience.png)
@@ -1529,26 +1707,26 @@ Registered sound, ambient bus. [title_ambience.wav](title_ambience.wav) · [titl
 
 | Metric | Value |
 | --- | --- |
-| Length | 6000.0 ms (264600 frames at 44100 Hz, mono) |
-| Peak | -14.7 dBFS |
-| RMS | -21.4 dBFS |
-| Loudness (A-weighted RMS, active part) | -38.2 dBFS |
-| Class target | ambient: -38 dB +-3, at most 10000 ms |
-| Loudness in context (default bus volume) | -50.9 dBFS (bus gain -12.8 dB) |
-| Crest factor | 6.8 dB |
-| Attack (10 to 90% of peak) | 17.51 ms |
-| Decay to -20 dB | not reached |
-| Decay to -60 dB | not reached |
-| DC offset | -0.0001 |
-| First / last sample | -0.0105 / -0.0130 |
+| Length | 20000.0 ms (882000 frames at 44100 Hz, stereo) |
+| Peak | -13.8 dBFS |
+| RMS | -27.1 dBFS |
+| Loudness (A-weighted RMS, active part) | -38.0 dBFS |
+| Class target | ambient: -38 dB +-3, at most 30000 ms |
+| Loudness in context (default bus volume) | -50.7 dBFS (bus gain -12.8 dB) |
+| Crest factor | 13.2 dB |
+| Attack (10 to 90% of peak) | 10073.06 ms |
+| Decay to -20 dB | 9499.9 ms |
+| Decay to -60 dB | 9674.2 ms |
+| DC offset | -0.0000 |
+| First / last sample | +0.0000 / +0.0000 |
 | Clipped samples | 0 |
-| Zero crossings | 247 per second |
-| Dominant frequency (start / middle / end) | 100 Hz (G2) / 100 Hz (G2) / 100 Hz (G2) |
-| Spectral centroid (start / middle / end) | 116 Hz / 116 Hz / 116 Hz |
-| Spectral rolloff 85% (start / middle / end) | 150 Hz / 150 Hz / 150 Hz |
+| Zero crossings | 414 per second |
+| Dominant frequency (start / middle / end) | 110 Hz (A2) / 110 Hz (A2) / 110 Hz (A2) |
+| Spectral centroid (start / middle / end) | 166 Hz / 175 Hz / 179 Hz |
+| Spectral rolloff 85% (start / middle / end) | 255 Hz / 273 Hz / 282 Hz |
 | Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
-| Energy above 12 kHz / below 60 Hz | 0.0% / 0.1% |
-| Picture | 960 x 532 px, 7.317 ms per pixel, amplitude scale +-0.2 |
+| Energy above 12 kHz / below 60 Hz | 0.0% / 4.5% |
+| Picture | 960 x 532 px, 24.390 ms per pixel, amplitude scale +-0.5 |
 | File | file in sync with the spec |
 
 No warnings.
@@ -1561,26 +1739,26 @@ Registered sound, ambient bus. [editor_room_tone.wav](editor_room_tone.wav) · [
 
 | Metric | Value |
 | --- | --- |
-| Length | 6000.0 ms (264600 frames at 44100 Hz, mono) |
-| Peak | -23.0 dBFS |
-| RMS | -35.6 dBFS |
+| Length | 20000.0 ms (882000 frames at 44100 Hz, stereo) |
+| Peak | -14.3 dBFS |
+| RMS | -27.2 dBFS |
 | Loudness (A-weighted RMS, active part) | -38.0 dBFS |
-| Class target | ambient: -38 dB +-3, at most 10000 ms |
-| Loudness in context (default bus volume) | -50.8 dBFS (bus gain -12.8 dB) |
-| Crest factor | 12.5 dB |
-| Attack (10 to 90% of peak) | 1785.44 ms |
-| Decay to -20 dB | not reached |
-| Decay to -60 dB | not reached |
-| DC offset | -0.0000 |
-| First / last sample | -0.0108 / -0.0047 |
+| Class target | ambient: -38 dB +-3, at most 30000 ms |
+| Loudness in context (default bus volume) | -50.7 dBFS (bus gain -12.8 dB) |
+| Crest factor | 12.9 dB |
+| Attack (10 to 90% of peak) | 850.68 ms |
+| Decay to -20 dB | 8592.2 ms |
+| Decay to -60 dB | 8770.5 ms |
+| DC offset | +0.0000 |
+| First / last sample | +0.0000 / +0.0000 |
 | Clipped samples | 0 |
-| Zero crossings | 6136 per second |
-| Dominant frequency (start / middle / end) | 63 Hz (B1) / 110 Hz (A2) / 80 Hz (D#2) |
-| Spectral centroid (start / middle / end) | 1569 Hz / 1682 Hz / 1577 Hz |
-| Spectral rolloff 85% (start / middle / end) | 2445 Hz / 2675 Hz / 2489 Hz |
-| Spectral flatness (start / middle / end) | 0.088 / 0.096 / 0.088 |
-| Energy above 12 kHz / below 60 Hz | 2.4% / 8.7% |
-| Picture | 960 x 532 px, 7.317 ms per pixel, amplitude scale +-0.1 |
+| Zero crossings | 429 per second |
+| Dominant frequency (start / middle / end) | 124 Hz (B2) / 137 Hz (C#3) / 84 Hz (E2) |
+| Spectral centroid (start / middle / end) | 180 Hz / 175 Hz / 176 Hz |
+| Spectral rolloff 85% (start / middle / end) | 277 Hz / 268 Hz / 263 Hz |
+| Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.0% / 5.6% |
+| Picture | 960 x 532 px, 24.390 ms per pixel, amplitude scale +-0.2 |
 | File | file in sync with the spec |
 
 No warnings.
@@ -5137,6 +5315,498 @@ Candidate. [toggle_off.knock.wav](toggle_off.knock.wav) · [toggle_off.knock.png
 
 No warnings.
 
+## clock_tick.relay
+
+Candidate. [clock_tick.relay.wav](clock_tick.relay.wav) · [clock_tick.relay.png](clock_tick.relay.png)
+
+![clock_tick.relay](clock_tick.relay.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 40.0 ms (1764 frames at 44100 Hz, mono) |
+| Peak | -14.3 dBFS |
+| RMS | -30.1 dBFS |
+| Loudness (A-weighted RMS, active part) | -33.2 dBFS |
+| Class target | circuit: -32 dB +-3, at most 250 ms |
+| Loudness in context (default bus volume) | -33.2 dBFS (bus gain 0.0 dB) |
+| Crest factor | 15.8 dB |
+| Attack (10 to 90% of peak) | 0.48 ms |
+| Decay to -20 dB | 18.3 ms |
+| Decay to -60 dB | not reached |
+| DC offset | +0.0005 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 1450 per second |
+| Dominant frequency (start / middle / end) | 403 Hz (G4) / 361 Hz (F#4) / 325 Hz (E4) |
+| Spectral centroid (start / middle / end) | 1105 Hz / 382 Hz / 338 Hz |
+| Spectral rolloff 85% (start / middle / end) | 495 Hz / 420 Hz / 377 Hz |
+| Spectral flatness (start / middle / end) | 0.052 / 0.001 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 3.6% / 0.1% |
+| Picture | 960 x 532 px, 0.049 ms per pixel, amplitude scale +-0.2 |
+| File | candidate (no file) |
+
+No warnings.
+
+## clock_tick.clock
+
+Candidate. [clock_tick.clock.wav](clock_tick.clock.wav) · [clock_tick.clock.png](clock_tick.clock.png)
+
+![clock_tick.clock](clock_tick.clock.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 35.0 ms (1544 frames at 44100 Hz, mono) |
+| Peak | -13.1 dBFS |
+| RMS | -27.6 dBFS |
+| Loudness (A-weighted RMS, active part) | -24.3 dBFS |
+| Class target | circuit: -32 dB +-3, at most 250 ms |
+| Loudness in context (default bus volume) | -24.3 dBFS (bus gain 0.0 dB) |
+| Crest factor | 14.4 dB |
+| Attack (10 to 90% of peak) | 0.84 ms |
+| Decay to -20 dB | 10.1 ms |
+| Decay to -60 dB | 30.8 ms |
+| DC offset | -0.0000 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 3313 per second |
+| Dominant frequency (start / middle / end) | 1858 Hz (A#6) / 1771 Hz (A6) / 1688 Hz (G#6) |
+| Spectral centroid (start / middle / end) | 1867 Hz / 1773 Hz / 1690 Hz |
+| Spectral rolloff 85% (start / middle / end) | 1949 Hz / 1863 Hz / 1776 Hz |
+| Spectral flatness (start / middle / end) | 0.001 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.1% / 0.0% |
+| Picture | 960 x 532 px, 0.043 ms per pixel, amplitude scale +-0.5 |
+| File | candidate (no file) |
+
+Warnings:
+
+- too loud for circuit: -24.3 dB, target -32 dB (+-3)
+
+## clock_tick.wood
+
+Candidate. [clock_tick.wood.wav](clock_tick.wood.wav) · [clock_tick.wood.png](clock_tick.wood.png)
+
+![clock_tick.wood](clock_tick.wood.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 40.0 ms (1764 frames at 44100 Hz, mono) |
+| Peak | -12.9 dBFS |
+| RMS | -27.7 dBFS |
+| Loudness (A-weighted RMS, active part) | -27.7 dBFS |
+| Class target | circuit: -32 dB +-3, at most 250 ms |
+| Loudness in context (default bus volume) | -27.7 dBFS (bus gain 0.0 dB) |
+| Crest factor | 14.8 dB |
+| Attack (10 to 90% of peak) | 0.95 ms |
+| Decay to -20 dB | 12.7 ms |
+| Decay to -60 dB | 36.3 ms |
+| DC offset | +0.0005 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 1100 per second |
+| Dominant frequency (start / middle / end) | 663 Hz (E5) / 591 Hz (D5) / 527 Hz (C5) |
+| Spectral centroid (start / middle / end) | 705 Hz / 616 Hz / 548 Hz |
+| Spectral rolloff 85% (start / middle / end) | 732 Hz / 668 Hz / 603 Hz |
+| Spectral flatness (start / middle / end) | 0.002 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.1% / 0.1% |
+| Picture | 960 x 532 px, 0.049 ms per pixel, amplitude scale +-0.5 |
+| File | candidate (no file) |
+
+Warnings:
+
+- too loud for circuit: -27.7 dB, target -32 dB (+-3)
+
+## clock_tock.relay
+
+Candidate. [clock_tock.relay.wav](clock_tock.relay.wav) · [clock_tock.relay.png](clock_tock.relay.png)
+
+![clock_tock.relay](clock_tock.relay.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 40.0 ms (1764 frames at 44100 Hz, mono) |
+| Peak | -15.4 dBFS |
+| RMS | -29.5 dBFS |
+| Loudness (A-weighted RMS, active part) | -34.5 dBFS |
+| Class target | circuit: -32 dB +-3, at most 250 ms |
+| Loudness in context (default bus volume) | -34.5 dBFS (bus gain 0.0 dB) |
+| Crest factor | 14.1 dB |
+| Attack (10 to 90% of peak) | 0.59 ms |
+| Decay to -20 dB | 21.4 ms |
+| Decay to -60 dB | not reached |
+| DC offset | +0.0002 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 1100 per second |
+| Dominant frequency (start / middle / end) | 325 Hz (E4) / 294 Hz (D4) / 266 Hz (C4) |
+| Spectral centroid (start / middle / end) | 544 Hz / 306 Hz / 277 Hz |
+| Spectral rolloff 85% (start / middle / end) | 388 Hz / 345 Hz / 323 Hz |
+| Spectral flatness (start / middle / end) | 0.015 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 1.2% / 0.1% |
+| Picture | 960 x 532 px, 0.049 ms per pixel, amplitude scale +-0.2 |
+| File | candidate (no file) |
+
+No warnings.
+
+## clock_tock.clock
+
+Candidate. [clock_tock.clock.wav](clock_tock.clock.wav) · [clock_tock.clock.png](clock_tock.clock.png)
+
+![clock_tock.clock](clock_tock.clock.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 35.0 ms (1544 frames at 44100 Hz, mono) |
+| Peak | -12.4 dBFS |
+| RMS | -27.0 dBFS |
+| Loudness (A-weighted RMS, active part) | -24.3 dBFS |
+| Class target | circuit: -32 dB +-3, at most 250 ms |
+| Loudness in context (default bus volume) | -24.3 dBFS (bus gain 0.0 dB) |
+| Crest factor | 14.5 dB |
+| Attack (10 to 90% of peak) | 0.66 ms |
+| Decay to -20 dB | 11.1 ms |
+| Decay to -60 dB | 32.2 ms |
+| DC offset | +0.0003 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 2742 per second |
+| Dominant frequency (start / middle / end) | 1516 Hz (F#6) / 1445 Hz (F#6) / 1378 Hz (F6) |
+| Spectral centroid (start / middle / end) | 1522 Hz / 1447 Hz / 1379 Hz |
+| Spectral rolloff 85% (start / middle / end) | 1604 Hz / 1529 Hz / 1464 Hz |
+| Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.0% / 0.0% |
+| Picture | 960 x 532 px, 0.043 ms per pixel, amplitude scale +-0.5 |
+| File | candidate (no file) |
+
+Warnings:
+
+- too loud for circuit: -24.3 dB, target -32 dB (+-3)
+
+## clock_tock.wood
+
+Candidate. [clock_tock.wood.wav](clock_tock.wood.wav) · [clock_tock.wood.png](clock_tock.wood.png)
+
+![clock_tock.wood](clock_tock.wood.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 40.0 ms (1764 frames at 44100 Hz, mono) |
+| Peak | -12.5 dBFS |
+| RMS | -27.5 dBFS |
+| Loudness (A-weighted RMS, active part) | -29.0 dBFS |
+| Class target | circuit: -32 dB +-3, at most 250 ms |
+| Loudness in context (default bus volume) | -29.0 dBFS (bus gain 0.0 dB) |
+| Crest factor | 15.0 dB |
+| Attack (10 to 90% of peak) | 1.09 ms |
+| Decay to -20 dB | 13.8 ms |
+| Decay to -60 dB | 37.1 ms |
+| DC offset | +0.0004 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 950 per second |
+| Dominant frequency (start / middle / end) | 530 Hz (C5) / 471 Hz (A#4) / 418 Hz (G#4) |
+| Spectral centroid (start / middle / end) | 556 Hz / 489 Hz / 435 Hz |
+| Spectral rolloff 85% (start / middle / end) | 592 Hz / 538 Hz / 484 Hz |
+| Spectral flatness (start / middle / end) | 0.001 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.1% / 0.0% |
+| Picture | 960 x 532 px, 0.049 ms per pixel, amplitude scale +-0.5 |
+| File | candidate (no file) |
+
+Warnings:
+
+- too loud for circuit: -29.0 dB, target -32 dB (+-3)
+
+## relay_chatter.relay
+
+Candidate. [relay_chatter.relay.wav](relay_chatter.relay.wav) · [relay_chatter.relay.png](relay_chatter.relay.png)
+
+![relay_chatter.relay](relay_chatter.relay.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 14.0 ms (617 frames at 44100 Hz, mono) |
+| Peak | -19.6 dBFS |
+| RMS | -31.9 dBFS |
+| Loudness (A-weighted RMS, active part) | -33.5 dBFS |
+| Class target | circuit: -32 dB +-3, at most 250 ms |
+| Loudness in context (default bus volume) | -33.5 dBFS (bus gain 0.0 dB) |
+| Crest factor | 12.3 dB |
+| Attack (10 to 90% of peak) | 0.59 ms |
+| Decay to -20 dB | 7.6 ms |
+| Decay to -60 dB | not reached |
+| DC offset | -0.0006 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 2430 per second |
+| Dominant frequency (start / middle / end) | 484 Hz (B4) / 448 Hz (A4) / 414 Hz (G#4) |
+| Spectral centroid (start / middle / end) | 1424 Hz / 472 Hz / 426 Hz |
+| Spectral rolloff 85% (start / middle / end) | 1561 Hz / 603 Hz / 571 Hz |
+| Spectral flatness (start / middle / end) | 0.079 / 0.001 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 4.1% / 0.1% |
+| Picture | 960 x 532 px, 0.017 ms per pixel, amplitude scale +-0.2 |
+| File | candidate (no file) |
+
+No warnings.
+
+## relay_chatter.dry
+
+Candidate. [relay_chatter.dry.wav](relay_chatter.dry.wav) · [relay_chatter.dry.png](relay_chatter.dry.png)
+
+![relay_chatter.dry](relay_chatter.dry.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 10.0 ms (441 frames at 44100 Hz, mono) |
+| Peak | -17.3 dBFS |
+| RMS | -34.3 dBFS |
+| Loudness (A-weighted RMS, active part) | -30.5 dBFS |
+| Class target | circuit: -32 dB +-3, at most 250 ms |
+| Loudness in context (default bus volume) | -30.5 dBFS (bus gain 0.0 dB) |
+| Crest factor | 17.1 dB |
+| Attack (10 to 90% of peak) | 0.29 ms |
+| Decay to -20 dB | 2.0 ms |
+| Decay to -60 dB | 6.1 ms |
+| DC offset | +0.0003 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 10400 per second |
+| Dominant frequency (start / middle / end) | 1163 Hz (D6) / 1163 Hz (D6) / 1163 Hz (D6) |
+| Spectral centroid (start / middle / end) | 6232 Hz / 6232 Hz / 6232 Hz |
+| Spectral rolloff 85% (start / middle / end) | 11919 Hz / 11919 Hz / 11919 Hz |
+| Spectral flatness (start / middle / end) | 0.404 / 0.404 / 0.404 |
+| Energy above 12 kHz / below 60 Hz | 12.6% / 0.0% |
+| Picture | 960 x 532 px, 0.012 ms per pixel, amplitude scale +-0.2 |
+| File | candidate (no file) |
+
+Warnings:
+
+- 13% of the energy is above 12 kHz (harsh, and lost on small speakers)
+
+## check_pass.chime
+
+Candidate. [check_pass.chime.wav](check_pass.chime.wav) · [check_pass.chime.png](check_pass.chime.png)
+
+![check_pass.chime](check_pass.chime.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 920.0 ms (40572 frames at 44100 Hz, mono) |
+| Peak | -5.8 dBFS |
+| RMS | -19.4 dBFS |
+| Loudness (A-weighted RMS, active part) | -20.8 dBFS |
+| Class target | reward: -20 dB +-3, at most 1500 ms |
+| Loudness in context (default bus volume) | -20.8 dBFS (bus gain 0.0 dB) |
+| Crest factor | 13.6 dB |
+| Attack (10 to 90% of peak) | 230.29 ms |
+| Decay to -20 dB | 353.4 ms |
+| Decay to -60 dB | not reached |
+| DC offset | +0.0000 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 1474 per second |
+| Dominant frequency (start / middle / end) | 659 Hz (E5) / 784 Hz (G5) / 784 Hz (G5) |
+| Spectral centroid (start / middle / end) | 646 Hz / 752 Hz / 754 Hz |
+| Spectral rolloff 85% (start / middle / end) | 662 Hz / 786 Hz / 786 Hz |
+| Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.0% / 0.0% |
+| Picture | 960 x 532 px, 1.122 ms per pixel, amplitude scale +-1 |
+| File | candidate (no file) |
+
+No warnings.
+
+## check_pass.rise
+
+Candidate. [check_pass.rise.wav](check_pass.rise.wav) · [check_pass.rise.png](check_pass.rise.png)
+
+![check_pass.rise](check_pass.rise.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 1100.0 ms (48510 frames at 44100 Hz, mono) |
+| Peak | -8.0 dBFS |
+| RMS | -21.7 dBFS |
+| Loudness (A-weighted RMS, active part) | -22.0 dBFS |
+| Class target | reward: -20 dB +-3, at most 1500 ms |
+| Loudness in context (default bus volume) | -22.0 dBFS (bus gain 0.0 dB) |
+| Crest factor | 13.8 dB |
+| Attack (10 to 90% of peak) | 104.78 ms |
+| Decay to -20 dB | 361.0 ms |
+| Decay to -60 dB | 861.1 ms |
+| DC offset | +0.0000 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 2027 per second |
+| Dominant frequency (start / middle / end) | 587 Hz (D5) / 1175 Hz (D6) / 1175 Hz (D6) |
+| Spectral centroid (start / middle / end) | 582 Hz / 1110 Hz / 1094 Hz |
+| Spectral rolloff 85% (start / middle / end) | 595 Hz / 1176 Hz / 1176 Hz |
+| Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.0% / 0.0% |
+| Picture | 960 x 532 px, 1.341 ms per pixel, amplitude scale +-0.5 |
+| File | candidate (no file) |
+
+No warnings.
+
+## check_pass.fifth
+
+Candidate. [check_pass.fifth.wav](check_pass.fifth.wav) · [check_pass.fifth.png](check_pass.fifth.png)
+
+![check_pass.fifth](check_pass.fifth.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 1040.0 ms (45864 frames at 44100 Hz, mono) |
+| Peak | -6.0 dBFS |
+| RMS | -20.5 dBFS |
+| Loudness (A-weighted RMS, active part) | -21.7 dBFS |
+| Class target | reward: -20 dB +-3, at most 1500 ms |
+| Loudness in context (default bus volume) | -21.7 dBFS (bus gain 0.0 dB) |
+| Crest factor | 14.6 dB |
+| Attack (10 to 90% of peak) | 7.48 ms |
+| Decay to -20 dB | 429.6 ms |
+| Decay to -60 dB | not reached |
+| DC offset | -0.0000 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 1717 per second |
+| Dominant frequency (start / middle / end) | 659 Hz (E5) / 880 Hz (A5) / 880 Hz (A5) |
+| Spectral centroid (start / middle / end) | 727 Hz / 774 Hz / 771 Hz |
+| Spectral rolloff 85% (start / middle / end) | 883 Hz / 880 Hz / 880 Hz |
+| Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.0% / 0.0% |
+| Picture | 960 x 532 px, 1.268 ms per pixel, amplitude scale +-1 |
+| File | candidate (no file) |
+
+No warnings.
+
+## check_fail.settle
+
+Candidate. [check_fail.settle.wav](check_fail.settle.wav) · [check_fail.settle.png](check_fail.settle.png)
+
+![check_fail.settle](check_fail.settle.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 570.0 ms (25137 frames at 44100 Hz, mono) |
+| Peak | -4.9 dBFS |
+| RMS | -17.4 dBFS |
+| Loudness (A-weighted RMS, active part) | -22.6 dBFS |
+| Class target | reward: -20 dB +-3, at most 1500 ms |
+| Loudness in context (default bus volume) | -22.6 dBFS (bus gain 0.0 dB) |
+| Crest factor | 12.4 dB |
+| Attack (10 to 90% of peak) | 129.98 ms |
+| Decay to -20 dB | 210.8 ms |
+| Decay to -60 dB | not reached |
+| DC offset | +0.0000 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 684 per second |
+| Dominant frequency (start / middle / end) | 392 Hz (G4) / 330 Hz (E4) / 330 Hz (E4) |
+| Spectral centroid (start / middle / end) | 379 Hz / 336 Hz / 332 Hz |
+| Spectral rolloff 85% (start / middle / end) | 396 Hz / 334 Hz / 334 Hz |
+| Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.0% / 0.0% |
+| Picture | 960 x 532 px, 0.695 ms per pixel, amplitude scale +-1 |
+| File | candidate (no file) |
+
+No warnings.
+
+## check_fail.hum
+
+Candidate. [check_fail.hum.wav](check_fail.hum.wav) · [check_fail.hum.png](check_fail.hum.png)
+
+![check_fail.hum](check_fail.hum.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 640.0 ms (28224 frames at 44100 Hz, mono) |
+| Peak | -4.7 dBFS |
+| RMS | -17.1 dBFS |
+| Loudness (A-weighted RMS, active part) | -23.8 dBFS |
+| Class target | reward: -20 dB +-3, at most 1500 ms |
+| Loudness in context (default bus volume) | -23.8 dBFS (bus gain 0.0 dB) |
+| Crest factor | 12.4 dB |
+| Attack (10 to 90% of peak) | 151.66 ms |
+| Decay to -20 dB | 266.8 ms |
+| Decay to -60 dB | not reached |
+| DC offset | -0.0000 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 578 per second |
+| Dominant frequency (start / middle / end) | 330 Hz (E4) / 277 Hz (C#4) / 277 Hz (C#4) |
+| Spectral centroid (start / middle / end) | 321 Hz / 283 Hz / 279 Hz |
+| Spectral rolloff 85% (start / middle / end) | 334 Hz / 283 Hz / 280 Hz |
+| Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.0% / 0.0% |
+| Picture | 960 x 532 px, 0.780 ms per pixel, amplitude scale +-1 |
+| File | candidate (no file) |
+
+Warnings:
+
+- too quiet for reward: -23.8 dB, target -20 dB (+-3)
+
+## title_ambience.drone
+
+Candidate. [title_ambience.drone.wav](title_ambience.drone.wav) · [title_ambience.drone.png](title_ambience.drone.png)
+
+![title_ambience.drone](title_ambience.drone.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 20000.0 ms (882000 frames at 44100 Hz, stereo) |
+| Peak | -13.8 dBFS |
+| RMS | -27.1 dBFS |
+| Loudness (A-weighted RMS, active part) | -38.0 dBFS |
+| Class target | ambient: -38 dB +-3, at most 30000 ms |
+| Loudness in context (default bus volume) | -38.0 dBFS (bus gain 0.0 dB) |
+| Crest factor | 13.2 dB |
+| Attack (10 to 90% of peak) | 10073.06 ms |
+| Decay to -20 dB | 9499.9 ms |
+| Decay to -60 dB | 9674.2 ms |
+| DC offset | -0.0000 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 414 per second |
+| Dominant frequency (start / middle / end) | 110 Hz (A2) / 110 Hz (A2) / 110 Hz (A2) |
+| Spectral centroid (start / middle / end) | 166 Hz / 175 Hz / 179 Hz |
+| Spectral rolloff 85% (start / middle / end) | 255 Hz / 273 Hz / 282 Hz |
+| Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.0% / 4.5% |
+| Picture | 960 x 532 px, 24.390 ms per pixel, amplitude scale +-0.5 |
+| File | candidate (no file) |
+
+No warnings.
+
+## title_ambience.warm
+
+Candidate. [title_ambience.warm.wav](title_ambience.warm.wav) · [title_ambience.warm.png](title_ambience.warm.png)
+
+![title_ambience.warm](title_ambience.warm.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 20000.0 ms (882000 frames at 44100 Hz, stereo) |
+| Peak | -13.2 dBFS |
+| RMS | -25.6 dBFS |
+| Loudness (A-weighted RMS, active part) | -37.6 dBFS |
+| Class target | ambient: -38 dB +-3, at most 30000 ms |
+| Loudness in context (default bus volume) | -37.6 dBFS (bus gain 0.0 dB) |
+| Crest factor | 12.4 dB |
+| Attack (10 to 90% of peak) | 1976.89 ms |
+| Decay to -20 dB | 13727.6 ms |
+| Decay to -60 dB | 13886.9 ms |
+| DC offset | +0.0000 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 364 per second |
+| Dominant frequency (start / middle / end) | 110 Hz (A2) / 110 Hz (A2) / 110 Hz (A2) |
+| Spectral centroid (start / middle / end) | 160 Hz / 160 Hz / 150 Hz |
+| Spectral rolloff 85% (start / middle / end) | 240 Hz / 240 Hz / 222 Hz |
+| Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.0% / 5.7% |
+| Picture | 960 x 532 px, 24.390 ms per pixel, amplitude scale +-0.5 |
+| File | candidate (no file) |
+
+No warnings.
+
 ## title_ambience.air
 
 Candidate. [title_ambience.air.wav](title_ambience.air.wav) · [title_ambience.air.png](title_ambience.air.png)
@@ -5145,122 +5815,90 @@ Candidate. [title_ambience.air.wav](title_ambience.air.wav) · [title_ambience.a
 
 | Metric | Value |
 | --- | --- |
-| Length | 6000.0 ms (264600 frames at 44100 Hz, mono) |
-| Peak | -23.2 dBFS |
-| RMS | -36.0 dBFS |
-| Loudness (A-weighted RMS, active part) | -38.0 dBFS |
-| Class target | ambient: -38 dB +-3, at most 10000 ms |
-| Loudness in context (default bus volume) | -38.0 dBFS (bus gain 0.0 dB) |
-| Crest factor | 12.8 dB |
-| Attack (10 to 90% of peak) | 109.77 ms |
-| Decay to -20 dB | not reached |
-| Decay to -60 dB | not reached |
-| DC offset | +0.0000 |
-| First / last sample | +0.0070 / +0.0116 |
-| Clipped samples | 0 |
-| Zero crossings | 7219 per second |
-| Dominant frequency (start / middle / end) | 93 Hz (F#2) / 107 Hz (G#2) / 87 Hz (F2) |
-| Spectral centroid (start / middle / end) | 2114 Hz / 2156 Hz / 2123 Hz |
-| Spectral rolloff 85% (start / middle / end) | 3732 Hz / 3881 Hz / 3825 Hz |
-| Spectral flatness (start / middle / end) | 0.129 / 0.135 / 0.133 |
-| Energy above 12 kHz / below 60 Hz | 3.8% / 6.6% |
-| Picture | 960 x 532 px, 7.317 ms per pixel, amplitude scale +-0.1 |
-| File | candidate (no file) |
-
-No warnings.
-
-## title_ambience.hum
-
-Candidate. [title_ambience.hum.wav](title_ambience.hum.wav) · [title_ambience.hum.png](title_ambience.hum.png)
-
-![title_ambience.hum](title_ambience.hum.png)
-
-| Metric | Value |
-| --- | --- |
-| Length | 6000.0 ms (264600 frames at 44100 Hz, mono) |
-| Peak | -14.7 dBFS |
-| RMS | -21.4 dBFS |
-| Loudness (A-weighted RMS, active part) | -38.2 dBFS |
-| Class target | ambient: -38 dB +-3, at most 10000 ms |
-| Loudness in context (default bus volume) | -38.2 dBFS (bus gain 0.0 dB) |
-| Crest factor | 6.8 dB |
-| Attack (10 to 90% of peak) | 17.51 ms |
-| Decay to -20 dB | not reached |
-| Decay to -60 dB | not reached |
-| DC offset | -0.0001 |
-| First / last sample | -0.0105 / -0.0130 |
-| Clipped samples | 0 |
-| Zero crossings | 247 per second |
-| Dominant frequency (start / middle / end) | 100 Hz (G2) / 100 Hz (G2) / 100 Hz (G2) |
-| Spectral centroid (start / middle / end) | 116 Hz / 116 Hz / 116 Hz |
-| Spectral rolloff 85% (start / middle / end) | 150 Hz / 150 Hz / 150 Hz |
-| Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
-| Energy above 12 kHz / below 60 Hz | 0.0% / 0.1% |
-| Picture | 960 x 532 px, 7.317 ms per pixel, amplitude scale +-0.2 |
-| File | candidate (no file) |
-
-No warnings.
-
-## title_ambience.drift
-
-Candidate. [title_ambience.drift.wav](title_ambience.drift.wav) · [title_ambience.drift.png](title_ambience.drift.png)
-
-![title_ambience.drift](title_ambience.drift.png)
-
-| Metric | Value |
-| --- | --- |
-| Length | 6000.0 ms (264600 frames at 44100 Hz, mono) |
-| Peak | -13.9 dBFS |
-| RMS | -21.6 dBFS |
+| Length | 20000.0 ms (882000 frames at 44100 Hz, stereo) |
+| Peak | -15.8 dBFS |
+| RMS | -29.6 dBFS |
 | Loudness (A-weighted RMS, active part) | -37.9 dBFS |
-| Class target | ambient: -38 dB +-3, at most 10000 ms |
+| Class target | ambient: -38 dB +-3, at most 30000 ms |
 | Loudness in context (default bus volume) | -37.9 dBFS (bus gain 0.0 dB) |
-| Crest factor | 7.7 dB |
-| Attack (10 to 90% of peak) | 1.54 ms |
-| Decay to -20 dB | not reached |
-| Decay to -60 dB | not reached |
-| DC offset | -0.0001 |
-| First / last sample | -0.0040 / -0.0039 |
+| Crest factor | 13.9 dB |
+| Attack (10 to 90% of peak) | 17245.76 ms |
+| Decay to -20 dB | 767.5 ms |
+| Decay to -60 dB | 980.0 ms |
+| DC offset | +0.0000 |
+| First / last sample | +0.0000 / +0.0000 |
 | Clipped samples | 0 |
-| Zero crossings | 343 per second |
-| Dominant frequency (start / middle / end) | 110 Hz (A2) / 110 Hz (A2) / 110 Hz (A2) |
-| Spectral centroid (start / middle / end) | 127 Hz / 127 Hz / 127 Hz |
-| Spectral rolloff 85% (start / middle / end) | 111 Hz / 111 Hz / 111 Hz |
-| Spectral flatness (start / middle / end) | 0.001 / 0.001 / 0.001 |
-| Energy above 12 kHz / below 60 Hz | 0.0% / 0.1% |
-| Picture | 960 x 532 px, 7.317 ms per pixel, amplitude scale +-0.5 |
+| Zero crossings | 603 per second |
+| Dominant frequency (start / middle / end) | 220 Hz (A3) / 220 Hz (A3) / 220 Hz (A3) |
+| Spectral centroid (start / middle / end) | 247 Hz / 237 Hz / 233 Hz |
+| Spectral rolloff 85% (start / middle / end) | 386 Hz / 365 Hz / 366 Hz |
+| Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.0% / 4.6% |
+| Picture | 960 x 532 px, 24.390 ms per pixel, amplitude scale +-0.2 |
 | File | candidate (no file) |
 
 No warnings.
 
-## editor_room_tone.fan
+## editor_room_tone.hvac
 
-Candidate. [editor_room_tone.fan.wav](editor_room_tone.fan.wav) · [editor_room_tone.fan.png](editor_room_tone.fan.png)
+Candidate. [editor_room_tone.hvac.wav](editor_room_tone.hvac.wav) · [editor_room_tone.hvac.png](editor_room_tone.hvac.png)
 
-![editor_room_tone.fan](editor_room_tone.fan.png)
+![editor_room_tone.hvac](editor_room_tone.hvac.png)
 
 | Metric | Value |
 | --- | --- |
-| Length | 6000.0 ms (264600 frames at 44100 Hz, mono) |
-| Peak | -23.0 dBFS |
-| RMS | -35.6 dBFS |
+| Length | 20000.0 ms (882000 frames at 44100 Hz, stereo) |
+| Peak | -14.3 dBFS |
+| RMS | -27.2 dBFS |
 | Loudness (A-weighted RMS, active part) | -38.0 dBFS |
-| Class target | ambient: -38 dB +-3, at most 10000 ms |
+| Class target | ambient: -38 dB +-3, at most 30000 ms |
 | Loudness in context (default bus volume) | -38.0 dBFS (bus gain 0.0 dB) |
-| Crest factor | 12.5 dB |
-| Attack (10 to 90% of peak) | 1785.44 ms |
-| Decay to -20 dB | not reached |
-| Decay to -60 dB | not reached |
-| DC offset | -0.0000 |
-| First / last sample | -0.0108 / -0.0047 |
+| Crest factor | 12.9 dB |
+| Attack (10 to 90% of peak) | 850.68 ms |
+| Decay to -20 dB | 8592.2 ms |
+| Decay to -60 dB | 8770.5 ms |
+| DC offset | +0.0000 |
+| First / last sample | +0.0000 / +0.0000 |
 | Clipped samples | 0 |
-| Zero crossings | 6136 per second |
-| Dominant frequency (start / middle / end) | 63 Hz (B1) / 110 Hz (A2) / 80 Hz (D#2) |
-| Spectral centroid (start / middle / end) | 1569 Hz / 1682 Hz / 1577 Hz |
-| Spectral rolloff 85% (start / middle / end) | 2445 Hz / 2675 Hz / 2489 Hz |
-| Spectral flatness (start / middle / end) | 0.088 / 0.096 / 0.088 |
-| Energy above 12 kHz / below 60 Hz | 2.4% / 8.7% |
-| Picture | 960 x 532 px, 7.317 ms per pixel, amplitude scale +-0.1 |
+| Zero crossings | 429 per second |
+| Dominant frequency (start / middle / end) | 124 Hz (B2) / 137 Hz (C#3) / 84 Hz (E2) |
+| Spectral centroid (start / middle / end) | 180 Hz / 175 Hz / 176 Hz |
+| Spectral rolloff 85% (start / middle / end) | 277 Hz / 268 Hz / 263 Hz |
+| Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.0% / 5.6% |
+| Picture | 960 x 532 px, 24.390 ms per pixel, amplitude scale +-0.2 |
+| File | candidate (no file) |
+
+No warnings.
+
+## editor_room_tone.distant
+
+Candidate. [editor_room_tone.distant.wav](editor_room_tone.distant.wav) · [editor_room_tone.distant.png](editor_room_tone.distant.png)
+
+![editor_room_tone.distant](editor_room_tone.distant.png)
+
+| Metric | Value |
+| --- | --- |
+| Length | 20000.0 ms (882000 frames at 44100 Hz, stereo) |
+| Peak | -13.1 dBFS |
+| RMS | -25.5 dBFS |
+| Loudness (A-weighted RMS, active part) | -38.0 dBFS |
+| Class target | ambient: -38 dB +-3, at most 30000 ms |
+| Loudness in context (default bus volume) | -38.0 dBFS (bus gain 0.0 dB) |
+| Crest factor | 12.4 dB |
+| Attack (10 to 90% of peak) | 1275.85 ms |
+| Decay to -20 dB | 18344.3 ms |
+| Decay to -60 dB | 18540.6 ms |
+| DC offset | +0.0000 |
+| First / last sample | +0.0000 / +0.0000 |
+| Clipped samples | 0 |
+| Zero crossings | 348 per second |
+| Dominant frequency (start / middle / end) | 97 Hz (G2) / 135 Hz (C#3) / 147 Hz (D3) |
+| Spectral centroid (start / middle / end) | 142 Hz / 149 Hz / 159 Hz |
+| Spectral rolloff 85% (start / middle / end) | 206 Hz / 221 Hz / 235 Hz |
+| Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.0% / 7.4% |
+| Picture | 960 x 532 px, 24.390 ms per pixel, amplitude scale +-0.5 |
 | File | candidate (no file) |
 
 No warnings.
@@ -5273,58 +5911,26 @@ Candidate. [editor_room_tone.hum.wav](editor_room_tone.hum.wav) · [editor_room_
 
 | Metric | Value |
 | --- | --- |
-| Length | 6000.0 ms (264600 frames at 44100 Hz, mono) |
-| Peak | -19.2 dBFS |
-| RMS | -23.5 dBFS |
-| Loudness (A-weighted RMS, active part) | -38.3 dBFS |
-| Class target | ambient: -38 dB +-3, at most 10000 ms |
-| Loudness in context (default bus volume) | -38.3 dBFS (bus gain 0.0 dB) |
-| Crest factor | 4.4 dB |
-| Attack (10 to 90% of peak) | 1.02 ms |
-| Decay to -20 dB | not reached |
-| Decay to -60 dB | not reached |
-| DC offset | +0.0001 |
-| First / last sample | -0.0001 / -0.0025 |
-| Clipped samples | 0 |
-| Zero crossings | 242 per second |
-| Dominant frequency (start / middle / end) | 120 Hz (B2) / 120 Hz (B2) / 120 Hz (B2) |
-| Spectral centroid (start / middle / end) | 134 Hz / 134 Hz / 134 Hz |
-| Spectral rolloff 85% (start / middle / end) | 120 Hz / 120 Hz / 120 Hz |
-| Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
-| Energy above 12 kHz / below 60 Hz | 0.0% / 0.0% |
-| Picture | 960 x 532 px, 7.317 ms per pixel, amplitude scale +-0.2 |
-| File | candidate (no file) |
-
-No warnings.
-
-## editor_room_tone.air
-
-Candidate. [editor_room_tone.air.wav](editor_room_tone.air.wav) · [editor_room_tone.air.png](editor_room_tone.air.png)
-
-![editor_room_tone.air](editor_room_tone.air.png)
-
-| Metric | Value |
-| --- | --- |
-| Length | 6000.0 ms (264600 frames at 44100 Hz, mono) |
-| Peak | -24.0 dBFS |
-| RMS | -36.1 dBFS |
+| Length | 20000.0 ms (882000 frames at 44100 Hz, stereo) |
+| Peak | -13.5 dBFS |
+| RMS | -27.3 dBFS |
 | Loudness (A-weighted RMS, active part) | -38.0 dBFS |
-| Class target | ambient: -38 dB +-3, at most 10000 ms |
+| Class target | ambient: -38 dB +-3, at most 30000 ms |
 | Loudness in context (default bus volume) | -38.0 dBFS (bus gain 0.0 dB) |
-| Crest factor | 12.1 dB |
-| Attack (10 to 90% of peak) | 138.48 ms |
-| Decay to -20 dB | not reached |
-| Decay to -60 dB | not reached |
-| DC offset | +0.0003 |
-| First / last sample | +0.0006 / +0.0080 |
+| Crest factor | 13.8 dB |
+| Attack (10 to 90% of peak) | 4941.04 ms |
+| Decay to -20 dB | 12843.8 ms |
+| Decay to -60 dB | 13053.9 ms |
+| DC offset | -0.0000 |
+| First / last sample | +0.0000 / +0.0000 |
 | Clipped samples | 0 |
-| Zero crossings | 8280 per second |
-| Dominant frequency (start / middle / end) | 100 Hz (G2) / 100 Hz (G2) / 100 Hz (G2) |
-| Spectral centroid (start / middle / end) | 2410 Hz / 2448 Hz / 2382 Hz |
-| Spectral rolloff 85% (start / middle / end) | 4526 Hz / 4612 Hz / 4452 Hz |
-| Spectral flatness (start / middle / end) | 0.152 / 0.155 / 0.150 |
-| Energy above 12 kHz / below 60 Hz | 4.4% / 4.4% |
-| Picture | 960 x 532 px, 7.317 ms per pixel, amplitude scale +-0.1 |
+| Zero crossings | 421 per second |
+| Dominant frequency (start / middle / end) | 110 Hz (A2) / 110 Hz (A2) / 110 Hz (A2) |
+| Spectral centroid (start / middle / end) | 185 Hz / 183 Hz / 175 Hz |
+| Spectral rolloff 85% (start / middle / end) | 274 Hz / 287 Hz / 265 Hz |
+| Spectral flatness (start / middle / end) | 0.000 / 0.000 / 0.000 |
+| Energy above 12 kHz / below 60 Hz | 0.0% / 4.7% |
+| Picture | 960 x 532 px, 24.390 ms per pixel, amplitude scale +-0.5 |
 | File | candidate (no file) |
 
 No warnings.
