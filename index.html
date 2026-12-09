@@ -12,9 +12,9 @@
              worker. -->
         
 <script type="module">
-import init, * as bindings from './gate_quest-bf10e108c38d8dbb.js';
+import init, * as bindings from './gate_quest-9adbf7a3643d9643.js';
 
-const wasm = await init({ module_or_path: './gate_quest-b38ac5d03f03928b_bg.wasm' });
+const wasm = await init({ module_or_path: './gate_quest-2bc648472bcea571_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -51,7 +51,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
             }
         </style>
         <!-- <link data-trunk rel="inline" href="build/web/styles.css"/> -->
-    <link rel="modulepreload" href="./gate_quest-bf10e108c38d8dbb.js" crossorigin="anonymous" integrity="sha384-diDg7RQ+JOH3gwuzrusFfGI3+lDOxWGxurE+ITYtwodOOIITAGI9lVbPfKViKSSR"><link rel="preload" href="./gate_quest-b38ac5d03f03928b_bg.wasm" crossorigin="anonymous" integrity="sha384-Py/TWHd8ux32INzn6dGgLW7Hr7m9dgkRLw13lRiRBpUM0cO7RBPVJs6npVFmey0a" as="fetch" type="application/wasm"></head>
+    <link rel="modulepreload" href="./gate_quest-9adbf7a3643d9643.js" crossorigin="anonymous" integrity="sha384-pE4MDShUDHPYVIpT/ZP1K958+YaPeE7PKuNNJo3AogrH7g/Ubj8+H4ErRcjLO29w"><link rel="preload" href="./gate_quest-2bc648472bcea571_bg.wasm" crossorigin="anonymous" integrity="sha384-S6w1l7KzFq7r+CZPTXhQ/ktg9X/kBv45UEP8P04o9KovxPe8vaeTuUtd5U/hThpE" as="fetch" type="application/wasm"></head>
     <body>
         <div class="game-container">
             <div class="lds-dual-ring"></div>
