@@ -198,6 +198,7 @@ class Apu:
         self.fc = 0
         self.delay = 0                   # cycles until a pending $4017 applies
         self.pending = 0
+        self._out = 0
         self.tri_len = Length()
         self.noise_len = Length()
         self.reset()
@@ -228,10 +229,14 @@ class Apu:
 
     @property
     def out(self):
-        return self.mix()
+        """What the circuit's mixer register holds: the mix of the state as
+        it was one cycle earlier (the register is written in the cycle after
+        a channel changed, from what the channels show then)."""
+        return self._out
 
     def cycle(self, write=None, read=None):
         """Run one CPU cycle. Returns the $4015 value if `read` is $4015."""
+        self._out = self.mix()
         odd = self.cycles & 1
         value = None
         if read == 0x4015:

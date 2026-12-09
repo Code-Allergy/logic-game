@@ -13,7 +13,7 @@ writes a few cycles apart, writes on the cycle of a frame-counter clock
 (the gaps around 29 780 cycles drift past the sequencer's steps), sweeps
 that mute, negate or run off the end of the period, periods under 8,
 and all four `$4017` modes. It is straight-line code (LDA #, STA abs and
-counted delay loops), NROM, no copyright.
+counted delay loops) that jumps back to its start at the end, NROM, no copyright.
 """
 
 import argparse
@@ -88,7 +88,8 @@ def build(seed=1, frames=60):
     for gap, addr, val in script(seed, frames):
         code += delay(max(1, gap - 6))
         code += bytes([0xA9, val, 0x8D, addr & 0xFF, addr >> 8])
-    code += bytes([0x4C, (0x8000 + len(code)) & 0xFF, (0x8000 + len(code)) >> 8])
+    # the script runs again from the start (SEI and all), for as long as it is watched
+    code += bytes([0x4C, 0x00, 0x80])
     if len(code) > 0x7FFA:
         raise SystemExit("script too long")
     prg = bytearray(0x8000)
