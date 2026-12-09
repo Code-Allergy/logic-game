@@ -52,8 +52,11 @@ module gb_timer (input clk, input ce, input res, input [7:0] d,
   end
   assign div = cnt1[13:6];
   // DIV's bit 4 (the counter's bit 10) falling, by the counting or by a
-  // write to DIV: the sound's frame sequencer's clock.
-  assign fs_edge = cnt[10] & ~(~w_div & cnt1[10]);
+  // write to DIV: the sound's frame sequencer's clock. As everywhere in
+  // this module an M-cycle is "tick, then the CPU's access": the tick takes
+  // bit 10 from `cnt` to `cnt1`, then a write to DIV clears it, so the write
+  // pulls it down only if the tick left it up.
+  assign fs_edge = (cnt[10] & ~cnt1[10]) | (w_div & cnt1[10]);
   assign tima_q = tima_t;
   assign tma_q = tma;
   assign tac_q = tac;

@@ -101,6 +101,44 @@ chip("tb_apu",
       ["fs_edge", "apu.fs_edge"], ["apu.left", "left"], ["apu.right", "right"], ["apu.q", "q"]])
 EDITS.append({"circuit": "tb_apu", "ops": [{"tests": apu_tests.tests()}]})
 
+# The timer's DIV write against the sound's frame sequencer: `edges` counts
+# the clocks the timer gives it (one M-cycle a tick, `ce` always on). A
+# write to DIV is a clock when the M-cycle's tick has left DIV's bit 4 up
+# (tick, then the CPU's access); gb/model/apu.py `fs_edge` says when.
+chip("tb_div",
+     [inp("res"), inp("w_div"), const("on", 1), const("zero", 0), const("zero8", 0, 8),
+      const("one", 1, 8), use("timer", "gb_timer"),
+      {"name": "edges", "type": "Register", "w": 8}, {"name": "inc", "type": "Add", "w": 8},
+      out("count", 8), out("div", 8)],
+     [["on", "timer.ce"], ["res", "timer.res"], ["w_div", "timer.w_div"], ["zero8", "timer.d"],
+      ["zero", "timer.w_tima", "timer.w_tma", "timer.w_tac"],
+      ["timer.fs_edge", "edges.en"], ["edges", "inc.a", "count"], ["one", "inc.b"],
+      ["inc.sum", "edges.d"], ["timer.div", "div"]])
+
+
+
+def div_test():
+    """DIV writes at and around the M-cycle where bit 10 of the counter is
+    raised by the tick: the model's `Div` says how many clocks the frame
+    sequencer gets (cumulative: `edges` is not reset)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "model"))
+    import apu
+    steps, total = [], 0
+    for n, write in ((100, True), (1022, True), (1023, True), (1500, True), (2046, True),
+                     (1023, False), (2060, True)):
+        div = apu.Div()
+        for _ in range(n):
+            total += div.step(False)
+        total += div.step(write)
+        steps += [{"set": {"res": 1, "w_div": 0}, "ticks": 2}, {"set": {"res": 0}, "ticks": n},
+                  {"set": {"w_div": int(write)}, "ticks": 1},
+                  {"set": {"w_div": 0}, "ticks": 3, "expect": {"count": total & 0xFF}}]
+    return {"name": "DIV writes clock the frame sequencer by tick, then access",
+            "sequence": {"steps": steps}}
+
+
+EDITS.append({"circuit": "tb_div", "ops": [{"tests": [div_test()]}]})
+
 CART_PORTS = [inp("a", 16), inp("d", 8), inp("wr"), inp("res"), out("q", 8)]
 
 # ROM only: 32 KiB at $0000-$7FFF, nothing at $A000.

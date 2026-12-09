@@ -851,7 +851,7 @@ sound channels, in `gb/rtl/apu.v` (imported with the rest of the console):
 
 | Chip | What it is |
 |---|---|
-| `gb_apu` | the registers `$FF10`-`$FF3F` (NR50, NR51, NR52, the read masks), the frame sequencer's step (clocked by the falling edge of DIV's bit 4, which `gb_timer` now reports, so a write to DIV can clock it), power off and on, the mixer |
+| `gb_apu` | the registers `$FF10`-`$FF3F` (NR50, NR51, NR52, the read masks), the frame sequencer's step (clocked by the falling edge of DIV's bit 4, which `gb_timer` reports: by the counting, or by a write to DIV when the M-cycle's tick has left the bit up, as the timer orders an M-cycle, tick then access; `tb_div` tests it against the model's `fs_edge`), power off and on, the mixer |
 | `gb_pulse` (twice) | channels 1 (with the sweep) and 2: duty, length counter, envelope, frequency timer |
 | `gb_wave` | channel 3: 32 four-bit samples in 16 bytes of wave RAM, volume shift, and the DMG's access rules (wave RAM is reachable while the channel plays only on the step that reads it; a retrigger on that step corrupts it) |
 | `gb_noise` | channel 4: the 15-bit LFSR (7-bit mode), divisor and shift |
