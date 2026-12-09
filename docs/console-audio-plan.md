@@ -274,7 +274,8 @@ with `nes_bench --attribute` at each stage.
 * **A. Pulses, frame counter, `$4015`, mixer (pulse half), speaker.**
   Enough for most melody lines and for the CPU tests blocked on the APU
   (below). **Built** (2026-12-09), see "Stage A as built".
-* **B. Triangle and noise, the full mixer.** SMB3's bass and drums.
+* **B. Triangle and noise, the full mixer.** SMB3's bass and drums. **Built**
+  (2026-12-09), see "Stage B as built".
 * **C. DMC, with DMA cycle stealing and the arbiter with OAM DMA.**
   Samples (SMB3 uses DMC drums) and the cycle-exact tests.
 
@@ -358,6 +359,39 @@ between the channels, the importer folding slices of registers, and a
 compiler rule that groups many small mux arms with one enable are what
 milestone 9 needs to look at, before stages B and C add a triangle, noise
 and the DMC (another 1.5 times the channels' logic).
+
+**Stage B as built.** `apu_tri` (linear counter and its registers on the
+shared event enable, a timer counting every CPU cycle, the 5-bit step moving
+only while both counters are non-zero) and `apu_noise` (envelope and registers
+on the shared enable, the period table read on a `$400E` write, a timer on the
+APU cycle, the 15-bit shift register in both modes, kept as its value xor 1 so
+that it powers on as 1) are the same pattern as the pulses; `apu_lens` already
+held all four length counters. The mixer index is `3 tri + 2 noise` (the DMC's
+level joins it in stage C) and the registered mix is recomputed only in the
+cycle after a channel could have changed; a silent triangle holds its last
+level, as the hardware does, so the mix is not 0 at power-on (the circuit's
+mix register is loaded in the first cycle, as the model's is). `nes/model/apu.py`
+has `Triangle` and `Noise`, `apu_rom.py` writes their registers in its seeded
+scripts, and `apu_check.py` covers them.
+
+| Test | Result |
+|---|---|
+| `apu_test` 1 to 6, the stage A suites | unchanged: 31 of 36 configs pass, the same 5 fail (`apu_test` 7 and 8: the DMC, stage C; `cpu_interrupts_v2` 2, 3, 4) |
+| `apu_test` "complete except the DMC" | 1 to 6 are every `apu_test` single that does not need the DMC; 7 and 8 test it |
+| Output events against the model, tick for tick | 5 seeded scripts on all four channels, 76 000 to 158 000 changes each over 1.5 million CPU cycles, all equal |
+| `nes_bench --against` the workspace before the APU, nestest | identical at every frame (135 frames) |
+| Demo: `docs/audio/nes-apu-demo.wav` (LFS), `apu_rom.py --song`, recorded with `record_audio` | 8 s: pulse 1 melody (50% duty), pulse 2 a third above (25%, decaying), triangle bass C-A-F-G (spectrum lines 65.4, 55.0 and 49.0 Hz, as written), noise kick, snare and hat; 89 000 speaker events |
+
+SMB3 itself could not be recorded (no copy of the game), so the review by the
+user the milestone asks for is of that demo, a seeded register script, not of
+the game.
+
+**Stage B cost.** Same scenes, best of four on a slower moment of the same
+machine (so compare ratios): before the APU 4 850 / 5 115 / 3 760 k ticks/s
+(nestest, NROM script, MMC3 script), with stage B 3 325 / 3 240 / 2 250 k:
+-31%, -37%, -40%, of which stage B itself is about 10 points (stage A measured
+-20 to -28%). Executed operations per tick: triangle 5.5, noise 9, the rest as
+in stage A.
 
 **Tests that come with it.** The NES plan's tier 2 lists ROMs waiting
 for the APU: `instr_misc` 04 (APU registers), `instr_timing` (the APU as
@@ -495,7 +529,7 @@ Effort is in working days for one agent, rough.
 | 4 | **The part in the editor**: `GateKind::Speaker`, tile, inspector (width, mode, clock, volume, pan), save format, "Real speed" chip, Record and WAV export, MCP `record_audio`; the music box demo | 3 | Screenshot tool shows the tile; the demo's recording has the expected notes (FFT) |
 | 4b | **Built.** RISC-V speaker MMIO (`TONE`, `SAMPLE`) and `tone()` | 1 to 2 | A C program's recording has the expected notes |
 | 5 | **NES APU stage A** (pulses, frame counter, `$4015`, IRQ, pulse mixer), `nes/model/apu.py` | 4 to 6 | Tier-2 APU ROMs and `apu_test` 1 to 6 pass; pulse output events match the model tick for tick on recorded SMB3 register traffic; cost measured. **Built**: all of it except the traffic being SMB3's (seeded scripts instead, no copy of the game); the cost is 20 to 28%, not 5 to 12% (section 3) |
-| 6 | **NES APU stage B** (triangle, noise, full mixer) | 3 to 4 | `apu_test` complete except DMC; SMB3 recording reviewed by you |
+| 6 | **NES APU stage B** (triangle, noise, full mixer) | 3 to 4 | `apu_test` complete except DMC; SMB3 recording reviewed by you. **Built**: the demo recording `docs/audio/nes-apu-demo.wav` stands in for SMB3 (not available); cost about 10 points more than stage A |
 | 7 | **NES APU stage C** (DMC, DMA stealing, arbiter with OAM DMA) | 4 to 6 | `apu_test` 7 and 8, `dmc_dma_during_read4`, `sprdma_and_dmc_dma`; every earlier suite still passes |
 | 8 | **Game Boy APU** (four channels, stereo) | 5 to 7 | `dmg_sound` singles; Libbet recording reviewed by you |
 | 9 | **Speed pass**: APU chips into guarded regions, specialization keys checked, the ring counter replaced by a tick op if it pays | 2 to 3 | The NES and Game Boy lose no more than the estimates above |
