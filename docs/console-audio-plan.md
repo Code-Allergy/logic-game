@@ -306,7 +306,7 @@ their halt flags, and `rd` has the room for the other status bits.
 | `instr_misc` 01 to 04, `instr_timing` 1 and 2, `cpu_interrupts_v2` 1 and 5, `cpu_exec_space_apu`, `instr_test-v5` 01 to 16 | pass |
 | `cpu_interrupts_v2` 2, 3 | fail (NMI timing against the CPU; 2 fails identically without the APU) |
 | `cpu_interrupts_v2` 4 | fail (the OAM DMA alignment cycle is not modelled) |
-| Pulse output events against the model, tick for tick (`nes/model/apu_check.py`) | 5 seeded register scripts, 4 300 to 7 200 changes each (up to 1.5 million CPU cycles), all equal. SMB3's own traffic could not be recorded: the session that built this had no copy of the game, so the scripts (a music engine's writes and corner cases) stand in for it; the checker takes any ROM (`nes/tests/README.md`) |
+| Pulse output events against the model, tick for tick (`nes/model/apu_check.py`) | 5 seeded register scripts, 4 300 to 7 200 changes each (up to 1.5 million CPU cycles), all equal. SMB3's own traffic could not be recorded: the session that built this had no copy of the game, so the scripts (a music engine's writes and corner cases) stand in for it; the checker takes any NROM ROM (not yet MMC3 ones such as SMB3: `nes/tests/README.md`) |
 | `record_audio` of the console playing a steady pulse note (timer 253, `apu_rom.py --tone 253`, 0.5 s) | strongest line 440.3 Hz (A4), where `1 789 773 / (16 (t + 1))` is 440.4 |
 | Stored tests (`test {}`) | 95 of 95 |
 | `nes_bench --against` (screen, RAMs, OAM, palette) on nestest, old workspace against new | identical at every frame (135 frames) |

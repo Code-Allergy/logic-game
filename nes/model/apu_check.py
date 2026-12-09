@@ -17,7 +17,7 @@ sequence); `nesrun.Machine` starts its APU as old.
 
 Good ROMs: `apu_rom.py`'s seeded scripts (the register traffic of a music
 engine and its corner cases), blargg's `apu_test` singles, and a game
-(`nes/roms/smb3.nes`, never committed) for traffic of a real music engine.
+(NROM only: an MMC3 game such as SMB3 needs the model machine to map banks, which it does not yet) for traffic of a real music engine.
 """
 
 import argparse
@@ -92,17 +92,28 @@ def parse_vcd(path, name="apu_mix"):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("rom")
-    ap.add_argument("--cycles", type=int, default=2_000_000)
+    ap.add_argument("--cycles", type=int, default=1_500_000,
+                    help="CPU cycles to compare; at most 1.6 million (the console's recording is limited to 5 million ticks)")
     ap.add_argument("--workspace", default=".gatequest")
     ap.add_argument("--keep", help="write both event lists here as JSON")
     a = ap.parse_args()
     rom = os.path.abspath(a.rom)
+    with open(rom, "rb") as f:
+        header = f.read(16)
+    mapper = (header[6] >> 4) | (header[7] & 0xF0)
+    if mapper != 0:
+        sys.exit(f"apu_check: {a.rom} is mapper {mapper}; only NROM (mapper 0) ROMs are supported "
+                 "(the model machine maps PRG linearly and the console's cartridge is loaded as NROM)")
+    if a.cycles * 3 + 40 > 5_000_000:
+        sys.exit("apu_check: --cycles is over 1 600 000: the console's recording holds 5 million ticks")
 
     m = nesrun.Machine(open(rom, "rb").read())
     m.record_mix = True
     while m.cycle < a.cycles:
         m.cpu.step()
-    model = m.events
+    # compare only the window both cover: cycles 0 .. N-1 (the console runs a few
+    # ticks past that, the model a few instructions past it)
+    model = [(c, v) for c, v in m.events if c < a.cycles]
     print(f"model: {m.cycle} cycles, {len(model)} output changes, "
           f"{len(m.writes)} register writes")
 
@@ -130,7 +141,7 @@ def main():
     skew = LEAD
     expect = [(3 * (c + skew) + 3, v) for c, v in model]
     # the console ran a few ticks past the model's last cycle
-    got = [(t, v) for t, v in rtl if t <= 3 * (a.cycles + skew) + 3]
+    got = [(t, v) for t, v in rtl if t <= 3 * (a.cycles - 1 + skew) + 3]
     n = min(len(expect), len(got))
     for i in range(n):
         if expect[i] != got[i]:
@@ -140,12 +151,10 @@ def main():
             print("  console:", got[max(0, i - 3):i + 3])
             return 1
     if len(expect) != len(got):
-        # the console ran 40 ticks beyond the last whole cycle; model events
-        # past the console's run are not an error, a console event with no
-        # model event is
-        if len(got) > len(expect):
-            print(f"FAILED: console has {len(got) - len(expect)} extra changes, first {got[len(expect)]}")
-            return 1
+        longer = "console" if len(got) > len(expect) else "model"
+        print(f"FAILED: {longer} has {abs(len(got) - len(expect))} more changes in the window "
+              f"(model {len(expect)}, console {len(got)})")
+        return 1
     print(f"PASSED: {n} output changes match tick for tick (skew {skew} cycles, "
           f"{len(m.writes)} register writes over {m.cycle} cycles)")
     return 0
