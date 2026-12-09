@@ -44,6 +44,30 @@ WAVE_TRIGGER_DELAY = 3
 FS_START = 0
 
 
+def fs_edge(cnt, w_div):
+    """The frame sequencer's clock in one M-cycle: DIV's bit 4 (bit 10 of
+    the 14-bit M-cycle counter `cnt`) falling. The M-cycle is "tick, then
+    the CPU's access" (gb_timer): the tick takes the counter to `cnt + 1`,
+    a write to DIV then clears it, so the write is an edge only if the tick
+    left bit 10 up."""
+    after_tick = (cnt + 1) & 0x3FFF
+    by_tick = (cnt >> 10 & 1) and not after_tick >> 10 & 1
+    by_write = w_div and after_tick >> 10 & 1
+    return int(bool(by_tick or by_write))
+
+
+class Div:
+    """gb_timer's M-cycle counter, as far as the frame sequencer sees it."""
+
+    def __init__(self):
+        self.cnt = 0
+
+    def step(self, w_div=False):
+        edge = fs_edge(self.cnt, w_div)
+        self.cnt = 0 if w_div else (self.cnt + 1) & 0x3FFF
+        return edge
+
+
 class Pulse:
     def __init__(self, sweep):
         self.sweep = sweep
@@ -493,6 +517,13 @@ def _selfcheck():
     assert b.read(0xFF26) & 1
     b.mcycle(div_edge=True)          # step 0: length clock
     assert not b.read(0xFF26) & 1
+    # DIV: the tick-then-access order, the cases a write falls on.
+    assert fs_edge(1023, 1) == 1          # the tick raises bit 10, the write drops it
+    assert fs_edge(1023, 0) == 0
+    assert fs_edge(2047, 0) == 1          # the tick drops it
+    assert fs_edge(2047, 1) == 1
+    assert fs_edge(1500, 1) == 1
+    assert fs_edge(100, 1) == 0
     print("apu model: ok")
 
 
