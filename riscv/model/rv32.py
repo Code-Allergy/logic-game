@@ -144,6 +144,7 @@ class Machine:
         self.random = 0
         self.keys = 0
         self.leds = 0
+        self.speaker = []  # (tick, "tone" or "sample", value) of every write
         self.halted = False
         self.console = bytearray()
         self.screen = bytearray(128 * 128)
@@ -181,6 +182,10 @@ class Machine:
                 self.console.append(byte)
             elif reg == 4:
                 self.leds = wdata
+            elif reg in (5, 6):
+                # TONE and SAMPLE: the loudspeaker (what the circuit's
+                # `speaker_port` does with them is in riscv/gen/computer.py).
+                self.speaker.append((self.tick, "tone" if reg == 5 else "sample", wdata & (0xFFFF if reg == 5 else 0xFF)))
 
     def step(self):
         """One instruction. Returns False once the machine has halted."""

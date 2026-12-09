@@ -326,7 +326,11 @@ It runs at its nominal 1 MHz with a factor of twenty to spare
 today. A small MMIO speaker (a store sets a tone period register, or
 writes an 8-bit sample to a strobed DAC) plus a `tone(hz, ms)` helper in
 its C library would make it the first computer in the game with
-reliable sound. Cheap, and optional (milestone 4b).
+reliable sound. Cheap, and optional (milestone 4b). **Built:** `TONE` takes
+a half period (a down counter flips a square wave) and `SAMPLE` a level
+for a program that plays its own samples; both feed one 8-bit `Level`
+speaker with its clock declared at 1 MHz; see `riscv/README.md`, "The
+loudspeaker".
 
 ## 4. The real constraint: speed
 
@@ -406,7 +410,7 @@ Effort is in working days for one agent, rough.
 | 2 | **Stream out of the engine**: `StreamProbe`, `drain_streams` in `run_for` (threaded and local), SPSC ring, gap and time marks; bridge registers every speaker in the tree | 2 | A test drives a beeper at known periods and checks the drained event ticks; a stalled consumer never blocks the worker |
 | 3 | **Playback**: `VoiceSource::Stream`, band-limited steps, high-pass, rate follower, floor, fades; the bus | 3 to 4 | Offline tests below pass; a run in the game natively and in headless Chromium delivers samples after the unlock |
 | 4 | **The part in the editor**: `GateKind::Speaker`, tile, inspector (width, mode, clock, volume, pan), save format, "Real speed" chip, Record and WAV export, MCP `record_audio`; the music box demo | 3 | Screenshot tool shows the tile; the demo's recording has the expected notes (FFT) |
-| 4b | (optional) RISC-V speaker MMIO and `tone()` | 1 to 2 | A C program's recording has the expected notes |
+| 4b | **Built.** RISC-V speaker MMIO (`TONE`, `SAMPLE`) and `tone()` | 1 to 2 | A C program's recording has the expected notes |
 | 5 | **NES APU stage A** (pulses, frame counter, `$4015`, IRQ, pulse mixer), `nes/model/apu.py` | 4 to 6 | Tier-2 APU ROMs and `apu_test` 1 to 6 pass; pulse output events match the model tick for tick on recorded SMB3 register traffic; cost measured |
 | 6 | **NES APU stage B** (triangle, noise, full mixer) | 3 to 4 | `apu_test` complete except DMC; SMB3 recording reviewed by you |
 | 7 | **NES APU stage C** (DMC, DMA stealing, arbiter with OAM DMA) | 4 to 6 | `apu_test` 7 and 8, `dmc_dma_during_read4`, `sprdma_and_dmc_dma`; every earlier suite still passes |

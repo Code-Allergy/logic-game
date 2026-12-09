@@ -277,7 +277,8 @@ Open the root circuit:
 - **`devices`** (`io`) holds the small ones: `pad` (the eight buttons as
   one word), `time` (a counter of ticks), `dice` (a random number
   generator that steps every tick), `console_reg` and `leds_reg` (outputs
-  of the root, for tests and for debugging).
+  of the root, for tests and for debugging) and `voice` (`speaker_port`,
+  the loudspeaker: [below](#the-loudspeaker)).
 - `read_ram_or_rom` and `read_io` choose what a load reads.
 
 ## Memory map
@@ -293,9 +294,46 @@ Open the root circuit:
 | `0x4000_0008` | `RANDOM` | read; changes every tick |
 | `0x4000_000C` | `CONSOLE` | write; a byte to the root outputs `console`, `console_write` |
 | `0x4000_0010` | `LEDS` | write; shown on the root |
+| `0x4000_0014` | `TONE` | write; the loudspeaker's square wave: its half period in ticks (16 bits, 0 = no tone) |
+| `0x4000_0018` | `SAMPLE` | write; the level (8 bits) the loudspeaker plays while there is no tone |
 
 Accesses must be aligned (a half at an even address, a word at a
 multiple of 4), as compilers make them. The screens cannot be read back.
+
+## The loudspeaker
+
+The computer has one speaker, so a C program can make sound and it plays
+live at the real rate (the game's Sound section; the 1 MHz transport
+speed; `docs/audio.md`, "Speakers"). It is the chip `speaker_port` inside
+`devices`, and it is two registers and a counter:
+
+- **`TONE`** holds the *half period* of a square wave in ticks. A down
+  counter (`count`) reloads from it every time it gets to 1, and the
+  square (`square`) flips each time it does, so a tone of `h` ticks is
+  `1 000 000 / (2h)` Hz. 0 is silence. A new value takes hold when the
+  half period under way ends.
+- **`SAMPLE`** holds a level the speaker plays while `TONE` is 0, so a
+  program that writes it at its own rate plays samples: the hardware is
+  a DAC, the program is the player.
+
+The `Speaker` part inside is an 8-bit one in `Level` mode (it logs every
+change of its pin), with its clock declared as 1 MHz: a tick is a
+microsecond of sound whatever the transport shows, and below half speed
+the game says "too slow" and goes quiet (Record in the "..." card plays it
+at real speed). Both registers keep their value across the root's
+`reset`, so a program should start with `silence()`.
+
+```c
+tone(440, 500);      // an A for half a second, then silence
+tone_on(880);        // an octave up, and go on
+silence();
+sample_out(0x80);    // a level, for a program that plays its own samples
+```
+
+`tone(hz, ms)` rounds the half period to a whole number of ticks: within
+0.2% of the pitch between 100 Hz and 2.5 kHz, 0.5% at 5 kHz. `tune.c`
+plays eight notes: open the workspace, fill the ROM with it (the next
+section), press Run, and switch Sound on.
 
 ## Write your first program
 
@@ -348,6 +386,7 @@ What you have (`riscv/sw/rt/gq.h`):
 | `TICKS`, `MS(n)`, `sleep_ms(n)`, `wait_frame(&deadline, period)` | time |
 | `RANDOM`, `random_below(n)` | chance |
 | `CONSOLE`, `console_puts`, `LEDS` | outputs of the root circuit |
+| `tone(hz, ms)`, `tone_on(hz)`, `silence()`, `sample_out(v)`, `TONE`, `SAMPLE` | the loudspeaker ([below](#the-loudspeaker)) |
 
 Things to know:
 
@@ -377,6 +416,7 @@ Things to know:
 | `hello.c` | text on the terminal |
 | `hello_rs.rs` | the same idea in Rust |
 | `selftest.c` | checks loads, stores, arithmetic and the devices; the root circuit's stored test runs it |
+| `tune.c` | the loudspeaker: a short tune, one `tone(hz, ms)` per note |
 | `primes.c` | `rv32im`: the primes below 100 by trial division, the digits of 355/113 by long division, a 64-bit product from `mul` and `mulhu` |
 | `mtest.c` | `rv32im`: the M extension's edge cases (division by zero, -2^31 / -1, high halves of every mix of signs, 34 ticks) with the expected values written out by hand |
 
