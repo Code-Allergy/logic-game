@@ -638,6 +638,12 @@ impl Channel {
 
     /// Fade out, then do `then`.
     fn fade_to(&mut self, then: Then) {
+        // What waits for a fade is older than a restart started now: the
+        // restart plays from its own tick, and only what comes after it is
+        // held for it.
+        if matches!(then, Then::Restart(_)) {
+            self.held.clear();
+        }
         self.then = then;
         self.mode = Mode::Fading;
         let fade = if then == Then::Floor {
@@ -760,7 +766,13 @@ impl Channel {
     fn faded(&mut self, stream: u16, frames: u64) {
         match self.then {
             Then::Floor => self.go_quiet(),
-            Then::Rebuffer => self.mode = Mode::Buffering,
+            Then::Rebuffer => {
+                // What came during the fade goes on the tape now.
+                self.mode = Mode::Buffering;
+                for m in std::mem::take(&mut self.held) {
+                    self.message(m, stream, frames);
+                }
+            }
             Then::Restart(tick) => {
                 self.tape.restart(tick);
                 self.mark_tick = tick;
