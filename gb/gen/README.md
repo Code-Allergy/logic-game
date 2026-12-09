@@ -15,9 +15,9 @@ and fails if any step fails:
 | Step | Call | Makes |
 |---|---|---|
 | 1 | `workspace new gb` | an empty workspace |
-| 2 | `import_rtl gb/build/gameboy.v` (top `gameboy`) | `sm83`, `gb_timer`, `gb_ppu`, `gb_ppu_decode`, `gb_obj_slot`, `gameboy` (`gb/rtl/sm83.v` and `gb/rtl/gb.v`, concatenated) |
+| 2 | `import_rtl gb/build/gameboy.v` (top `gameboy`) | `sm83`, `gb_timer`, `gb_ppu`, `gb_ppu_decode`, `gb_obj_slot`, `gb_apu`, `gb_pulse`, `gb_wave`, `gb_noise`, `gameboy` (`gb/rtl/sm83.v`, `apu.v` and `gb.v`, concatenated) |
 | 3 | `import_rtl gb/rtl/mbc.v`, three times | `gb_mbc1`, `gb_mbc3`, `gb_mbc5` |
-| 4 | `edit gb/build/console.json` (`console.py`) | `cpu_tb`, the cartridges `cart_rom`, `cart_mbc1`, `cart_mbc3`, `cart_mbc5`, `serial_printer`, the test benches `tb_*`, and the root |
+| 4 | `edit gb/build/console.json` (`console.py`) | `cpu_tb`, `tb_apu` (the sound chip with a clock enable of its own, and the stored tests that compare it with `gb/model/apu.py`, written by `apu_tests.py`), the cartridges `cart_rom`, `cart_mbc1`, `cart_mbc3`, `cart_mbc5`, `serial_printer`, the test benches `tb_*`, and the root |
 | 5 | `test` | every stored test (the interrupt-enable cases on `cpu_tb`) |
 | 6 | `workspace save` | `gb/build/data/workspaces/gb/manifest.json` |
 
@@ -46,5 +46,6 @@ right Shift (Select).
 
 - `suite_configs.py`: one suite runner config per test program, under
   `gb/tests/` (see `gb/tests/README.md`).
+- `apu_tests.py`: random register traffic through the Python model of the sound hardware (`gb/model/apu.py`), as stored tests of `tb_apu`.
 - `acid2_expect.py`: the `dmg-acid2` reference picture as screen memory.
 - `screen_png.py`: a stored screen memory to a PNG.
