@@ -32,13 +32,11 @@
 // a cycle with a half-frame clock, a write that concerns them or a reset
 // (`go`), and are one region of the compiled code that runs then and not
 // in the other cycles. `nz` (counter not zero) is a register too.
-//   load[k]: a write of the channel's length register ($4003, $4007, $400B,
-//   $400F; `idx` is its data's top five bits); hwe[k], hd[k]: a write of
-//   its halt flag; ewe, ed[k]: a write of $4015 and the channel's enable.
-// Every write input is already qualified with `ce`; `lw` is their OR.
-module apu_lens (input clk, input ce, input res, input half, input lw, input [3:0] load,
-                 input [4:0] idx, input [3:0] hwe, input [3:0] hd, input ewe, input [3:0] ed,
-                 output [3:0] nz, output [3:0] halt);
+// `we` is a write to $4000-$401F in this cycle (with `ce`), `r` its register:
+// $4003, $4007, $400B and $400F load a length (`d[7:3]` is the table index),
+// $4000, $4004, $4008 (bit 7) and $400C write a halt flag, $4015 the enables.
+module apu_lens (input clk, input ce, input res, input half, input we, input [4:0] r,
+                 input [7:0] d, output [3:0] nz, output [3:0] halt);
   reg [7:0] tbl [0:31];
   initial begin
     tbl[0] = 8'd10;  tbl[1] = 8'd254; tbl[2] = 8'd20;  tbl[3] = 8'd2;
@@ -50,59 +48,74 @@ module apu_lens (input clk, input ce, input res, input half, input lw, input [3:
     tbl[24] = 8'd192; tbl[25] = 8'd24; tbl[26] = 8'd72; tbl[27] = 8'd26;
     tbl[28] = 8'd16; tbl[29] = 8'd28; tbl[30] = 8'd32; tbl[31] = 8'd30;
   end
-  wire [7:0] reload = tbl[idx];
+  wire [7:0] reload = tbl[d[7:3]];
   reg [31:0] cnt;
   reg [3:0] nz_q, halt_q, en;
   assign nz = nz_q;
   assign halt = halt_q;
-  wire go = (ce & (res | half)) | lw;
+  wire mine = (32'h0020_9999 >> r) & 1'b1;           // a register of the counters
+  wire go = (ce & (res | half)) | (we & mine);
+  wire [3:0] load = {4{we}} & {r == 5'h0F, r == 5'h0B, r == 5'h07, r == 5'h03};
+  wire [3:0] hwe = {4{we}} & {r == 5'h0C, r == 5'h08, r == 5'h04, r == 5'h00};
+  wire [3:0] hd = {d[5], d[7], d[5], d[5]};
+  wire ewe = we & (r == 5'h15);
   wire [3:0] clocked = {4{half}} & nz_q & ~halt_q;
   wire [3:0] take = load & en & ~clocked;           // the reload is not lost
-  wire [3:0] zero = {4{ewe}} & ~ed;                 // $4015 disables it
-  wire [7:0] n0 = res ? 8'd0 : zero[0] ? 8'd0 : take[0] ? reload : clocked[0] ? cnt[7:0] - 8'd1 : cnt[7:0];
-  wire [7:0] n1 = res ? 8'd0 : zero[1] ? 8'd0 : take[1] ? reload : clocked[1] ? cnt[15:8] - 8'd1 : cnt[15:8];
-  wire [7:0] n2 = res ? 8'd0 : zero[2] ? 8'd0 : take[2] ? reload : clocked[2] ? cnt[23:16] - 8'd1 : cnt[23:16];
-  wire [7:0] n3 = res ? 8'd0 : zero[3] ? 8'd0 : take[3] ? reload : clocked[3] ? cnt[31:24] - 8'd1 : cnt[31:24];
+  wire [3:0] zero = {4{ewe}} & ~d[3:0];             // $4015 disables it
+  // next value of each counter, as a sum of masked terms (no `x ? y : x`, which
+  // would make every byte a register with its own enable)
+  function [7:0] nxt(input [7:0] c, input rs, input zr, input tk, input ck, input [7:0] rl);
+    nxt = ({8{~rs & ~zr & tk}} & rl) | ({8{~rs & ~zr & ~tk & ck}} & (c - 8'd1))
+        | ({8{~rs & ~zr & ~tk & ~ck}} & c);
+  endfunction
+  wire [7:0] n0 = nxt(cnt[7:0], res, zero[0], take[0], clocked[0], reload);
+  wire [7:0] n1 = nxt(cnt[15:8], res, zero[1], take[1], clocked[1], reload);
+  wire [7:0] n2 = nxt(cnt[23:16], res, zero[2], take[2], clocked[2], reload);
+  wire [7:0] n3 = nxt(cnt[31:24], res, zero[3], take[3], clocked[3], reload);
   always @(posedge clk) if (go) begin
     cnt <= {n3, n2, n1, n0};
     nz_q <= {n3 != 8'd0, n2 != 8'd0, n1 != 8'd0, n0 != 8'd0};
     halt_q <= (hwe & hd) | (~hwe & halt_q);
-    en <= ~{4{res}} & ((ewe ? ed : 4'd0) | (~{4{ewe}} & en));
+    en <= ~{4{res}} & (({4{ewe}} & d[3:0]) | (~{4{ewe}} & en));
   end
 endmodule
 
 // A pulse channel: duty sequencer and timer (on the APU cycle), envelope
 // (quarter-frame clock) and sweep (half-frame clock), with the registers
-// $4000-$4003 and their writes. `w` are the writes of the four registers
-// (qualified with `ce`), `wany` their OR. Everything but the timer and the
-// sequencer step changes only in a cycle with a write, a quarter-frame or a
-// half-frame clock (`rare`), so those registers are one word with one enable
-// and their next-state logic is a region that runs then and not in the
-// other cycles. The sweep's target period and mute (`ok`: not muted; stored
-// so that the power-on state, period 0, is muted) are registers computed
-// only when the period, shift or negate flag can change; `ones`: pulse 1
-// negates by ones' complement, pulse 2 by two's. `chg` says that something
-// the output depends on changes in this cycle (the mixer is recomputed in
-// the next one).
-module apu_pulse (input clk, input ce, input res, input ones, input phase, input quarter,
-                  input half, input wany, input [3:0] w, input [7:0] d, input ewe, input nz,
-                  input halt, output [3:0] out, output chg);
+// $4000-$4003 and their writes. `we` is a write to one of those registers in
+// this cycle (with `ce`), `rr` which. Everything but the timer changes only in
+// a cycle with a write, a quarter-frame or half-frame clock or a step of the
+// sequencer (`rare`), so the channel's registers are one word with one enable
+// and their next-state logic is a region of the compiled code that runs then
+// and not in the other cycles. The sweep's target period and mute (`ok`: not
+// muted; stored so that the power-on state, period 0, is muted) are registers
+// computed only when the period, shift or negate flag can change; `ones`:
+// pulse 1 negates by ones' complement, pulse 2 by two's. `common` is
+// quarter | half | a $4015 write | reset: with the channel's own writes and
+// steps, `chg` says that something the output depends on changes in this
+// cycle (the mixer is recomputed in the next one).
+module apu_pulse (input clk, input ce, input ones, input phase, input quarter, input half,
+                  input we, input [1:0] rr, input [7:0] d, input common, input nz, input halt,
+                  output [3:0] out, output chg);
   // st: r0 (7:0), r1 (15:8), sweep divider (18:16), reload (19), target (30:20), ok (31),
-  // period (42:32), envelope: pending (43), divider (47:44), decay (51:48)
-  reg [51:0] st;
+  // period (42:32), envelope: pending (43), divider (47:44), decay (51:48), step (54:52)
+  reg [54:0] st;
   reg [10:0] timer;
-  reg [2:0] step;
   wire [7:0] r0 = st[7:0], r1 = st[15:8];
-  wire [2:0] sdiv = st[18:16];
+  wire [2:0] sdiv = st[18:16], step = st[54:52];
   wire reload = st[19], ok = st[31], pending = st[43];
   wire [10:0] tgt = st[30:20], period = st[42:32];
   wire [3:0] ediv = st[47:44], decay = st[51:48];
-  wire rare = (ce & (quarter | half)) | wany;
+  wire tick = phase & (timer == 11'd0);
+  wire rare = (ce & (quarter | half | tick)) | we;
+  wire [3:0] w = {4{we}} & (4'd1 << rr);
   // sweep
   wire zero = sdiv == 3'd0;
   wire apply = half & zero & r1[7] & (r1[2:0] != 3'd0) & ok;
-  wire [10:0] period_n = {w[3] ? d[2:0] : apply ? tgt[10:8] : period[10:8],
-                          w[2] ? d : apply ? tgt[7:0] : period[7:0]};
+  wire sel_d = w[3], sel_t = ~w[3] & apply, sel_q = ~w[3] & ~apply;   // high bits of the period
+  wire sel_d2 = w[2], sel_t2 = ~w[2] & apply, sel_q2 = ~w[2] & ~apply;  // low byte
+  wire [10:0] period_n = {({3{sel_d}} & d[2:0]) | ({3{sel_t}} & tgt[10:8]) | ({3{sel_q}} & period[10:8]),
+                          ({8{sel_d2}} & d) | ({8{sel_t2}} & tgt[7:0]) | ({8{sel_q2}} & period[7:0])};
   wire neg_n = w[1] ? d[3] : r1[3];
   wire [2:0] shift_n = w[1] ? d[2:0] : r1[2:0];
   wire [10:0] delta = period_n >> shift_n;
@@ -112,37 +125,41 @@ module apu_pulse (input clk, input ce, input res, input ones, input phase, input
   // envelope
   wire ezero = ediv == 4'd0;
   wire [3:0] vol = r0[3:0];
-  wire [51:0] st_n = {
+  wire [3:0] dec_decay = decay - 4'd1;
+  wire qa = quarter & pending;                              // decay starts again at 15
+  wire qb = quarter & ~pending & ezero & (decay != 4'd0);   // decay counts down
+  wire qc = quarter & ~pending & ezero & (decay == 4'd0) & halt;   // and loops
+  wire rl_n = w[1] | (reload & ~(half & go_div));
+  wire [54:0] st_n = {
+    // step: a $4003 write restarts the sequence, a tick moves it
+    ({3{~w[3] & tick}} & (step - 3'd1)) | ({3{~w[3] & ~tick}} & step),
     // decay
-    quarter ? (pending ? 4'd15 : (ezero & (decay != 4'd0)) ? decay - 4'd1
-                                : (ezero & halt) ? 4'd15 : decay) : decay,
+    ({4{qa | qc}} & 4'd15) | ({4{qb}} & dec_decay) | ({4{~(qa | qb | qc)}} & decay),
     // envelope divider
-    quarter ? ((pending | ezero) ? vol : ediv - 4'd1) : ediv,
+    ({4{quarter & (pending | ezero)}} & vol) | ({4{quarter & ~pending & ~ezero}} & (ediv - 4'd1))
+      | ({4{~quarter}} & ediv),
     // pending
-    w[3] ? 1'b1 : quarter ? 1'b0 : pending,
+    w[3] | (pending & ~quarter),
     // period
     period_n,
     // ok, target
-    recompute ? ((period_n >= 11'd8) & (neg_n | ~target[11])) : ok,
-    recompute ? target[10:0] : tgt,
+    (recompute & (period_n >= 11'd8) & (neg_n | ~target[11])) | (~recompute & ok),
+    ({11{recompute}} & target[10:0]) | ({11{~recompute}} & tgt),
     // reload flag and divider
-    w[1] ? 1'b1 : (half & go_div) ? 1'b0 : reload,
-    half ? (go_div ? r1[6:4] : sdiv - 3'd1) : sdiv,
+    rl_n,
+    ({3{half & go_div}} & r1[6:4]) | ({3{half & ~go_div}} & (sdiv - 3'd1)) | ({3{~half}} & sdiv),
     // r1, r0
-    w[1] ? d : r1,
-    w[0] ? d : r0};
-  always @(posedge clk) if (rare) st <= st_n;
-  // the timer and the duty sequencer, which run every APU cycle
-  wire tick = phase & (timer == 11'd0);
-  wire [3:0] volume = r0[4] ? vol : decay;
-  reg seq;
-  always @* seq = (32'h3FF0_C080 >> {r0[7:6], step}) & 1'b1;
-  assign out = (seq & nz & ok) ? volume : 4'd0;
-  assign chg = wany | tick | quarter | half | ewe | res;
+    ({8{w[1]}} & d) | ({8{~w[1]}} & r1),
+    ({8{w[0]}} & d) | ({8{~w[0]}} & r0)};
   always @(posedge clk) begin
+    if (rare) st <= st_n;
     if (ce & phase) timer <= (timer == 11'd0) ? period : timer - 11'd1;
-    if (ce & (w[3] | tick)) step <= w[3] ? 3'd0 : step - 3'd1;
   end
+  // the duty sequencer's output bit: {duty, step} picks a bit of the table
+  wire [3:0] volume = r0[4] ? vol : decay;
+  wire seq = (32'h3FF0_C080 >> {r0[7:6], step}) & 1'b1;
+  assign out = (seq & nz & ok) ? volume : 4'd0;
+  assign chg = we | tick | common;
 endmodule
 
 // The frame counter: a down counter to the next step of the sequence (the
@@ -150,9 +167,10 @@ endmodule
 // clocks the steps give the channels, the IRQ flag, and the delayed effect
 // of a $4017 write. `rom` has, for each (mode, step), the cycles from that
 // step to the next one less one (in bits 17:4), then the next step's flags.
-// `wr17` and `rd15` are qualified with `ce`.
-module apu_frame (input clk, input ce, input res, input phase, input wr17, input [7:0] d,
-                  input rd15, output quarter, output half, output irq);
+// `we` (a write to $4000-$401F, with `ce`) and `r` (its register; $4017 is the
+// frame counter's) and `rd15` (a read of $4015, with `ce`) are the bus.
+module apu_frame (input clk, input ce, input res, input phase, input we, input [4:0] r,
+                  input [7:0] d, input rd15, output quarter, output half, output irq);
   reg [13:0] cnt;
   reg [2:0] step;
   reg [3:0] fl;
@@ -168,6 +186,7 @@ module apu_frame (input clk, input ce, input res, input phase, input wr17, input
     rom[11] = {14'd0, 4'b0001};    rom[12] = 18'd0;
     rom[13] = 18'd0;               rom[14] = 18'd0;              rom[15] = 18'd0;
   end
+  wire wr17 = we & (r == 5'h17);
   wire [2:0] delay = misc[2:0];
   wire mode = misc[3], pend = misc[4], inhibit = misc[5], flag = misc[6];
   wire [17:0] row = rom[{mode, step}];
@@ -180,7 +199,7 @@ module apu_frame (input clk, input ce, input res, input phase, input wr17, input
   wire wrap = ev & fl[0];
   wire restart = res | apply | wrap;
   assign irq = flag;
-  wire inhibit_n = wr17 ? d[6] : inhibit;
+  wire inhibit_n = (wr17 & d[6]) | (~wr17 & inhibit);
   wire rare = ce & (ev | restart);
   wire rare2 = (ce & (res | irq_set | (delay != 3'd0))) | wr17 | rd15;
   always @(posedge clk) begin
@@ -190,10 +209,10 @@ module apu_frame (input clk, input ce, input res, input phase, input wr17, input
       fl <= restart ? 4'b1000 : row[3:0];
     end
     if (rare2) misc <= {1'b0,
-      res ? 1'b0 : (irq_set & ~inhibit_n) ? 1'b1 : (rd15 | inhibit_n) ? 1'b0 : flag,
+      ~res & ((irq_set & ~inhibit_n) | (flag & ~(rd15 | inhibit_n))),
       inhibit_n,
-      wr17 ? d[7] : pend,
-      apply ? pend : mode,
+      (wr17 & d[7]) | (~wr17 & pend),
+      (apply & pend) | (~apply & mode),
       res ? 3'd0 : wr17 ? (phase ? 3'd3 : 3'd2) : (delay == 3'd0) ? 3'd0 : delay - 3'd1};
   end
 endmodule
@@ -456,8 +475,7 @@ module apu_ref (input clk, input ce, input res, input [15:0] a, input rw, input 
                 output [7:0] rd, output rd15, output irq_n, output [15:0] mix);
   wire sel = a[15:5] == 11'h200;                        // $4000-$401F
   wire [4:0] r = a[4:0];
-  // The writes of this cycle, one bit per register ($4000 + bit), with ce.
-  wire [31:0] ws = {32{ce & sel & ~rw}} & (32'd1 << r);   // (an AND, so that the compiler sees 0 when ce is)
+  wire we = ce & sel & ~rw;                             // a register write in this cycle
   assign rd15 = sel & rw & (r == 5'h15);
   wire q, h, irq, chg1, chg2;
   wire [3:0] o1, o2, nz, halt;
@@ -466,21 +484,19 @@ module apu_ref (input clk, input ce, input res, input [15:0] a, input rw, input 
     phase <= ~phase;
     upd <= chg1 | chg2;
   end
-  wire ewe = ws[21];
-  apu_frame frame (.clk(clk), .ce(ce), .res(res), .phase(phase), .wr17(ws[23]), .d(d),
+  wire common = q | h | res | (we & (r == 5'h15));
+  apu_frame frame (.clk(clk), .ce(ce), .res(res), .phase(phase), .we(we), .r(r), .d(d),
                    .rd15(ce & rd15), .quarter(q), .half(h), .irq(irq));
-  apu_pulse p1 (.clk(clk), .ce(ce), .res(res), .ones(1'b1), .phase(phase), .quarter(q), .half(h),
-                .wany(|ws[3:0]), .w(ws[3:0]), .d(d), .ewe(ewe), .nz(nz[0]), .halt(halt[0]),
-                .out(o1), .chg(chg1));
-  apu_pulse p2 (.clk(clk), .ce(ce), .res(res), .ones(1'b0), .phase(phase), .quarter(q), .half(h),
-                .wany(|ws[7:4]), .w(ws[7:4]), .d(d), .ewe(ewe), .nz(nz[1]), .halt(halt[1]),
-                .out(o2), .chg(chg2));
+  apu_pulse p1 (.clk(clk), .ce(ce), .ones(1'b1), .phase(phase), .quarter(q), .half(h),
+                .we(we & (r[4:2] == 3'd0)), .rr(r[1:0]), .d(d), .common(common), .nz(nz[0]),
+                .halt(halt[0]), .out(o1), .chg(chg1));
+  apu_pulse p2 (.clk(clk), .ce(ce), .ones(1'b0), .phase(phase), .quarter(q), .half(h),
+                .we(we & (r[4:2] == 3'd1)), .rr(r[1:0]), .d(d), .common(common), .nz(nz[1]),
+                .halt(halt[1]), .out(o2), .chg(chg2));
   // The four length counters; the triangle's and noise channel's halt flags
   // are $4008 bit 7 and $400C bit 5 (their channels are stage B).
-  apu_lens lens (.clk(clk), .ce(ce), .res(res), .half(h), .lw(|(ws & 32'h0020_9999)),
-                 .load({ws[15], ws[11], ws[7], ws[3]}), .idx(d[7:3]),
-                 .hwe({ws[12], ws[8], ws[4], ws[0]}), .hd({d[5], d[7], d[5], d[5]}),
-                 .ewe(ewe), .ed(d[3:0]), .nz(nz), .halt(halt));
+  apu_lens lens (.clk(clk), .ce(ce), .res(res), .half(h), .we(we), .r(r), .d(d), .nz(nz),
+                 .halt(halt));
   apu_mix mixer (.clk(clk), .ce(ce), .upd(upd), .p1(o1), .p2(o2), .tnd(8'd0), .mix(mix));
   assign rd = {1'b0, irq, 2'b00, nz};
   assign irq_n = ~irq;
