@@ -892,3 +892,52 @@ fn a_relay_that_dropped_a_restart_sends_it_in_place_of_the_marker() {
     assert_eq!(ring.pop(), Some(StreamMsg::Restart { tick: 7 }));
     assert_eq!(ring.pop(), Some(StreamMsg::Mark { tick: 20 }));
 }
+
+#[test]
+fn a_recording_that_runs_out_of_room_ends_at_the_first_tick_that_did_not_fit() {
+    // Two speakers: one edge a tick, one every third tick. Their events
+    // come out one speaker after the other, but the cap cuts the
+    // recording at one tick for both, and nothing at or after it is kept.
+    let mut d = Design::new("top");
+    let r = d.root;
+    let mut b = d.builder(r);
+    let fast = b.clock(2, 1, 0);
+    let slow = b.clock(6, 3, 0);
+    let a = b.speaker(SpeakerMode::Level, 1, 12, &[Some(fast)]);
+    let c = b.speaker(SpeakerMode::Level, 1, 12, &[Some(slow)]);
+    let mut core = EngineCore::new(Options::default());
+    core.set_stream_probes(vec![
+        StreamProbe {
+            path: vec![],
+            node: a,
+        },
+        StreamProbe {
+            path: vec![],
+            node: c,
+        },
+    ]);
+    core.load(&d, 1);
+    let rec = SharedRecording::default();
+    rec.lock().unwrap().max_events = 100;
+    core.set_stream_recorder(Some((rec.clone(), 1_000_000)));
+    core.set_rate(Rate::Unlimited);
+    let start = Instant::now();
+    while !rec.lock().unwrap().done {
+        core.run(Duration::from_millis(2), &|| start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+    let r = rec.lock().unwrap().clone();
+    assert!(r.truncated && !r.broken);
+    assert!(
+        r.events.len() <= 100 && r.events.len() > 50,
+        "{}",
+        r.events.len()
+    );
+    // Every event of both speakers before `end` is there, none after.
+    assert!(r.events.iter().all(|e| e.1 < r.end));
+    let count = |s: u16| r.events.iter().filter(|e| e.0 == s).count() as u64;
+    let span = r.end - r.start;
+    assert_eq!(count(0), span, "an edge a tick");
+    assert_eq!(count(1), span.div_ceil(3), "an edge every third tick");
+    assert_eq!(r.reached, r.end);
+}
