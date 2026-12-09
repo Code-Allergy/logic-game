@@ -7,6 +7,7 @@ use slotmap::SecondaryMap;
 use super::{DefId, Design, NetId, NodeId, NodeKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum ValidationError {
     /// `Design::root` names no definition.
     MissingRoot,

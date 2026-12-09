@@ -167,6 +167,8 @@ impl Plugin for SimulationRuntimePlugin {
             // After every edit of the frame, including a view's write-back.
             .add_systems(Update, edit_history_system.after(write_back_view_system))
             .add_systems(PostUpdate, sync_design_system);
+        #[cfg(target_arch = "wasm32")]
+        app.add_systems(Update, super::webbench::web_bench_system);
     }
 }
 

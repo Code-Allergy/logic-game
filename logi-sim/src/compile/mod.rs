@@ -234,6 +234,7 @@ impl Options {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum CompileError {
     /// The design failed [`Design::validate`].
     Invalid(ValidationError),

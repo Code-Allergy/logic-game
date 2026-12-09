@@ -39,6 +39,7 @@ use crate::sim::{Sim, SimOptions, SpecBuilt, SpecRequest, SpecStats};
 
 /// Tick pacing.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum Rate {
     /// Only explicit steps run.
     Paused,
@@ -51,6 +52,7 @@ pub enum Rate {
 /// A net to read back: instance path from the root, and the net in that
 /// instance's definition.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Probe {
     pub path: Vec<NodeId>,
     pub net: NetId,
@@ -59,6 +61,7 @@ pub struct Probe {
 /// A memory to read back whole (a RAM or a screen): the node at `node`
 /// in the instance at `path` from the root.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct MemProbe {
     pub path: Vec<NodeId>,
     pub node: NodeId,
@@ -70,6 +73,11 @@ pub struct ProbeFrame {
     /// Design revision of the running program (0 before any load).
     pub revision: u64,
     pub tick: u64,
+    /// The probe list the frame was built for, when the frame crossed a
+    /// message boundary (`wire`; 0 otherwise, and for no frame yet). A
+    /// reader that caches what it projected from a frame keys the cache on
+    /// it too: the same revision and tick can come with other probes.
+    pub epoch: u32,
     /// One value per registered probe, in registration order. 0 where the
     /// probe does not resolve (see `present`).
     pub values: Vec<u64>,
@@ -860,13 +868,21 @@ impl LocalEngine {
         false
     }
 
+    /// Swap in finished tiered code, then run for at most `budget`, without
+    /// touching the probe frame (the caller publishes when it wants to: a
+    /// worker host publishes when its reader has acknowledged the last
+    /// frame). Returns ticks run.
+    pub fn run_batch(&mut self, budget: Duration, clock: Clock<'_>) -> u64 {
+        #[cfg(all(feature = "jit", target_arch = "wasm32"))]
+        self.poll_jit();
+        self.core.run(budget, clock)
+    }
+
     /// Run for at most `budget` (e.g. a few ms per frame) and refresh the
     /// probe frame. Returns ticks run.
     /// Memories are copied at most once per call, when they changed.
     pub fn run_frame(&mut self, budget: Duration, clock: Clock<'_>) -> u64 {
-        #[cfg(all(feature = "jit", target_arch = "wasm32"))]
-        self.poll_jit();
-        let n = self.core.run(budget, clock);
+        let n = self.run_batch(budget, clock);
         self.core.request_mems();
         if self.core.dirty() || self.core.mems_stale() {
             self.core.publish(&mut self.frame);
