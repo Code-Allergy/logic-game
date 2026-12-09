@@ -497,7 +497,7 @@ Effort is in working days for one agent, rough.
 | 5 | **NES APU stage A** (pulses, frame counter, `$4015`, IRQ, pulse mixer), `nes/model/apu.py` | 4 to 6 | Tier-2 APU ROMs and `apu_test` 1 to 6 pass; pulse output events match the model tick for tick on recorded SMB3 register traffic; cost measured. **Built**: all of it except the traffic being SMB3's (seeded scripts instead, no copy of the game); the cost is 20 to 28%, not 5 to 12% (section 3) |
 | 6 | **NES APU stage B** (triangle, noise, full mixer) | 3 to 4 | `apu_test` complete except DMC; SMB3 recording reviewed by you |
 | 7 | **NES APU stage C** (DMC, DMA stealing, arbiter with OAM DMA) | 4 to 6 | `apu_test` 7 and 8, `dmc_dma_during_read4`, `sprdma_and_dmc_dma`; every earlier suite still passes |
-| 8 | **Game Boy APU** (four channels, stereo) | 5 to 7 | `dmg_sound` singles; Libbet recording reviewed by you |
+| 8 | **Game Boy APU** (four channels, stereo): **built**, `dmg_sound` 12 of 12, `unused_hwio-GS` passes; costs 35% of the speed, not the 4 to 8% estimated (docs/audio.md) | 5 to 7 | `dmg_sound` singles; Libbet recording reviewed by you |
 | 9 | **Speed pass**: APU chips into guarded regions, specialization keys checked, the ring counter replaced by a tick op if it pays | 2 to 3 | The NES and Game Boy lose no more than the estimates above |
 
 Milestones 1 to 4 are about two weeks and stand alone: the beeper ships
