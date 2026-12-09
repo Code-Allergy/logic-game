@@ -104,7 +104,7 @@ The APU is `gb/rtl/apu.v` (`gb_apu`, `gb_pulse` twice, `gb_wave`,
 `gb_noise`; docs/audio.md, "The Game Boy's sound"): four channels, the
 frame sequencer clocked by DIV, NR50 to NR52, wave RAM, two Speaker parts
 at 4 194 304 Hz panned left and right. It passes blargg's `dmg_sound`
-and costs 41% of the console's speed (measured in docs/audio.md). Not
+and costs 35% of the console's speed (measured in docs/audio.md). Not
 built: the link cable
 (a transfer with the internal clock completes with $FF), CGB features,
 OAM corruption, the STOP mode.
@@ -223,7 +223,7 @@ cycles in Harte cases, and the `serial` and `image` program kinds.
   for mode 0 see it up to 117 dots early on lines with many sprites. Few
   care; the fix is a real fetcher and FIFO.
 - **The APU's cost.** The sound hardware is about a third of the console's
-  instructions (1 300 of 3 561): see docs/audio.md.
+  instructions (about 1 400 of 3 670): see docs/audio.md.
 
 ## Open questions (product decisions)
 

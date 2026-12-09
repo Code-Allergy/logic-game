@@ -817,20 +817,35 @@ DIV's bit is set, the pulses' trigger delay (the low two bits of the
 frequency timer are not kept), the CGB's differences, and the cartridge's
 VIN input.
 
-**What it costs.** On Libbet's title scene, in the suite runner with the
-JIT (20 M ticks): 2.2 M ticks/s without the sound, 1.3 M with it (41%
-slower: the 4.19 M ticks/s of real time are 53% before and 31% after
-in that harness, which runs slower than the engine's raw loop, where the
-console reached 73%). The simulator executes 726 instructions a tick before and 934
-after (768 and 1 002 operations with the commits, 30% more), from 2 262
-program instructions to 3 561; the two speakers are 5% of the slowdown.
-The plan estimated 4 to 8%: the channels with the DMG's access quirks are
-about 1 300 instructions (two pulses 300 each, the wave channel 360, the
-noise channel 170, the registers and mixer 150), not 200 to 300. Milestone
-9 (the speed pass) is where this goes down: the pulse channels share a
-sweep unit that channel 2 carries unused, the wave RAM is 16 byte
-registers that a memory would replace, and the blocking-assignment style
-of the channels (it mirrors the model) costs a mux per assignment.
+**What it costs.** On Libbet's title scene, measured side by side on the
+same machine (a shared host: the same binary drifts by 20% over an hour, so
+only runs alternated with the old console count): in the suite runner with
+the JIT, 2.0 to 2.1 M ticks/s without the sound and 1.30 to 1.40 M with it
+(35% slower); in the engine's raw loop (`engine_bench`, speaker parts
+left out, its loader predates them) 1.9 to 2.0 M and 1.25 to 1.33 M (34%
+slower; of the 4.19 M ticks/s of real time, 47% before and 30% after on
+this machine, where the plan's 73% was measured on another), and with
+`--spec --interactive` 2.4 to 2.8 M and 1.5 to 1.8 M (also 35%). The
+simulator executes 771 operations a tick before and 1 025 after
+(+33%), from 2 262 program instructions to 3 670; the two speakers are 26
+of those operations. The plan estimated 4 to 8%.
+
+Where it goes (operations a tick on the idle console, the channels off):
+the registers, decode, mixer and speakers 38, each pulse channel 55 to 68,
+the wave channel 95, the noise channel 43. A guard (the compiler skipping
+a region when its enable is 0) halves the APU's cost (1 606 to 1 027
+operations unguarded to guarded) but does not remove an idle channel's:
+each channel is still executed in full on every M-cycle in which its
+enable is looked at. What was tried, with the effect on speed: the mixes
+registered and recomputed only when an input changed (a few percent); the
+state of each channel in words that share one enable, worked out by one
+combinational block in the model's order (a few percent); timers kept as
+the M-cycle count a step is due at, so that nothing changes between two
+steps (about 5%, and more for a channel that plays); channel 2 without the
+sweep unit it does not use (about 3%); separate registers for what the
+CPU reads (worse); an event-gated block per channel (no change); a second
+read of wave RAM for the channel's own step (no change). Milestone 9 is
+where the rest goes.
 
 ### Speakers through the web worker
 
