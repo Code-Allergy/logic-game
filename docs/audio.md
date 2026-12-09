@@ -745,6 +745,58 @@ The asset server is told not to look for `.meta` files
 would be a failed request, and a host that answers a missing file with an
 HTML page would break the load.
 
+## Stalls on the web
+
+The audio backend on the web (cpal's WebAudio host) is driven from the
+main thread: two buffers of 2048 frames (46 ms at 44.1 kHz; rodio picks the
+size, Bevy gives no way to change it) are in flight, and a buffer's `ended`
+event refills it. At that moment one more buffer (46 ms) is queued, so any
+main-thread stall longer than that (a slow frame, a recompile, a GC pause)
+runs the queue dry and the sound breaks up. cpal's `audioworklet` host would
+not have the problem but needs shared memory (COOP/COEP), which GitHub Pages
+cannot serve. Queued audio and added latency are the same quantity here, so
+the fix is a trade.
+
+`src/audio/web_early.js` (installed by `web::capture_audio_contexts`, wasm
+only; native is untouched) refills `REFILL_EARLY` periods (1.0 = 46 ms)
+before a buffer ends, from a timer set when it is scheduled (the real
+`ended` stays as a fallback), so up to twice as much is queued when the
+refill runs. The backend rewrites one `AudioBuffer` per worker on each
+refill, which now happens while it still plays, so each source plays a
+snapshot of it (a ring of four, no per-period allocation). `window.__gqEarly`
+overrides the constant, for measuring.
+
+The early deadline is kept on the audio clock, not the wall clock: while the
+context is not running (suspended until the first user gesture, or by the
+browser) its clock stands still and no early refill runs, or each one would
+queue silence ahead of it that later sounds wait behind (about 0.8 s after
+3 s suspended, growing with the wait). `scripts/web-audio-early-check.js`
+checks both: the queue at a refill with and without the early refill, and
+the cursor against a suspended clock.
+
+Measured with `scripts/web-audio-underruns.js` (headless Chromium, software
+rendering; a late buffer is one scheduled behind the context clock):
+
+| Case | before | after (`early` 1.0) |
+| --- | --- | --- |
+| title, 480x270 (60 fps), no stall | 0 late/min | 0 |
+| title, 640x360, clicks every 2 s | 3 late/min | 0 |
+| title, 800x450 | 12 late/min | 0 |
+| synthetic stall once a second, 60 ms | 636 ms lost/min | 0 |
+| same, 90 ms | 2806 ms lost/min | 162 |
+| same, 130 ms | 9680 ms lost/min | 2897 |
+| median lead at scheduling | 37 ms | 74-86 ms |
+| click to scheduled playback (median / max) | 57 / 83 ms | 100 / 129 ms |
+
+The room-tone bed, the editor and the NES workspace (worker or `?sim=main`)
+at 1280x720 or even 480x270 give 300-700 late buffers a minute before and
+after: headless Chromium draws those frames in software at 4-15 fps, and
+frames of 65-350 ms are longer than any buffer, so they say nothing about a
+machine with a GPU. The tolerance went from about 40 ms to about 90 ms; the
+click latency went up by about 43 ms (`REFILL_EARLY` 0.5 adds about 20 ms and
+tolerates about 65 ms). A frame longer than about 90 ms still breaks the
+sound. Not heard by ear.
+
 ## Focus
 
 When the window loses the focus, or the page is hidden, the game falls

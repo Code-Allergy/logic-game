@@ -87,10 +87,23 @@ fn watch_method(prototype: &JsValue, name: &str) {
     apply.forget();
 }
 
+/// How many periods before the end of a buffer the backend refills it
+/// (0 = as cpal does, when it ends; at most 1). `window.__gqEarly`
+/// overrides it, for measuring.
+const REFILL_EARLY: f64 = 1.0;
+
+/// Give the backend's buffers more lead against main-thread stalls
+/// (`web_early.js`, docs/audio.md "Stalls on the web").
+fn refill_early() {
+    let source = include_str!("web_early.js").replace("@EARLY@", &REFILL_EARLY.to_string());
+    let _ = js_sys::Function::new_no_args(&source).call0(&JsValue::NULL);
+}
+
 /// Remember every `AudioContext` the page uses from now on. Call before
 /// anything opens the audio output. Does nothing where there is no
 /// `AudioContext` (and logs nothing: the game is then silent).
 pub fn capture_audio_contexts() {
+    refill_early();
     let Some(window) = web_sys::window() else {
         return;
     };
