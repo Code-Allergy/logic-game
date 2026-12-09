@@ -5,8 +5,13 @@
 
 CPU (`cpu6502`) at one cycle per three PPU dots (`div3`), the reference
 PPU (`ppu_ref`, nes/rtl/ppu_ref.v) with the gate-level `ppu_timing`, OAM
-DMA (`oam_dma_ref`, nes/rtl/oam_dma_ref.v), a cartridge slot and the
-Screen.
+DMA (`oam_dma_ref`, nes/rtl/oam_dma_ref.v), the APU (`apu_ref`,
+nes/rtl/apu_ref.v) with a Speaker, a cartridge slot and the Screen.
+
+    python3 nes/gen/console.py --apu-patch > nes/build/apu_patch.json
+
+writes only what a workspace built before the APU needs to get it (the same
+parts and wires, and the wires they replace), for `edit`.
 
 Root inputs: `reset` (the button), `vertical` (nametable mirroring of an
 NROM cartridge, iNES flags 6 bit 0: 1 vertical, 0 horizontal; mappers with
@@ -27,8 +32,11 @@ swap with an `edit` `set` {"part": "cart", "use": ...}. Its memories are
        PPU A10 selects), irq_n
 
 CPU map (A15-A13 of the system bus): 000 `ram` (2 KiB, mirrored), 001 the
-PPU's registers (A2-A0), 010 open bus ($4000-$5FFF: APU and controllers to
-come; $4014 starts OAM DMA), 011 and 1xx the cartridge. The system bus is
+PPU's registers (A2-A0), 010 $4000-$5FFF (the APU decodes $4000-$401F
+itself: writes of its registers and $4017, reads of $4015; the controller
+ports $4016/$4017, $4014 starts OAM DMA, the rest is open bus), 011 and 1xx
+the cartridge. A read of $4015 does not drive the data bus, so it does not
+update the open-bus latch (bit 5 of its value is the latch's). The system bus is
 the CPU's, or the DMA unit's while it copies. PPU map: $0000-$1FFF the
 cartridge, $2000-$3EFF `vram` (2 KiB; the cartridge picks A10).
 """
@@ -172,6 +180,33 @@ def eqc(n, value):
 # $4016/$4017 inside $4000-$5FFF: A12..A1 = 0000 0000 1011.
 IO_EQ = eqc(12, 0x4016 >> 1 & 0xFFF)
 
+
+# The APU (nes/rtl/apu_ref.v) sits on the system bus: it decodes $4000-$401F
+# itself, takes the writes of its registers and $4017, and answers reads of
+# $4015 (`rd15` selects them in the read mux, `din` source 5). Its frame IRQ
+# is ORed with the cartridge's. Its mixer feeds a Speaker whose tick is one
+# PPU dot, the circuit's own clock (5 369 318 Hz).
+APU_PARTS = [
+    use("apu", "apu_ref"), gate("apu_res", "Not"), gate("irq_and", "And"),
+    gate("apu_or", "Or"), gate("apu_nor", "Not"), gate("apu_n15", "Not"), gate("lat_en", "And"),
+    {"name": "speaker", "type": "Speaker", "w": 16, "mode": "Level", "signed": False,
+     "clock": 5369318, "volume": 100, "pan": 0},
+]
+APU_WIRES = [
+    ["res", "apu_res"], ["apu_res", "apu.res"],
+    ["bus_lo.Y", "apu.a:0..8"], ["bus_hi.Y", "apu.a:8..16"], ["bus_d.Y", "apu.d"], ["bus_rw.Y", "apu.rw"],
+    # IRQ line: the cartridge's or the APU's (both active low).
+    ["cart.irq_n", "irq_and.a"], ["apu.irq_n", "irq_and.b"], ["irq_and", "cpu.irq_n"],
+    # A read of $4015: its value is read-mux source 5 (bit 5 is the open
+    # bus), is not open bus (source 2) and leaves the open-bus latch alone.
+    ["apu.rd15", "din.S5", "apu_or.b", "apu_n15"], ["io_rd", "apu_or.a"], ["apu_or", "apu_nor"],
+    ["apu_nor", "s2.b"], ["apu_n15", "lat_en.b"], ["lat_en", "latch.En"],
+    ["apu.rd:0..5", "din.D5:0..5"], ["latch.Q:5", "din.D5:5"], ["apu.rd:6..8", "din.D5:6..8"],
+    ["apu.mix", "speaker.value"],
+]
+# What an existing workspace must detach before the new wires go in.
+APU_UNWIRE = ["cpu.irq_n", "din.S5", "s2.b", "latch.En"]
+
 ONE = {"name": "one", "type": "Const", "value": 1}
 root = [
     {"add": [
@@ -187,6 +222,7 @@ root = [
         {"name": "magic_shown", "type": "Display", "w": 8},
         use("por", "por"), gate("nrst", "Not"), gate("res", "And"),
         use("div", "div3"), use("cpu", "cpu6502"), use("dma", "oam_dma_ref"),
+        *APU_PARTS,
         # The system bus: the CPU's, or the DMA unit's while it owns it.
         use("bus_lo", "mux2x8"), use("bus_hi", "mux2x8"), use("bus_d", "mux2x8"), use("bus_rw", "mux2"),
         use("dec", "decoder3"), use("din", "sel8x8"), use("seen", "mux2x8"), use("latch", "reg8"),
@@ -204,9 +240,9 @@ root = [
     {"wire": [
         # Reset, clock enable, the CPU's pins.
         ["por.ok", "res.a"], ["reset", "nrst"], ["nrst", "res.b"], ["res", "cpu.res_n"],
-        ["div.ce", "cpu.ce", "dma.ce", "cart.ce", "we0c.b", "cs.b", "latch.En"],
+        ["div.ce", "cpu.ce", "dma.ce", "cart.ce", "we0c.b", "cs.b", "apu.ce", "lat_en.a"],
         ["one", "dec.En", "timing.en"], ["zero", "cpu.bcd_en"],
-        ["dma.rdy", "cpu.rdy"], ["cart.irq_n", "cpu.irq_n"], ["ppu.nmi_n", "cpu.nmi_n"],
+        ["dma.rdy", "cpu.rdy"], ["ppu.nmi_n", "cpu.nmi_n"],
         ["lxa_magic", "cpu.magic", "magic_shown"],
         # OAM DMA watches the CPU's writes; it reads through the same data mux.
         ["cpu.addr", "dma.cpu_addr"], ["cpu.rw", "dma.cpu_rw"], ["cpu.dout", "dma.cpu_dout"],
@@ -225,7 +261,7 @@ root = [
         ["bus_lo.Y:1..8", "io_eq.A:0..7"], ["bus_hi.Y:0..5", "io_eq.A:7..12"],
         ["dec.Y:2", "io.a", "s2.a"], ["io_eq.Y", "io.b"], ["bus_lo.Y:0", "na0"],
         ["io", "p1.a", "io_rd.a"], ["na0", "p1.b"], ["bus_rw.Y", "io_rd.b"],
-        ["io_rd", "nio_rd", "din.S4"], ["nio_rd", "s2.b"], ["s2", "din.S2"],
+        ["io_rd", "nio_rd", "din.S4"], ["s2", "din.S2"],
         ["p1", "p1_rd.a", "p1_wr.a", "p1_bit.b"], ["io_rd", "p1_rd.b"],
         ["p1_rd", "p1_shift.a"], ["div.ce", "p1_shift.b", "p1_wrc.b"], ["p1_shift", "pad1.shift"],
         ["wr", "p1_wr.b"], ["p1_wr", "p1_wrc.a"], ["p1_wrc", "strobe.En"], ["bus_d.Y:0", "strobe.D"],
@@ -234,7 +270,7 @@ root = [
         ["p1_bit", "din.D4:0"], ["zero", "din.D4:1", "din.D4:2", "din.D4:3", "din.D4:4"],
         ["latch.Q:5..8", "din.D4:5..8"],
         ["dec.Y:3", "cart_sel.a"], ["bus_hi.Y:7", "cart_sel.b"], ["cart_sel", "din.S3"],
-        ["zero", "din.S5", "din.S6", "din.S7"],
+        ["zero", "din.S6", "din.S7"],
         ["ram.data", "din.D0"], ["ppu.cpu_rd", "din.D1"], ["latch.Q", "din.D2"], ["cart.dout", "din.D3"],
         ["din.Y", "cpu.din", "dma.din", "seen.B"], ["seen.Y", "latch.D"],
         ["wr", "we0.b"], ["we0", "we0c.a"], ["we0c", "ram.we"], ["cs", "ppu.cs"],
@@ -245,6 +281,7 @@ root = [
         ["ppu.pa:0..10", "vram.addr:0..10"], ["cart.ciram_a10", "vram.addr:10"],
         ["ppu.pa:13", "pdm.S", "vwe.a"], ["cart.pd", "pdm.A"], ["vram.data", "pdm.B"],
         ["pdm.Y", "ppu.pd"], ["vwe", "vram.we"],
+        *APU_WIRES,
         # Video.
         ["ppu.colour", "palette.index"], ["palette.rgb", "screen.colour"],
         ["timing.hsync", "screen.hsync"], ["timing.vsync", "screen.vsync"],
@@ -253,4 +290,16 @@ root = [
 cells.EDITS.append({"circuit": "main", "ops": root})
 
 if __name__ == "__main__":
-    cells.emit(cells.EDITS)
+    if "--apu-patch" in sys.argv:
+        # A workspace made before the APU: detach the replaced sinks (their
+        # old wires go with them), add the parts and every new wire. The
+        # `nio_rd` -> `s2.b` wire and `div.ce` -> `latch.En` are among them.
+        patch = {"circuit": "main", "ops": [
+            {"unwire": APU_UNWIRE},
+            {"add": APU_PARTS},
+            {"wire": APU_WIRES + [["div.ce", "apu.ce", "lat_en.a"]]},
+        ]}
+        json.dump({"edits": [patch]}, sys.stdout, indent=1)
+        print()
+    else:
+        cells.emit(cells.EDITS)
