@@ -2,8 +2,10 @@
 """Suite configs for blargg ROMs on the console (the `nes` workspace's root).
 
     python3 nes/gen/blargg_configs.py nes/roms/instr_test-v5/rom_singles/*.nes
+    python3 nes/gen/blargg_configs.py --dir apu_test nes/roms/apu_test/rom_singles/*.nes
 
-Writes nes/tests/blargg/<rom>.json for each NROM (mapper 0) ROM: PRG into
+Writes nes/tests/blargg/<rom>.json (with `--dir D`: nes/tests/blargg/D/<rom>.json)
+for each NROM (mapper 0) ROM: PRG into
 `cart/prg_rom` (16 KiB mirrored), CHR into `cart/chr`, mirroring from the header;
 the power-on reset starts the CPU. Run each with
 `cargo run --release --example nes_suite -- .gatequest/workspaces/nes <config>`.
@@ -13,9 +15,13 @@ import os
 import sys
 
 here = os.path.dirname(os.path.abspath(__file__))
-out_dir = os.path.join(here, "../tests/blargg")
+args = sys.argv[1:]
+sub = ""
+if args[:1] == ["--dir"]:
+    sub, args = args[1], args[2:]
+out_dir = os.path.join(here, "../tests/blargg", sub)
 os.makedirs(out_dir, exist_ok=True)
-for path in sys.argv[1:]:
+for path in args:
     h = open(path, "rb").read(16)
     mapper = (h[6] >> 4) | (h[7] & 0xF0)
     if mapper != 0:

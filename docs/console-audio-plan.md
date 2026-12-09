@@ -1,6 +1,6 @@
 # Console audio: a plan
 
-Status: plan only, nothing built. It covers a Speaker part for the editor,
+Status: the Speaker part and the beeper are built (`docs/audio.md`, "Speakers") and so is **stage A of the NES APU** (below, with what it costs); the rest is still a plan. It covers a Speaker part for the editor,
 how its samples reach the audio device, an APU in the circuit for the NES
 and the Game Boy, what the player will hear at today's simulation speeds,
 and the order to build it in. Questions for you are at the end.
@@ -273,10 +273,91 @@ with `nes_bench --attribute` at each stage.
 
 * **A. Pulses, frame counter, `$4015`, mixer (pulse half), speaker.**
   Enough for most melody lines and for the CPU tests blocked on the APU
-  (below).
+  (below). **Built** (2026-12-09), see "Stage A as built".
 * **B. Triangle and noise, the full mixer.** SMB3's bass and drums.
 * **C. DMC, with DMA cycle stealing and the arbiter with OAM DMA.**
   Samples (SMB3 uses DMC drums) and the cycle-exact tests.
+
+**Stage A as built.** `nes/rtl/apu_ref.v` (hand-written, imported like the
+PPU; its model is `nes/model/apu.py`, validated by `apu_test` 1 to 6 before
+any gate existed) has `apu_pulse` (twice: timer on the APU cycle, duty
+sequencer, envelope, sweep with its two negate rules, mute), `apu_lens`
+(the four length counters, the triangle's and noise channel's included:
+`apu_test` 1 and 2 test all four through `$4015`), `apu_frame` (4- and
+5-step sequencer, the frame IRQ and its inhibit, the `$4017` write delay of
+3 or 4 cycles, reset), `apu_mix` (`pulse_table` and `tnd_table` as ROMs and
+the 16-bit sum, registered) and the `$4015` read. At the root
+(`nes/gen/console.py`): the APU sits on the system bus (the OAM DMA unit's
+while it copies), takes `$4000-$401F` itself, its IRQ is ANDed with the
+cartridge's into `cpu.irq_n`, a read of `$4015` is source 5 of the read
+mux, bit 5 is the open bus and the read does not update the open-bus latch,
+and `speaker` (`w` 16, Level, unsigned, `clock` 5 369 318) is fed by
+`apu.mix`. The mixer is a register written the CPU cycle after a pulse
+changed, so one speaker event is logged per change and the circuit's mix is
+one cycle (3 ticks) behind the channels; the model has the same latency.
+The hooks for stages B and C: `apu_mix` takes the `tnd` index (tied to 0),
+`apu_lens` already counts the triangle's and noise channel's lengths and
+their halt flags, and `rd` has the room for the other status bits.
+
+| Test | Result |
+|---|---|
+| `apu_test` 1 len_ctr, 2 len_table, 3 irq_flag, 4 jitter, 5 len_timing, 6 irq_flag_timing | pass, on the model and the console |
+| `apu_test` 7 dmc_basics, 8 dmc_rates | fail, as they must until stage C: 7 first checks the DMC channel's length, its `$4015` bit, IRQ and sample reads; 8 the 16 DMC periods |
+| `instr_misc` 01 to 04, `instr_timing` 1 and 2, `cpu_interrupts_v2` 1 and 5, `cpu_exec_space_apu`, `instr_test-v5` 01 to 16 | pass |
+| `cpu_interrupts_v2` 2, 3 | fail (NMI timing against the CPU; 2 fails identically without the APU) |
+| `cpu_interrupts_v2` 4 | fail (the OAM DMA alignment cycle is not modelled) |
+| Pulse output events against the model, tick for tick (`nes/model/apu_check.py`) | 5 seeded register scripts, 4 300 to 7 200 changes each (up to 1.5 million CPU cycles), all equal. SMB3's own traffic could not be recorded: the session that built this had no copy of the game, so the scripts (a music engine's writes and corner cases) stand in for it; the checker takes any ROM (`nes/tests/README.md`) |
+| `record_audio` of the console playing a steady pulse note (timer 253, `apu_rom.py --tone 253`, 0.5 s) | strongest line 440.3 Hz (A4), where `1 789 773 / (16 (t + 1))` is 440.4 |
+| Stored tests (`test {}`) | 95 of 95 |
+| `nes_bench --against` (screen, RAMs, OAM, palette) on nestest, old workspace against new | identical at every frame (135 frames) |
+
+**What stage A costs, measured.** `nes_bench` on the committed workspace
+and on the one before the APU, JIT, variants and fusion, 8 million ticks, on
+the same shared 4-core machine (read as lower bounds on a quiet desktop; the last
+row of figures were taken while a build ran beside them, and the nestest and
+script scenes differ by more than their cost should, so take the spread
+-20 to -28% as the honest answer, not one number):
+
+| Scene | Before | After | Change |
+|---|---|---|---|
+| nestest (NROM, APU idle) | 5 430 to 5 580 k ticks/s (101 to 104% of real time) | 4 070 to 4 350 k (76 to 81%) | -20 to -27% |
+| the register-script ROM, NROM, both pulses playing | 5 490 to 5 560 k (102 to 104%) | 3 990 to 4 230 k (74 to 79%) | -23 to -28% |
+| the same on an MMC3 board (the cartridge's IRQ line is live, as in SMB3's; the closest stand-in for SMB3 World 1-1 available) | 4 080 to 4 190 k (76 to 78%) | 3 000 to 3 160 k (56 to 59%) | -24 to -26% |
+| the interpreter, NROM | 929 k (17%) | 700 k (13%) | -25% |
+
+The cost does not depend on what the APU plays (idle and playing are the
+same): everything is evaluated on every CPU cycle. In the fused body,
+operations per tick go from `[418, 418, 1157]` (the three phases, the last
+the CPU's `ce`) to `[428, 428, 1704]`: +547 on the one tick in three (+47%
+there), nothing on the others. By block, on that tick (in brackets those in
+guarded regions the compiler can skip): pulse 1 139 (62), pulse 2 146 (64),
+length counters 75 (69), frame counter 71 (9), the address decode 35 (5),
+mixer 4 (3). Taking blocks out of a copy and measuring: the two pulses are
+about 30% of the speed, the frame counter 10 to 20% (its removal also
+removes the clocks and IRQ the rest uses, so the parts are not additive),
+the length counters 7%, the rest 5%.
+
+**That is two to three times the estimate above (5 to 12%).** The estimate counted
+150 to 250 operations per CPU cycle; the APU as written is about 550, and
+they cost about 1.4 times the console's average operation (more of them are
+not in a guard region, which the compiler needs 12 or more operations to
+make). SMB3's World 1-1, 82% of real time with specialization on, would be
+about 60%. Where the operations go, and
+what was tried: a third of them are the importer's slices and
+concatenations of buses (`Shr` and `Concat`: 15 of a pulse's 139 are
+`Concat`, 36 are `Shr`) and enable ANDs written as `Concat` plus
+`ReduceAnd`; the sweep's barrel shifter and 12-bit adder, the envelope and
+the four length counters are written once per channel. Restructuring the
+registers of a channel into one word written only on events, a registered
+mix written only when a channel changed, a frame counter that counts down
+to its next step and loads the next step's flags from a ROM only at a
+step, and making every enable an AND of `ce` (so that the compiler sees 0 on
+the other ticks) (registers as masked terms sharing one enable, so the compiler guards them as regions: -38% to -20% on the script scene; then one enable for all event-driven registers, and the sequencer step outside it, because a muted channel at period 0 ticks every APU cycle and was pulling the whole region in: nestest -40% to -24%) took the first draft from -53% to the figures above; more
+is possible but not by reshaping the same logic: a shared sweep unit
+between the channels, the importer folding slices of registers, and a
+compiler rule that groups many small mux arms with one enable are what
+milestone 9 needs to look at, before stages B and C add a triangle, noise
+and the DMC (another 1.5 times the channels' logic).
 
 **Tests that come with it.** The NES plan's tier 2 lists ROMs waiting
 for the APU: `instr_misc` 04 (APU registers), `instr_timing` (the APU as
@@ -348,8 +429,10 @@ Real time is 5.37 M ticks/s for the NES (one tick per PPU dot) and
 | Game Boy, title, `--spec --interactive`, engine | 4.6 M | 110% | same |
 | NES, web build (wasm JIT, headless Chromium), nestest flat out | 3.7 M | 69% | commit `063d582` |
 | NES on the web, in the game | about 1.8 M (estimate) | about 33% | the in-frame engine gets 8 ms of each 16.7 ms frame |
+| NES with the stage A APU, raw JIT, nestest, spec off | 5.5 M before, 3.3 M after | 102% before, 62% after | `nes_bench`, "What stage A costs" |
+| NES with the stage A APU, raw JIT, MMC3 register-script ROM | 4.1 M before, 2.7 M after | 77% before, 51% after | the same |
 
-Add the APU's 5 to 12%. So:
+Add the APU's cost: the estimate was 5 to 12%, stage A measured 20 to 28% (above, "What stage A costs"). So:
 
 * **Natively**, light scenes run faster than real time (sound exact,
   paced at the clock), heavy ones at 55 to 80% (sound 4 to 10 semitones
@@ -411,7 +494,7 @@ Effort is in working days for one agent, rough.
 | 3 | **Playback**: `VoiceSource::Stream`, band-limited steps, high-pass, rate follower, floor, fades; the bus | 3 to 4 | Offline tests below pass; a run in the game natively and in headless Chromium delivers samples after the unlock |
 | 4 | **The part in the editor**: `GateKind::Speaker`, tile, inspector (width, mode, clock, volume, pan), save format, "Real speed" chip, Record and WAV export, MCP `record_audio`; the music box demo | 3 | Screenshot tool shows the tile; the demo's recording has the expected notes (FFT) |
 | 4b | **Built.** RISC-V speaker MMIO (`TONE`, `SAMPLE`) and `tone()` | 1 to 2 | A C program's recording has the expected notes |
-| 5 | **NES APU stage A** (pulses, frame counter, `$4015`, IRQ, pulse mixer), `nes/model/apu.py` | 4 to 6 | Tier-2 APU ROMs and `apu_test` 1 to 6 pass; pulse output events match the model tick for tick on recorded SMB3 register traffic; cost measured |
+| 5 | **NES APU stage A** (pulses, frame counter, `$4015`, IRQ, pulse mixer), `nes/model/apu.py` | 4 to 6 | Tier-2 APU ROMs and `apu_test` 1 to 6 pass; pulse output events match the model tick for tick on recorded SMB3 register traffic; cost measured. **Built**: all of it except the traffic being SMB3's (seeded scripts instead, no copy of the game); the cost is 20 to 28%, not 5 to 12% (section 3) |
 | 6 | **NES APU stage B** (triangle, noise, full mixer) | 3 to 4 | `apu_test` complete except DMC; SMB3 recording reviewed by you |
 | 7 | **NES APU stage C** (DMC, DMA stealing, arbiter with OAM DMA) | 4 to 6 | `apu_test` 7 and 8, `dmc_dma_during_read4`, `sprdma_and_dmc_dma`; every earlier suite still passes |
 | 8 | **Game Boy APU** (four channels, stereo): **built**, `dmg_sound` 12 of 12, `unused_hwio-GS` passes; costs 35% of the speed, not the 4 to 8% estimated (docs/audio.md) | 5 to 7 | `dmg_sound` singles; Libbet recording reviewed by you |

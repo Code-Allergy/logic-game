@@ -16,14 +16,25 @@ then, through the gatequest MCP server, on a new workspace named `nes`:
 | 8 | `import_rtl {"file": "nes/rtl/ppu_ref.v", "into": "open", "top": "ppu_ref"}` | the reference PPU (hand-written: `nes/rtl/ppu_ref.v`) |
 | 9 | `import_rtl {"file": "nes/rtl/mmc3_ref.v", "into": "open", "top": "mmc3_ref"}` | the MMC3 mapper logic |
 | 10 | `import_rtl {"file": "nes/rtl/oam_dma_ref.v", "into": "open", "top": "oam_dma_ref"}` | the OAM DMA unit |
-| 11 | `edit {"file": "nes/build/console.json"}` | the cartridges and the console in the root circuit (`console.py`) |
+| 11 | `import_rtl {"file": "nes/rtl/apu_ref.v", "into": "open", "top": "apu_ref"}` | the APU (stage A: pulses, frame counter, $4015, mixer; `nes/model/apu.py` is its model) |
+| 12 | `edit {"file": "nes/build/console.json"}` | the cartridges and the console in the root circuit, the APU and its Speaker in it (`console.py`) |
+
+`python3 nes/gen/build_workspace.py` runs all twelve (and `build.sh`) into a
+data folder (`.gatequest/build` by default) with the built `gatequest-mcp`.
+It makes an equal workspace with new part ids, so the committed
+`nes/workspace/manifest.json` is changed in place instead (below).
 
 Then `test {}` (every stored test) and the suites in `nes/tests/`
 (`cargo run --release --example nes_suite -- .gatequest/workspaces/nes nes/tests/harte_gates.json`).
 
 A chip of the open workspace cannot be deleted or replaced yet, so a
 changed chip means rebuilding from step 1 (or reopening the last save and
-re-applying the steps after it).
+re-applying the steps after it). For the APU: `cartridge.py install` the
+manifest as it was before the APU (`git show <commit before>:nes/workspace/manifest.json`)
+and `python3 nes/gen/build_workspace.py --add-apu --data .gatequest`, which
+imports `apu_ref.v` and applies `console.py --apu-patch` (the new parts and
+wires of the root, and the four sinks it detaches); after changing
+`apu_ref.v` do it again from that same starting manifest.
 
 To watch a ROM in the game, give the saved cartridge memories its contents
 (the run tool's `load` only affects one simulation; an `edit` `set` with
