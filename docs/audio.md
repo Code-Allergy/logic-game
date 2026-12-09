@@ -698,6 +698,31 @@ a speaker that follows the transport is recorded at the rate it plays at
 (Real speed's clock when it is on). `record_audio` in the MCP server (`docs/mcp-server.md`) is
 the same without the game.
 
+### The NES
+
+The NES console of `nes/` has one Speaker, `speaker` at its root, `w` 16,
+Level mode, unsigned, `clock` 5 369 318 (one tick is one PPU dot), fed by
+the APU's mixer (`apu/mix`, `nes/rtl/apu_ref.v`, `docs/console-audio-plan.md`,
+"NES (2A03 APU)"). Stage A has the two pulse channels and the length
+counters; the mixer is the hardware's non-linear one as two lookup tables,
+scaled so that all five channels together stay under 64 000. The mix is a
+register written in the CPU cycle after a pulse changed, so the speaker logs
+a step of the sound only when the sound changes (a few thousand events a
+second of music, nothing while the APU is silent) and the simulation pays
+nothing per tick for it beyond the speaker's own few instructions.
+
+It plays at the right pitch only when the console runs at its own speed, so
+the transport's "Real speed" is the thing to turn on (the speaker declares
+the clock). With the native JIT the console runs below real time on busy
+scenes, so the sound drops in pitch and tempo together as the speed
+follower says, and below the floor falls silent; Record plays what the
+circuit made at exactly real speed whatever the simulation did.
+
+`nes/model/apu.py` is the cycle-accurate model of that APU and
+`nes/model/apu_check.py` checks the circuit's output events against it tick
+for tick on the register traffic of a ROM; a pulse at timer `t` plays
+`1 789 773 / (16 (t + 1))` Hz.
+
 ### Bus, settings
 
 The **Speakers** bus is the sixth, with its own slider and mute (60% by

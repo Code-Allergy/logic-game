@@ -3,7 +3,7 @@
 `apu_check.py`: the same ROM runs on the model (`nesrun.py`) and on the
 console, and what the pulse mixer does must match tick for tick.
 
-    python3 nes/model/apu_rom.py nes/roms/apu_script.nes [--seed N] [--frames N]
+    python3 nes/model/apu_rom.py nes/roms/apu_script.nes [--seed N] [--frames N] [--mapper 4]
 
 The script imitates a music engine (every video frame: a note on each pulse
 channel with a duty, an envelope or a constant volume, sometimes a sweep, a
@@ -83,8 +83,11 @@ def script(seed, frames):
     return ev
 
 
-def build(seed=1, frames=60):
+def build(seed=1, frames=60, mapper=0):
     code = bytearray([0x78, 0xD8, 0xA2, 0xFF, 0x9A])        # SEI CLD LDX #$FF TXS
+    if mapper == 4:
+        # MMC3: select R7 = 1, so $8000-$BFFF are the first 16 KiB of the file
+        code += bytes([0xA9, 0x07, 0x8D, 0x00, 0x80, 0xA9, 0x01, 0x8D, 0x01, 0x80])
     for gap, addr, val in script(seed, frames):
         code += delay(max(1, gap - 6))
         code += bytes([0xA9, val, 0x8D, addr & 0xFF, addr >> 8])
@@ -95,7 +98,7 @@ def build(seed=1, frames=60):
     prg = bytearray(0x8000)
     prg[:len(code)] = code
     prg[0x7FFC:0x7FFE] = bytes([0x00, 0x80])               # reset vector $8000
-    header = bytes([0x4E, 0x45, 0x53, 0x1A, 2, 1, 1, 0]) + bytes(8)
+    header = bytes([0x4E, 0x45, 0x53, 0x1A, 2, 1, 1 | mapper << 4 & 0xF0, mapper & 0xF0]) + bytes(8)
     return header + bytes(prg) + bytes(8192)
 
 
@@ -104,5 +107,7 @@ if __name__ == "__main__":
     ap.add_argument("out")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--frames", type=int, default=60)
+    ap.add_argument("--mapper", type=int, default=0, choices=(0, 4),
+                    help="4: an MMC3 board (the cartridge's IRQ line is live, as in SMB3's)")
     a = ap.parse_args()
-    open(a.out, "wb").write(build(a.seed, a.frames))
+    open(a.out, "wb").write(build(a.seed, a.frames, a.mapper))
