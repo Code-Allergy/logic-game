@@ -82,14 +82,14 @@ def scenario(seed, cycles, calm=False):
     start += [(0xFF30 + i, rng.getrandbits(8)) for i in range(16)]
     for addr, v in start:
         m.mcycle(("w", addr, v))
-        left, right = m.mix()
+        left, right = m.out
         steps.append({"set": {"we": 1, "a": addr & 0xFF, "d": v, "fs_edge": 0}, "ticks": 4,
                       "expect": {"left": left & mask, "right": right & mask}})
 
     def flush():
         nonlocal idle
         if idle:
-            left, right = m.mix()
+            left, right = m.out
             steps.append({"set": {"we": 0, "fs_edge": 0}, "ticks": 4 * idle,
                           "expect": {"left": left & mask, "right": right & mask}})
             idle = 0
@@ -117,7 +117,7 @@ def scenario(seed, cycles, calm=False):
             if calm and addr == 0xFF1A:
                 v = 0x80
             m.mcycle(("w", addr, v))
-            left, right = m.mix()
+            left, right = m.out
             steps.append({"set": {"we": 1, "a": addr & 0xFF, "d": v, "fs_edge": 0}, "ticks": 4,
                           "expect": {"left": left & mask, "right": right & mask}})
         elif not edge:
@@ -133,7 +133,7 @@ def scenario(seed, cycles, calm=False):
                           "expect": {"q": q}})
         else:
             m.mcycle(div_edge=True)
-            left, right = m.mix()
+            left, right = m.out
             steps.append({"set": {"we": 0, "fs_edge": 1}, "ticks": 4,
                           "expect": {"left": left & mask, "right": right & mask}})
     flush()

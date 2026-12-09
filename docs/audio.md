@@ -767,6 +767,71 @@ eight notes, and a test records it and checks every note's pitch and
 timing from the event stream (`src/mcp/tests/riscv.rs`). See
 `riscv/README.md`, "The loudspeaker".
 
+### The Game Boy's sound
+
+The Game Boy computer (`gb/`, `docs/gameboy-plan.md`) has the DMG's four
+sound channels, in `gb/rtl/apu.v` (imported with the rest of the console):
+
+| Chip | What it is |
+|---|---|
+| `gb_apu` | the registers `$FF10`-`$FF3F` (NR50, NR51, NR52, the read masks), the frame sequencer's step (clocked by the falling edge of DIV's bit 4, which `gb_timer` now reports, so a write to DIV can clock it), power off and on, the mixer |
+| `gb_pulse` (twice) | channels 1 (with the sweep) and 2: duty, length counter, envelope, frequency timer |
+| `gb_wave` | channel 3: 32 four-bit samples in 16 bytes of wave RAM, volume shift, and the DMG's access rules (wave RAM is reachable while the channel plays only on the step that reads it; a retrigger on that step corrupts it) |
+| `gb_noise` | channel 4: the 15-bit LFSR (7-bit mode), divisor and shift |
+
+Everything runs on the CPU's `ce` (one M-cycle, 1.05 MHz) except the wave
+channel, which steps every two dots: it has a second clock enable, `mid`
+(a `Clock` of the root, two dots before `ce`), so its output keeps its own
+dot-rate schedule. The two mixes (`snd_l`, `snd_r`: 10-bit signed, the sum
+of the channels' DACs at `2 * level - 15` each, routed by NR51 and scaled
+by NR50's volumes) are registers loaded on `ce` and `mid`, so the two
+`Speaker` parts of the root (`speaker_left`, `speaker_right`: `Level`,
+10 bits signed, clock 4 194 304, panned hard left and hard right) read a
+register: a stereo Game Boy through the part's own `pan`. A channel whose
+DAC is on but whose length ran out sits at the DAC's lowest level, as on
+the hardware; the speaker's high-pass takes the offset away.
+
+`gb/model/apu.py` is the same hardware in Python, line for line. It is the
+specification: `gb/gen/apu_tests.py` runs random register traffic through
+it (six scenarios of 2 500 M-cycles with the frame sequencer pulsed at
+random) and writes them as stored tests of `tb_apu`, the sound chip with
+a clock enable of its own, so the build fails if the RTL and the model
+disagree (the mix after every step, and the registers read back).
+
+Tested against the real thing: blargg's `dmg_sound`, all twelve singles
+(registers, length counter, trigger, sweep, sweep details, overflow on
+trigger, length and sweep sync, length during power, wave read, trigger and
+write while on, registers after power) and mooneye's `unused_hwio-GS` (the
+sound registers' unused bits) pass; `gb/tests/README.md` has how they run.
+The programs report in cartridge RAM, not on the serial port, so they use
+the suite runner's `blargg` kind.
+
+Choices the tests leave open: the APU is powered on at reset with NR50 and
+NR51 as the boot ROM leaves them (`$77`, `$F3`) and the channels off (our
+start-up stub does not play the boot sound); the frame sequencer's next
+step after power-on is 0; a register read sees the state before its own
+M-cycle's clocks, a wave RAM read and every write the state after them.
+Not modelled: the "zombie" envelope writes of a channel that is running,
+the first frame-sequencer event skipped when the APU is powered on while
+DIV's bit is set, the pulses' trigger delay (the low two bits of the
+frequency timer are not kept), the CGB's differences, and the cartridge's
+VIN input.
+
+**What it costs.** On Libbet's title scene, in the suite runner with the
+JIT (20 M ticks): 2.2 M ticks/s without the sound, 1.3 M with it (41%
+slower: the 4.19 M ticks/s of real time are 53% before and 31% after
+in that harness, which runs slower than the engine's raw loop, where the
+console reached 73%). The simulator executes 726 instructions a tick before and 934
+after (768 and 1 002 operations with the commits, 30% more), from 2 262
+program instructions to 3 561; the two speakers are 5% of the slowdown.
+The plan estimated 4 to 8%: the channels with the DMG's access quirks are
+about 1 300 instructions (two pulses 300 each, the wave channel 360, the
+noise channel 170, the registers and mixer 150), not 200 to 300. Milestone
+9 (the speed pass) is where this goes down: the pulse channels share a
+sweep unit that channel 2 carries unused, the wave RAM is 16 byte
+registers that a memory would replace, and the blocking-assignment style
+of the channels (it mirrors the model) costs a mux per assignment.
+
 ### Speakers through the web worker
 
 With the simulation in a Web Worker (`docs/web-worker-plan.md`) the

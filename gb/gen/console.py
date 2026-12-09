@@ -94,9 +94,10 @@ EDITS.append({"circuit": "cpu_tb", "ops": [{"tests": [
 # stored tests that compare it with the Python model (apu_tests.py).
 chip("tb_apu",
      [inp("res"), inp("a", 8), inp("d", 8), inp("we"), inp("fs_edge"),
-      {"name": "clk", "type": "Clock", "period": 4, "duty": 1, "phase": 1}, use("apu", "gb_apu"),
+      {"name": "clk", "type": "Clock", "period": 4, "duty": 1, "phase": 1},
+      {"name": "mid", "type": "Clock", "period": 4, "duty": 1, "phase": 3}, use("apu", "gb_apu"),
       out("left", 10), out("right", 10), out("q", 8)],
-     [["clk", "apu.ce"], ["res", "apu.res"], ["a", "apu.a"], ["d", "apu.d"], ["we", "apu.we"],
+     [["clk", "apu.ce"], ["mid", "apu.half"], ["res", "apu.res"], ["a", "apu.a"], ["d", "apu.d"], ["we", "apu.we"],
       ["fs_edge", "apu.fs_edge"], ["apu.left", "left"], ["apu.right", "right"], ["apu.q", "q"]])
 EDITS.append({"circuit": "tb_apu", "ops": [{"tests": apu_tests.tests()}]})
 
@@ -160,6 +161,9 @@ def console(cart):
             *[dict(inp(name), key=key) for name, key in KEYS],
             # One M-cycle per four dots: ce at ticks 3, 7, 11, ...
             {"name": "clk", "type": "Clock", "period": 4, "duty": 1, "phase": 1},
+            # Two dots before it: the middle of the M-cycle, where the
+            # sound's wave channel takes its other step.
+            {"name": "mid", "type": "Clock", "period": 4, "duty": 1, "phase": 3},
             use("gb", "gameboy"), use("cart", cart), use("printer", "serial_printer"),
             # The two outputs of the sound hardware, hard left and hard
             # right, at the dot clock (a tick is a dot): 10-bit signed
@@ -174,7 +178,7 @@ def console(cart):
              "palette": "Gray", "scale": 4, "visible": [160, 144]},
         ]},
         {"wire": [
-            ["clk", "gb.ce"], ["reset", "gb.res", "cart.res"],
+            ["clk", "gb.ce"], ["mid", "gb.ce_mid"], ["reset", "gb.res", "cart.res"],
             *[[name, f"gb.keys:{i}"] for i, (name, _) in enumerate(KEYS)],
             ["gb.cart_a", "cart.a"], ["gb.cart_d", "cart.d"], ["gb.cart_wr", "cart.wr"],
             ["cart.q", "gb.cart_q"],

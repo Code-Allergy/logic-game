@@ -100,9 +100,12 @@ gets the DMA's byte, a write is lost), the other and $FF00-$FFFF work as
 usual, and OAM reads $FF. (mooneye's instruction timing tests run code
 from work RAM during a DMA from video RAM, so the split matters.)
 
-Not built: the APU. The game has no audio output (the NES has none
-either; its APU exists only as a timer), so $FF10-$FF3F are plain
-storage that reads back what was written. Also not built: the link cable
+The APU is `gb/rtl/apu.v` (`gb_apu`, `gb_pulse` twice, `gb_wave`,
+`gb_noise`; docs/audio.md, "The Game Boy's sound"): four channels, the
+frame sequencer clocked by DIV, NR50 to NR52, wave RAM, two Speaker parts
+at 4 194 304 Hz panned left and right. It passes blargg's `dmg_sound`
+and costs 41% of the console's speed (measured in docs/audio.md). Not
+built: the link cable
 (a transfer with the internal clock completes with $FF), CGB features,
 OAM corruption, the STOP mode.
 
@@ -219,8 +222,8 @@ cycles in Harte cases, and the `serial` and `image` program kinds.
 - **Fixed mode 3 length.** Games that time raster effects by polling STAT
   for mode 0 see it up to 117 dots early on lines with many sprites. Few
   care; the fix is a real fetcher and FIFO.
-- **No APU.** A game that waits on a sound register's status bits would
-  hang; none is known among the candidates.
+- **The APU's cost.** The sound hardware is about a third of the console's
+  instructions (1 300 of 3 561): see docs/audio.md.
 
 ## Open questions (product decisions)
 
@@ -305,7 +308,7 @@ guarded regions that run only on a pixel's dot). The first version had
 4. ~~Screen~~: done, the screen shows 160 x 144 of its 256 x 256 memory.
 5. MBC3's clock, MBC1M, ROMs over 2 MiB (a wider ROM word), battery RAM
    as a saved memory.
-6. The APU, once the game has audio output.
+6. ~~The APU~~: done (`gb/rtl/apu.v`); its speed is milestone 9 of docs/console-audio-plan.md.
 7. The GBA: the same method (a Verilog core imported, test benches as
    non-root circuits, the suite runner's `serial` and `image` kinds),
    with the tick at the 16.78 MHz CPU clock or a divided one.

@@ -287,6 +287,7 @@ class Apu:
         self.fs = FS_START
         self.div_bit = 0
         self.nr50, self.nr51 = 0x77, 0xF3        # what the boot ROM leaves
+        self.out = (0, 0)       # the registered mix (see mcycle)
 
     # ── Registers ───────────────────────────────────────────────────────
     def read(self, addr):
@@ -440,6 +441,12 @@ class Apu:
             result = self.read(access[1])
         if self.power:
             self.ch3.half()          # the half cycle in the middle
+        # The registers that hold the mix are loaded on this half cycle and
+        # on the access's with what the channels show just before: after
+        # this M-cycle the mix is that of the state after the middle half
+        # cycle (before the access's own clocks and the access).
+        self.out = self.mix()
+        if self.power:
             self.ch3.half()          # the one the access falls on
             if div_edge:
                 self.frame_step()

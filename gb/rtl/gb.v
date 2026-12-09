@@ -348,7 +348,7 @@ endmodule
 // Start-up: instead of Nintendo's boot ROM, 256 bytes of our own at
 // $0000 set the registers and I/O as that ROM leaves them and fall into
 // the cartridge at $0100 by writing $FF50.
-module gameboy (input clk, input ce, input res, input [7:0] keys, input [7:0] cart_q,
+module gameboy (input clk, input ce, input ce_mid, input res, input [7:0] keys, input [7:0] cart_q,
                 output [15:0] cart_a, output [7:0] cart_d, output cart_wr,
                 output [1:0] colour, output hsync, output vsync,
                 output [7:0] ser_byte, output ser_stb,
@@ -452,7 +452,7 @@ module gameboy (input clk, input ce, input res, input [7:0] keys, input [7:0] ca
 
   // ── Sound: $FF10-$FF3F. ────────────────────────────────────────────
   wire [7:0] apu_q;
-  gb_apu apu (.clk(clk), .ce(ce), .res(res), .a(io), .d(cdo),
+  gb_apu apu (.clk(clk), .ce(ce), .half(ce_mid), .res(res), .a(io), .d(cdo),
               .we(wio & (io[7:6] == 2'b00) & (io[5:4] != 2'b00)), .fs_edge(fs_edge),
               .q(apu_q), .left(snd_l), .right(snd_r));
 

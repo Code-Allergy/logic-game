@@ -5,7 +5,7 @@
 //
 // Everything changes on `ce` (the last dot of an M-cycle) except the wave
 // channel, which steps every two dots: once in the middle of the M-cycle
-// (`mid`, the dot before the one after `ce`'s previous) and once on `ce`.
+// (`half`, a clock enable of its own, two dots after `ce`) and once on `ce`.
 // Each channel is a module whose clocked block runs in the order the model
 // does: the frame sequencer's events and the channel's own timer first,
 // then the CPU's write (blocking assignments, so the order is the code's).
@@ -139,29 +139,32 @@ module gb_wave (input clk, input ce, input half, input power,
   reg [4:0] pos;
   reg [3:0] buf_;
   reg just_read, was_len;
-  reg [63:0] rl, rh;              // the 16 bytes of wave RAM, in two words
-  reg [3:0] i;
-  reg [31:0] quad;
-  function [7:0] byte_at(input [3:0] ix);
-    byte_at = ix[3] ? rh[{ix[2:0], 3'd0} +: 8] : rl[{ix[2:0], 3'd0} +: 8];
-  endfunction
+  reg [4:0] ci;
+  // The 16 bytes of wave RAM.
+  reg [7:0] b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15;
   wire [10:0] freq = {nr4[2:0], nr3};
   assign dac_on = nr0[7];
   assign lvl = (on & (nr2[6:5] != 2'd0)) ? (buf_ >> (nr2[6:5] - 2'd1)) : 4'd0;
-  // What the CPU reads from wave RAM: while the channel plays, the byte it
-  // is reading, and only on the step that reads it; $FF otherwise.
+  // One read port: while the channel plays, the byte its next step reads,
+  // and the CPU sees it only on the step that reads it ($FF otherwise);
+  // when it is off, the byte the CPU asks for.
   wire will_read = on & (timer == 12'd1);
   wire [4:0] next_pos = pos + 5'd1;
-  wire [3:0] play_i = will_read ? next_pos[4:1] : pos[4:1];
-  wire [7:0] play_byte = byte_at(play_i);
-  assign ram_q = on ? (will_read ? play_byte : 8'hFF) : byte_at(ram_a);
+  wire [3:0] ra = on ? next_pos[4:1] : ram_a;
+  reg [7:0] rbyte;
+  always @* case (ra)
+    4'd0: rbyte = b0;   4'd1: rbyte = b1;   4'd2: rbyte = b2;   4'd3: rbyte = b3;
+    4'd4: rbyte = b4;   4'd5: rbyte = b5;   4'd6: rbyte = b6;   4'd7: rbyte = b7;
+    4'd8: rbyte = b8;   4'd9: rbyte = b9;   4'd10: rbyte = b10; 4'd11: rbyte = b11;
+    4'd12: rbyte = b12; 4'd13: rbyte = b13; 4'd14: rbyte = b14; default: rbyte = b15;
+  endcase
+  assign ram_q = (~on | will_read) ? rbyte : 8'hFF;
   always @(posedge clk) if (ce | half) begin
     if (~power) begin
       if (ce) begin
         nr0 = 8'd0; nr1 = 8'd0; nr2 = 8'd0; nr3 = 8'd0; nr4 = 8'd0; on = 1'b0;
         timer = 12'd0; pos = 5'd0; buf_ = 4'd0; just_read = 1'b0;
         if (w1) length = 9'd256 - {1'b0, d};
-        if (ram_we) begin if (ram_a[3]) rh[{ram_a[2:0], 3'd0} +: 8] = d; else rl[{ram_a[2:0], 3'd0} +: 8] = d; end
       end
     end else begin
       just_read = 1'b0;
@@ -169,8 +172,8 @@ module gb_wave (input clk, input ce, input half, input power,
         timer = timer - 12'd1;
         if (timer == 12'd0) begin
           timer = 12'd2048 - {1'b0, freq};
-          pos = pos + 5'd1;
-          buf_ = pos[0] ? byte_at(pos[4:1]) & 8'h0F : byte_at(pos[4:1]) >> 4;
+          pos = next_pos;
+          buf_ = pos[0] ? rbyte[3:0] : rbyte[7:4];
           just_read = 1'b1;
         end
       end
@@ -192,18 +195,20 @@ module gb_wave (input clk, input ce, input half, input power,
           end
           if (d[7]) begin
             if (on & (timer == 12'd1)) begin
-              // The DMG's retrigger bug: the byte being read, or the four
+              // The DMG's retrigger bug, when the next half cycle would
+              // read a sample: the byte it reads (`rbyte`), or the four
               // bytes around it, overwrite the first ones.
-              i = next_pos[4:1];
-              if (i < 4'd4) rl[7:0] = byte_at(i);
-              else begin
-                case (i[3:2])
-                  2'd1: quad = rl[63:32];
-                  2'd2: quad = rh[31:0];
-                  default: quad = rh[63:32];
-                endcase
-                rl[31:0] = quad;
-              end
+              ci = pos + 5'd1;                         // the byte index is ci[4:1]
+              if (ci[4:3] == 2'd0) case (ci[2:1])
+                2'd1: b0 = b1;
+                2'd2: b0 = b2;
+                2'd3: b0 = b3;
+                default: b0 = b0;
+              endcase else case (ci[4:3])
+                2'd1: begin b0 = b4;  b1 = b5;  b2 = b6;  b3 = b7;  end
+                2'd2: begin b0 = b8;  b1 = b9;  b2 = b10; b3 = b11; end
+                default: begin b0 = b12; b1 = b13; b2 = b14; b3 = b15; end
+              endcase
             end
             if (length == 9'd0) begin
               length = 9'd256;
@@ -214,16 +219,16 @@ module gb_wave (input clk, input ce, input half, input power,
             pos = 5'd0;
           end
         end
-        // Wave RAM: the byte the channel reads while it plays.
-        if (ram_we) begin
-          if (~on) begin
-            if (ram_a[3]) rh[{ram_a[2:0], 3'd0} +: 8] = d; else rl[{ram_a[2:0], 3'd0} +: 8] = d;
-          end else if (just_read) begin
-            if (pos[4]) rh[{pos[3:1], 3'd0} +: 8] = d; else rl[{pos[3:1], 3'd0} +: 8] = d;
-          end
-        end
       end
     end
+    // Wave RAM, written by the CPU: the byte asked for while off, the byte
+    // the channel has just read while it plays (nowhere on the other steps).
+    if (ce & ram_we & (~on | just_read)) case (on ? pos[4:1] : ram_a)
+      4'd0: b0 = d;   4'd1: b1 = d;   4'd2: b2 = d;   4'd3: b3 = d;
+      4'd4: b4 = d;   4'd5: b5 = d;   4'd6: b6 = d;   4'd7: b7 = d;
+      4'd8: b8 = d;   4'd9: b9 = d;   4'd10: b10 = d; 4'd11: b11 = d;
+      4'd12: b12 = d; 4'd13: b13 = d; 4'd14: b14 = d; default: b15 = d;
+    endcase
   end
 endmodule
 
@@ -314,18 +319,16 @@ endmodule
 // The sound: registers $FF10-$FF3F. `we` is a CPU write on `ce` to one
 // of them (`a` is the low byte of the address), `fs_edge` the falling edge
 // of DIV's bit 4 (512 Hz: the frame sequencer's clock).
-module gb_apu (input clk, input ce, input res, input [7:0] a, input [7:0] d, input we,
+module gb_apu (input clk, input ce, input half, input res, input [7:0] a, input [7:0] d, input we,
                input fs_edge, output reg [7:0] q,
                output signed [9:0] left, output signed [9:0] right);
   reg power;
-  reg [1:0] ph;
   reg [2:0] fs;
   reg [7:0] nr50, nr51;
   wire w50 = we & (a == 8'h24);
   wire w51 = we & (a == 8'h25);
   wire w52 = we & (a == 8'h26);
   wire pw_n = w52 ? d[7] : power;
-  wire half = ph == 2'd1;
   wire step = power & fs_edge;
   // The step after this one (a write sees the frame sequencer's clock of
   // its own M-cycle already done).
@@ -358,7 +361,6 @@ module gb_apu (input clk, input ce, input res, input [7:0] a, input [7:0] d, inp
                 .w4(we & (a == 8'h23)),
                 .nr2(n2), .nr3(n3), .nr4(n4), .on(on4), .lvl(l4), .dac_on(dac4));
   always @(posedge clk) begin
-    ph <= ce ? 2'd0 : ph + 2'd1;
     if (ce & res) begin
       power <= 1'b1; fs <= 3'd0; nr50 <= 8'h77; nr51 <= 8'hF3;
     end else if (ce) begin
@@ -404,6 +406,15 @@ module gb_apu (input clk, input ce, input res, input [7:0] a, input [7:0] d, inp
   wire signed [6:0] sum_r = (nr51[0] ? s1 : 6'sd0) + (nr51[1] ? s2 : 6'sd0)
                           + (nr51[2] ? s3 : 6'sd0) + (nr51[3] ? s4 : 6'sd0);
   wire signed [4:0] vol_l = {2'b00, nr50[6:4]} + 5'sd1, vol_r = {2'b00, nr50[2:0]} + 5'sd1;
-  assign left = power ? sum_l * vol_l : 10'sd0;
-  assign right = power ? sum_r * vol_r : 10'sd0;
+  // The outputs are registers, updated with the channels' clocks (`ce` and
+  // `half`) from what the channels show just before the edge: the mix is
+  // worked out only when something can have changed, and the speakers read
+  // a plain register.
+  reg signed [9:0] left_r, right_r;
+  always @(posedge clk) if (ce | half) begin
+    left_r <= (power & ~res) ? sum_l * vol_l : 10'sd0;
+    right_r <= (power & ~res) ? sum_r * vol_r : 10'sd0;
+  end
+  assign left = left_r;
+  assign right = right_r;
 endmodule
