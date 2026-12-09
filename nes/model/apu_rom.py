@@ -102,6 +102,19 @@ def build(seed=1, frames=60, mapper=0):
     return header + bytes(prg) + bytes(8192)
 
 
+def tone(timer=253):
+    """A steady pulse note: duty 50%, constant volume 15, length counter halted,
+    timer `timer` (253 is A4: 1 789 773 / (16 * 254) = 440.4 Hz). For
+    `record_audio` of the console: the spectrum's line must be the note."""
+    code = bytes([0x78, 0xA9, 0x01, 0x8D, 0x15, 0x40, 0xA9, 0xBF, 0x8D, 0x00, 0x40,
+                  0xA9, timer & 0xFF, 0x8D, 0x02, 0x40, 0xA9, timer >> 8, 0x8D, 0x03, 0x40,
+                  0x4C, 0x15, 0x80])
+    prg = bytearray(0x8000)
+    prg[:len(code)] = code
+    prg[0x7FFC:0x7FFE] = bytes([0x00, 0x80])
+    return bytes([0x4E, 0x45, 0x53, 0x1A, 2, 1, 1, 0]) + bytes(8) + bytes(prg) + bytes(8192)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
@@ -109,5 +122,6 @@ if __name__ == "__main__":
     ap.add_argument("--frames", type=int, default=60)
     ap.add_argument("--mapper", type=int, default=0, choices=(0, 4),
                     help="4: an MMC3 board (the cartridge's IRQ line is live, as in SMB3's)")
+    ap.add_argument("--tone", type=int, help="a steady note with this timer value instead of the script")
     a = ap.parse_args()
-    open(a.out, "wb").write(build(a.seed, a.frames, a.mapper))
+    open(a.out, "wb").write(tone(a.tone) if a.tone is not None else build(a.seed, a.frames, a.mapper))

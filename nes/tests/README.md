@@ -124,6 +124,10 @@ python3 nes/model/apu_rom.py nes/roms/apu_script.nes --seed 1 --frames 60
 python3 nes/model/apu_check.py nes/roms/apu_script.nes --cycles 1500000
 ```
 
+`apu_rom.py --tone T` makes a steady note, for `record_audio` (the MCP tool
+records the console's Speaker as a WAV and reports its strongest line: timer
+253 gives 440.3 Hz).
+
 A game ROM works too, for the register traffic of a real music engine
 (`nes/roms/smb3.nes` was not available to the session that wrote this, so
 the seeded scripts stand in for it). The console's recording is limited to
