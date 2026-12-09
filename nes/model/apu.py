@@ -138,6 +138,7 @@ class Pulse:
         """`regs`: the writes of this cycle, a dict reg -> data for reg in 0..3,
         and 'en' for a $4015 write (the new enable bit)."""
         # Clocks, from the state at the start of the cycle.
+        period0 = self.period
         if quarter:
             if self.env_start:
                 self.env_start = 0
@@ -161,7 +162,7 @@ class Pulse:
                 self.sw_div -= 1
         if apu_tick:
             if self.timer == 0:
-                self.timer = self.period
+                self.timer = period0
                 self.step = (self.step - 1) & 7
             else:
                 self.timer -= 1
@@ -202,16 +203,15 @@ class Apu:
         self.reset()
 
     def reset(self):
-        """Power-on and the reset button: channels silent, sequencer restarted
-        (the mode bit is kept), the flag clear."""
-        self.p1.reset()
-        self.p2.reset()
-        self.tri_len.reset()
-        self.noise_len.reset()
+        """The reset button (and power-on, from the state `__init__` made):
+        every length counter cleared and disabled, as if $4015 were written 0,
+        the sequencer restarted and the flag clear. The mode and the IRQ
+        inhibit bit stay, as do the channels' other registers."""
+        for ln in (self.p1.len, self.p2.len, self.tri_len, self.noise_len):
+            ln.reset()
         self.fc = 0
         self.delay = 0
         self.irq_flag = 0
-        self.inhibit = 0
 
     # outputs, of the state after a cycle
     @property
@@ -309,3 +309,16 @@ def events(trace, cycles=None):
             out.append((c, v))
             last = v
     return out, apu
+
+
+def verilog_tables():
+    """The mixer's ROM contents as the Verilog in `nes/rtl/apu_ref.v`
+    (`python3 nes/model/apu.py` prints them; `test_apu.py` checks the file
+    holds exactly these)."""
+    lines = ["// pulse_table", *(f"    pt[{n}] = 16'd{v};" for n, v in enumerate(PULSE_TABLE)),
+             "// tnd_table", *(f"    tt[{n}] = 16'd{v};" for n, v in enumerate(TND_TABLE))]
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    print(verilog_tables())

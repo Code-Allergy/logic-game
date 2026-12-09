@@ -17,7 +17,7 @@ nes/roms/
 # NES project (nes/): Python caches, generated requests and Verilog, suite reports.
 __pycache__/
 nes/build/
-nes/tests/*.report/
+nes/tests/**/*.report/
 
 # Game Boy project (gb/): downloads, generated requests, suite reports.
 gb/roms/
