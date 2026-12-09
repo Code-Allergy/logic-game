@@ -398,6 +398,10 @@ Not in that repository, but CPU-only and the most thorough:
 Skipped: `instr_test-v3`, `nes_instr_test` and `blargg_nes_cpu_test5`,
 which are older versions of `instr_test-v5`.
 
+Status of the tier-2 APU ROMs and blargg's `apu_test` on the console with the
+stage A APU (`nes/rtl/apu_ref.v`): `nes/tests/README.md`, "The blargg suites
+on the console"; the APU itself: `docs/console-audio-plan.md`.
+
 ## Decisions for you
 
 1. **Scope of "100%" for the CPU milestone.** Recommended: Klaus
