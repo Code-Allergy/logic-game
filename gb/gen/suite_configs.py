@@ -78,7 +78,8 @@ def main():
     n = 0
     blargg = (sorted(glob.glob(f"{SUITES}/blargg/cpu_instrs/individual/*.gb"))
               + [f"{SUITES}/blargg/instr_timing/instr_timing.gb"]
-              + sorted(glob.glob(f"{SUITES}/blargg/mem_timing/individual/*.gb")))
+              + sorted(glob.glob(f"{SUITES}/blargg/mem_timing/individual/*.gb"))
+              + sorted(glob.glob(f"{SUITES}/blargg/dmg_sound/rom_singles/*.gb")))
     for path in blargg:
         group = os.path.basename(os.path.dirname(os.path.dirname(path)))
         if group == "blargg":

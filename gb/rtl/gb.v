@@ -14,7 +14,7 @@
 module gb_timer (input clk, input ce, input res, input [7:0] d,
                  input w_div, input w_tima, input w_tma, input w_tac,
                  output [7:0] div, output [7:0] tima_q, output [7:0] tma_q, output [2:0] tac_q,
-                 output irq);
+                 output irq, output fs_edge);
   reg [13:0] cnt;
   reg [7:0] tima, tma;
   reg [2:0] tac;
@@ -51,6 +51,9 @@ module gb_timer (input clk, input ce, input res, input [7:0] d,
     end
   end
   assign div = cnt1[13:6];
+  // DIV's bit 4 (the counter's bit 10) falling, by the counting or by a
+  // write to DIV: the sound's frame sequencer's clock.
+  assign fs_edge = cnt[10] & ~(~w_div & cnt1[10]);
   assign tima_q = tima_t;
   assign tma_q = tma;
   assign tac_q = tac;
@@ -348,7 +351,8 @@ endmodule
 module gameboy (input clk, input ce, input res, input [7:0] keys, input [7:0] cart_q,
                 output [15:0] cart_a, output [7:0] cart_d, output cart_wr,
                 output [1:0] colour, output hsync, output vsync,
-                output [7:0] ser_byte, output ser_stb);
+                output [7:0] ser_byte, output ser_stb,
+                output signed [9:0] snd_l, output signed [9:0] snd_r);
   wire [15:0] ca;
   wire [7:0] cdo;
   wire cwr, crd, sync;
@@ -440,11 +444,17 @@ module gameboy (input clk, input ce, input res, input [7:0] keys, input [7:0] ca
   // ── Timer. ─────────────────────────────────────────────────────────
   wire [7:0] div, tima, tma;
   wire [2:0] tac;
-  wire tim_irq;
+  wire tim_irq, fs_edge;
   gb_timer timer (.clk(clk), .ce(ce), .res(res), .d(cdo),
                   .w_div(wio & (io == 8'h04)), .w_tima(wio & (io == 8'h05)),
                   .w_tma(wio & (io == 8'h06)), .w_tac(wio & (io == 8'h07)),
-                  .div(div), .tima_q(tima), .tma_q(tma), .tac_q(tac), .irq(tim_irq));
+                  .div(div), .tima_q(tima), .tma_q(tma), .tac_q(tac), .irq(tim_irq), .fs_edge(fs_edge));
+
+  // ── Sound: $FF10-$FF3F. ────────────────────────────────────────────
+  wire [7:0] apu_q;
+  gb_apu apu (.clk(clk), .ce(ce), .res(res), .a(io), .d(cdo),
+              .we(wio & (io[7:6] == 2'b00) & (io[5:4] != 2'b00)), .fs_edge(fs_edge),
+              .q(apu_q), .left(snd_l), .right(snd_r));
 
   // ── Joypad: P1 bits 5 and 4 (low) select the action and the direction
   // keys; a selected key going down requests the interrupt. ───────────
@@ -506,7 +516,8 @@ module gameboy (input clk, input ce, input res, input [7:0] keys, input [7:0] ca
     8'h46: ioq = dma_src;
     8'h4?: ioq = ppu_q;
     8'hFF: ioq = ie;
-    8'b0001_????, 8'b001?_????, 8'b1???_????: ioq = hram[io];   // sound registers as plain storage
+    8'b0001_????, 8'b001?_????: ioq = apu_q;
+    8'b1???_????: ioq = hram[io];
     default: ioq = 8'hFF;
   endcase
   always @* begin

@@ -20,7 +20,11 @@ Needs the imported chips `sm83`, `gameboy`, `gb_mbc1`, `gb_mbc3`,
 """
 
 import json
+import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import apu_tests  # noqa: E402
 
 EDITS = []
 
@@ -86,6 +90,16 @@ EDITS.append({"circuit": "cpu_tb", "ops": [{"tests": [
     irq_test("EI RETI dispatches once", [0xFB, 0xD9], {"sp": 0, "ime": 0, "ei": 0}),
 ]}]})
 
+# The sound hardware on its own, with a clock enable of its own, for the
+# stored tests that compare it with the Python model (apu_tests.py).
+chip("tb_apu",
+     [inp("res"), inp("a", 8), inp("d", 8), inp("we"), inp("fs_edge"),
+      {"name": "clk", "type": "Clock", "period": 4, "duty": 1, "phase": 1}, use("apu", "gb_apu"),
+      out("left", 10), out("right", 10), out("q", 8)],
+     [["clk", "apu.ce"], ["res", "apu.res"], ["a", "apu.a"], ["d", "apu.d"], ["we", "apu.we"],
+      ["fs_edge", "apu.fs_edge"], ["apu.left", "left"], ["apu.right", "right"], ["apu.q", "q"]])
+EDITS.append({"circuit": "tb_apu", "ops": [{"tests": apu_tests.tests()}]})
+
 CART_PORTS = [inp("a", 16), inp("d", 8), inp("wr"), inp("res"), out("q", 8)]
 
 # ROM only: 32 KiB at $0000-$7FFF, nothing at $A000.
@@ -147,6 +161,13 @@ def console(cart):
             # One M-cycle per four dots: ce at ticks 3, 7, 11, ...
             {"name": "clk", "type": "Clock", "period": 4, "duty": 1, "phase": 1},
             use("gb", "gameboy"), use("cart", cart), use("printer", "serial_printer"),
+            # The two outputs of the sound hardware, hard left and hard
+            # right, at the dot clock (a tick is a dot): 10-bit signed
+            # mixes that change when a channel's output does.
+            {"name": "speaker_left", "type": "Speaker", "w": 10, "mode": "Level", "signed": True,
+             "clock": 4194304, "pan": -100, "volume": 60},
+            {"name": "speaker_right", "type": "Speaker", "w": 10, "mode": "Level", "signed": True,
+             "clock": 4194304, "pan": 100, "volume": 60},
             # 256 x 256 of memory (the PPU's lines are 256 words apart), of
             # which the screen shows the LCD's 160 x 144.
             {"name": "screen", "type": "Screen", "mode": "Scanline", "width": 256, "height": 256,
@@ -160,6 +181,7 @@ def console(cart):
             ["gb.colour", "screen.colour"], ["gb.hsync", "screen.hsync"],
             ["gb.vsync", "screen.vsync"],
             ["gb.ser_byte", "printer.byte"], ["gb.ser_stb", "printer.stb"],
+            ["gb.snd_l", "speaker_left.value"], ["gb.snd_r", "speaker_right.value"],
         ]},
     ]
 
