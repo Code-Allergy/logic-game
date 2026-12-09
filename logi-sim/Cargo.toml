@@ -22,6 +22,10 @@ jit = [
     "dep:js-sys",
     "dep:wasm-bindgen",
 ]
+# The engine behind a message boundary (`wire`): serde on the design, the
+# probes and the events, the message types and the worker's host
+# (docs/web-worker-plan.md).
+wire = ["dep:serde", "dep:postcard", "slotmap/serde", "smallvec/serde"]
 # The JIT test suite compiled into the library, so that it can run where
 # `cargo test` cannot: on wasm32 under Node (`examples/wasm_selftest.rs`,
 # `scripts/wasm-selftest.sh`). Not for other uses.
@@ -32,6 +36,8 @@ blake3 = "1.8"
 foldhash = "0.2"
 slotmap = "1.1.1"
 smallvec = "1.15.2"
+serde = { version = "1", optional = true, features = ["derive", "rc"] }
+postcard = { version = "1", optional = true, default-features = false, features = ["use-std"] }
 
 # The JIT (feature `jit`): exact versions, since Cranelift's API changes
 # with every release. Only what a host-only JIT needs: no timing, no other

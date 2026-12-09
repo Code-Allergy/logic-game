@@ -753,6 +753,28 @@ on return it fades back. New requests are dropped while unfocused. On the
 web a hidden page stops running frames, so the `visibilitychange` handler
 sets the flag directly; the voices' own decoders do the fade.
 
+### Speakers through the web worker
+
+With the simulation in a Web Worker (`docs/web-worker-plan.md`) the
+speakers work the same way; protocol 3 carries them:
+
+* the page sends `StreamProbes` (the speakers, in stream order) and
+  `StreamSink` (on/off); the worker's `SimHost` gives its engine a ring of
+  its own and, after every batch, sends what it holds as a `Stream` batch
+  (`StreamMsg`s in order, numbered). The page puts them into the
+  bridge's ring (`SimBridge::pump_speaker_stream`), so the audio side is
+  unchanged. The page acknowledges each batch (`StreamAck`); a worker
+  with 64 unacknowledged batches stops emptying its ring, which then drops
+  and says so (`Lost`), as for any slow reader;
+* the pacing the audio side follows (`StreamRing::follow_hz`) is set by the
+  page when it sets the rate;
+* Record runs in the worker (`StreamRecord`): as fast as it goes whatever
+  the page does, and its events come back in `Recorded` updates as they
+  are made (each update continues the events at an offset), into the same
+  shared `Recording` the transport reads its progress from;
+* when the worker is given up on, the in-page engine is told the speakers
+  and the sink again; a recording that was under way is over, broken.
+
 ## Without an audio device
 
 On a machine with no output (CI, a container) Bevy logs `No audio device

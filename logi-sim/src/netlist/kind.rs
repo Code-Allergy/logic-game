@@ -21,6 +21,7 @@ pub const MAX_SCREEN_BITS: u8 = 8;
 
 /// How a [`NodeKind::Screen`] is written (design doc section 3.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum ScreenMode {
     /// Pins: `x(x_bits), y(y_bits), colour(w), draw(1), clear(1) →`. At
     /// commit, `clear` zeroes the memory, then `draw` writes `colour` at
@@ -55,6 +56,7 @@ pub const SPEAKER_TICK_BITS: u8 = 40;
 
 /// Where a [`NodeKind::Speaker`] writes its events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum SpeakerMode {
     /// Pins: `value(w) →`. An event on every tick whose value differs from
     /// the previous tick's (the first tick compares with 0).
@@ -72,6 +74,7 @@ pub type PinWidths = SmallVec<[u8; 4]>;
 /// width. Pin order is listed on each variant and is fixed: an unconnected pin
 /// never shifts its neighbours.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum NodeKind {
     // ── Definition ports ──────────────────────────────────────────────────
     /// Definition input port. Pins: `→ y`.

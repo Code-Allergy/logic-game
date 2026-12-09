@@ -5,3 +5,6 @@ pub mod reference;
 pub mod sim;
 pub mod stream;
 pub mod testkit;
+
+#[cfg(feature = "wire")]
+pub mod wire;

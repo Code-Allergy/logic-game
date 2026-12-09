@@ -47,7 +47,10 @@ jobs:
         # The features rustc enables by default for wasm32-unknown-unknown.
         run: |
           for f in dist/*.wasm; do
-            wasm-opt -Os --enable-bulk-memory --enable-nontrapping-float-to-int \
+            # The simulator's worker is all hot loop and generated code:
+            # speed (-O3), not size, as for logi-sim in the game's profile.
+            case "$f" in *sim-worker*) level=-O3 ;; *) level=-Os ;; esac
+            wasm-opt $level --enable-bulk-memory --enable-nontrapping-float-to-int \
               --enable-sign-ext --enable-mutable-globals --enable-reference-types \
               --enable-multivalue "$f" -o "$f"
           done

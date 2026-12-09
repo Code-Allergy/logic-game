@@ -73,26 +73,78 @@ use super::{
 pub enum SimRuntime {
     /// `logi_sim::engine::Engine` on a worker thread (native default).
     Threaded,
-    /// `logi_sim::engine::LocalEngine` run in-frame (wasm default).
+    /// `logi_sim::engine::LocalEngine` run in-frame (the fallback on wasm,
+    /// and what tests use).
     Threadless,
+    /// The engine in a Web Worker (wasm default; natively the same as
+    /// `Threaded`). If the worker cannot start or does not answer, the
+    /// bridge falls back to the in-frame engine by itself.
+    Worker,
 }
 
 impl SimRuntime {
     pub fn platform_default() -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         return SimRuntime::Threaded;
+        // `?sim=main` runs the simulator in the page's frame, as before the
+        // worker (and to compare the two).
         #[cfg(target_arch = "wasm32")]
-        return SimRuntime::Threadless;
+        return if web::asks_for_main_thread() {
+            SimRuntime::Threadless
+        } else {
+            SimRuntime::Worker
+        };
     }
 }
 
 enum Runtime {
     #[cfg(not(target_arch = "wasm32"))]
     Threaded(Engine),
+    /// The worker (thread-local, see [`web`]).
+    #[cfg(target_arch = "wasm32")]
+    Remote { since: Instant },
     Local {
         engine: Box<LocalEngine>,
         origin: Instant,
     },
+}
+
+/// The Web Worker's client lives in a thread-local: it holds JavaScript
+/// callbacks, which are not `Send`, and the page has one thread.
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use std::cell::RefCell;
+
+    use sim_worker::client::WorkerClient;
+
+    /// A worker that has not said it runs after this long is given up on.
+    pub const READY_TIMEOUT_SECS: u64 = 15;
+
+    thread_local! {
+        static WORKER: RefCell<Option<WorkerClient>> = const { RefCell::new(None) };
+    }
+
+    pub fn asks_for_main_thread() -> bool {
+        web_sys::window()
+            .and_then(|w| w.location().search().ok())
+            .is_some_and(|q| q.contains("sim=main"))
+    }
+
+    pub fn spawn() -> Result<(), String> {
+        let w = WorkerClient::spawn()?;
+        WORKER.with_borrow_mut(|slot| *slot = Some(w));
+        Ok(())
+    }
+
+    pub fn drop_worker() {
+        WORKER.with_borrow_mut(|slot| *slot = None);
+    }
+
+    /// Run `f` on the worker's client (a no-op returning `None` without a
+    /// worker).
+    pub fn with<R>(f: impl FnOnce(&WorkerClient) -> R) -> Option<R> {
+        WORKER.with_borrow(|slot| slot.as_ref().map(f))
+    }
 }
 
 struct GateEntry {
@@ -236,29 +288,49 @@ pub struct SimBridge {
     speaker_sink_set: bool,
     /// A recording of the speakers in progress (see [`Self::start_recording`]).
     recording: Option<SharedRecording>,
+    /// The last value driven onto each root input, to hand to another
+    /// engine if the worker has to be given up on.
+    driven: Mutex<HashMap<NodeId, u64>>,
 }
 
 impl SimBridge {
+    /// The in-frame engine: the wasm JIT (logi-sim feature `jit`, on for
+    /// the web build), tiered: each edit runs interpreted at once and
+    /// switches to generated wasm code when it is instantiated.
+    #[cfg(target_arch = "wasm32")]
+    fn local_runtime() -> Runtime {
+        Runtime::Local {
+            engine: Box::new(LocalEngine::with_sim_options(
+                Options::debug(),
+                logi_sim::sim::SimOptions::interactive(),
+            )),
+            origin: Instant::now(),
+        }
+    }
+
     pub fn new(runtime: SimRuntime) -> Self {
         let runtime = match runtime {
             #[cfg(not(target_arch = "wasm32"))]
             // Feature `jit`: the Cranelift backend, tiered (logi-sim #117).
-            SimRuntime::Threaded => Runtime::Threaded(Engine::spawn_with(
+            SimRuntime::Threaded | SimRuntime::Worker => Runtime::Threaded(Engine::spawn_with(
                 Options::debug(),
                 // The JIT and adaptive specialization (`SimOptions::spec`).
                 logi_sim::sim::SimOptions::interactive(),
             )),
             #[cfg(target_arch = "wasm32")]
-            SimRuntime::Threaded | SimRuntime::Threadless => Runtime::Local {
-                // The wasm JIT (logi-sim feature `jit`, on for the web
-                // build), tiered: each edit runs interpreted at once and
-                // switches to generated wasm code when it is instantiated.
-                engine: Box::new(LocalEngine::with_sim_options(
-                    Options::debug(),
-                    logi_sim::sim::SimOptions::interactive(),
-                )),
-                origin: Instant::now(),
+            SimRuntime::Worker => match web::spawn() {
+                Ok(()) => Runtime::Remote {
+                    since: Instant::now(),
+                },
+                Err(why) => {
+                    bevy::log::warn!(
+                        "the simulation worker did not start ({why}): running in the page"
+                    );
+                    Self::local_runtime()
+                }
             },
+            #[cfg(target_arch = "wasm32")]
+            SimRuntime::Threaded | SimRuntime::Threadless => Self::local_runtime(),
             #[cfg(not(target_arch = "wasm32"))]
             SimRuntime::Threadless => Runtime::Local {
                 engine: Box::new(LocalEngine::new(Options::debug())),
@@ -297,6 +369,7 @@ impl SimBridge {
             speaker_probes: Vec::new(),
             speaker_sink_set: false,
             recording: None,
+            driven: Mutex::new(HashMap::new()),
         };
         bridge.apply_rate();
         bridge
@@ -877,6 +950,10 @@ impl SimBridge {
             #[cfg(not(target_arch = "wasm32"))]
             Runtime::Threaded(engine) => engine.clear_waves(),
             Runtime::Local { engine, .. } => engine.core.clear_waves(),
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {
+                web::with(|w| w.client_mut().clear_waves());
+            }
         });
     }
 
@@ -1015,6 +1092,10 @@ impl SimBridge {
                 #[cfg(not(target_arch = "wasm32"))]
                 Runtime::Threaded(engine) => engine.load(Arc::new(design.clone()), revision),
                 Runtime::Local { engine, .. } => engine.load(design, revision),
+                #[cfg(target_arch = "wasm32")]
+                Runtime::Remote { .. } => {
+                    web::with(|w| w.client_mut().load(design, revision));
+                }
             });
         }
         true
@@ -1115,6 +1196,11 @@ impl SimBridge {
                 engine.core.set_probes(probes);
                 engine.core.set_mem_probes(mem_probes);
             }
+            // Frames built for the old lists are not shown (their epoch).
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {
+                web::with(|w| w.client_mut().set_probes(probes, mem_probes, watches));
+            }
         });
         self.rebuild_speakers();
     }
@@ -1200,6 +1286,18 @@ impl SimBridge {
                     engine.core.set_stream_sink(Some(ring));
                 }
             }
+            // The worker reads them out into its own ring and sends the
+            // events over (see `Self::pump_speaker_stream`).
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {
+                web::with(|w| {
+                    let mut c = w.client_mut();
+                    c.set_stream_probes(probes);
+                    if sink.is_some() {
+                        c.set_stream_sink(true);
+                    }
+                });
+            }
         });
     }
 
@@ -1253,6 +1351,16 @@ impl SimBridge {
                 engine.core.set_stream_sink(None);
                 engine.core.set_stream_recorder(Some(r));
             }
+            // Recorded in the worker (as fast as it goes, whatever the
+            // page does); the events come over as it records.
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {
+                web::with(|w| {
+                    let mut c = w.client_mut();
+                    c.set_stream_sink(false);
+                    c.set_stream_recorder(Some(r));
+                });
+            }
         });
         // The rate is the recording's until it is finished.
         self.apply_rate();
@@ -1279,6 +1387,14 @@ impl SimBridge {
                 engine.core.set_stream_recorder(None);
                 engine.core.set_stream_sink(ring);
             }
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {
+                web::with(|w| {
+                    let mut c = w.client_mut();
+                    c.set_stream_recorder(None);
+                    c.set_stream_sink(ring.is_some());
+                });
+            }
         });
         self.apply_rate();
         let r = rec.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1300,6 +1416,10 @@ impl SimBridge {
             #[cfg(not(target_arch = "wasm32"))]
             Runtime::Threaded(engine) => engine.request_mems(),
             Runtime::Local { .. } => {}
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {
+                web::with(|w| w.client_mut().request_mems());
+            }
         });
     }
 
@@ -1355,7 +1475,15 @@ impl SimBridge {
             #[cfg(not(target_arch = "wasm32"))]
             Runtime::Threaded(engine) => engine.set_input(node, value),
             Runtime::Local { engine, .. } => engine.core.set_input(node, value),
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {
+                web::with(|w| w.client_mut().set_input(node, value));
+            }
         });
+        self.driven
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(node, value);
     }
 
     pub fn is_running(&self) -> bool {
@@ -1399,10 +1527,23 @@ impl SimBridge {
             return;
         }
         self.sent_rate = Some(rate);
+        // The engine publishes the pacing in the ring; across the worker
+        // the page does.
+        #[cfg(target_arch = "wasm32")]
+        if let Some(ring) = &self.speaker_ring {
+            ring.set_follow_hz(match rate {
+                Rate::Hz(hz) => hz,
+                _ => 0.0,
+            });
+        }
         self.with_runtime(|rt| match rt {
             #[cfg(not(target_arch = "wasm32"))]
             Runtime::Threaded(engine) => engine.set_rate(rate),
             Runtime::Local { engine, .. } => engine.core.set_rate(rate),
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {
+                web::with(|w| w.client_mut().set_rate(rate));
+            }
         });
     }
 
@@ -1414,6 +1555,10 @@ impl SimBridge {
             #[cfg(not(target_arch = "wasm32"))]
             Runtime::Threaded(engine) => engine.sync(),
             Runtime::Local { .. } => {}
+            // Cannot block on the page: frames carry the epoch of their
+            // probe lists instead.
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {}
         });
     }
 
@@ -1423,6 +1568,10 @@ impl SimBridge {
             #[cfg(not(target_arch = "wasm32"))]
             Runtime::Threaded(engine) => engine.step(n),
             Runtime::Local { engine, .. } => engine.core.step(n),
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {
+                web::with(|w| w.client_mut().step(n));
+            }
         });
     }
 
@@ -1435,7 +1584,22 @@ impl SimBridge {
             #[cfg(not(target_arch = "wasm32"))]
             Runtime::Threaded(engine) => engine.reset(),
             Runtime::Local { engine, .. } => engine.core.reset(),
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {
+                web::with(|w| w.client_mut().reset());
+            }
         });
+    }
+
+    /// Where the simulation runs: `threaded`, `worker` or `page`.
+    pub fn mode(&self) -> &'static str {
+        self.with_runtime(|rt| match rt {
+            #[cfg(not(target_arch = "wasm32"))]
+            Runtime::Threaded(_) => "threaded",
+            Runtime::Local { .. } => "page",
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => "worker",
+        })
     }
 
     pub fn tick_count(&self) -> u64 {
@@ -1443,6 +1607,9 @@ impl SimBridge {
             #[cfg(not(target_arch = "wasm32"))]
             Runtime::Threaded(engine) => engine.tick_count(),
             Runtime::Local { engine, .. } => engine.core.tick_count(),
+            // The tick of the newest frame: a frame late.
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => web::with(|w| w.client().tick_count()).unwrap_or(0),
         })
     }
 
@@ -1455,6 +1622,13 @@ impl SimBridge {
                 let origin = *origin;
                 engine.run_frame(budget, &move || origin.elapsed())
             }
+            // The worker runs by itself: post what the page queued (the
+            // inputs coalesced, the acknowledgement of the last frame).
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {
+                web::with(|w| w.pump());
+                0
+            }
         })
     }
 
@@ -1464,6 +1638,14 @@ impl SimBridge {
             #[cfg(not(target_arch = "wasm32"))]
             Runtime::Threaded(engine) => f(&engine.frame()),
             Runtime::Local { engine, .. } => f(engine.frame()),
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {
+                let mut f = Some(f);
+                match web::with(|w| (f.take().expect("once"))(w.client().frame())) {
+                    Some(r) => r,
+                    None => (f.take().expect("worker gone: not called"))(&ProbeFrame::default()),
+                }
+            }
         })
     }
 
@@ -1473,7 +1655,18 @@ impl SimBridge {
             #[cfg(not(target_arch = "wasm32"))]
             Runtime::Threaded(engine) => std::iter::from_fn(|| engine.try_event()).collect(),
             Runtime::Local { engine, .. } => engine.drain_events(),
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => web::with(|w| {
+                let mut c = w.client_mut();
+                std::iter::from_fn(|| c.try_event()).collect()
+            })
+            .unwrap_or_default(),
         });
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.pump_speaker_stream();
+            self.check_worker();
+        }
         for e in &new {
             let rev = match e {
                 EngineEvent::Loaded { revision, .. }
@@ -1482,6 +1675,98 @@ impl SimBridge {
             self.last_event_revision = self.last_event_revision.max(rev);
         }
         self.events.append(&mut new);
+    }
+
+    /// Hand the speakers' events the worker sent to the audio side's ring.
+    #[cfg(target_arch = "wasm32")]
+    fn pump_speaker_stream(&self) {
+        let msgs = web::with(|w| w.client_mut().take_stream()).unwrap_or_default();
+        if msgs.is_empty() {
+            return;
+        }
+        // No ring (no speaker any more): nothing listens.
+        if let Some(ring) = &self.speaker_ring {
+            ring.push_all(&msgs);
+        }
+    }
+
+    /// Give up on the worker if it failed or never started, and run the
+    /// simulation in the page instead, from the design as it is now.
+    #[cfg(target_arch = "wasm32")]
+    fn check_worker(&mut self) {
+        let why = self.with_runtime(|rt| {
+            let Runtime::Remote { since } = rt else {
+                return None;
+            };
+            web::with(|w| {
+                if let Some(f) = w.failure() {
+                    Some(f)
+                } else if let Some(why) = w.client().incompatible() {
+                    Some(format!("it is not this page's build: {why}"))
+                } else if w.client().ready().is_none()
+                    && since.elapsed().as_secs() >= web::READY_TIMEOUT_SECS
+                {
+                    Some("it did not start in time".to_string())
+                } else {
+                    None
+                }
+            })
+            .flatten()
+        });
+        let Some(why) = why else { return };
+        bevy::log::warn!("the simulation worker failed ({why}): running in the page");
+        web::drop_worker();
+        self.with_runtime(|rt| *rt = Self::local_runtime());
+        // Everything the new engine has not seen: the design, the probes,
+        // the rate and the driven inputs.
+        self.dirty = true;
+        self.probes_dirty = true;
+        self.sent_rate = None;
+        self.apply_rate();
+        self.resend_speakers_to_local();
+        let driven: Vec<(NodeId, u64)> = self
+            .driven
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(&n, &v)| (n, v))
+            .collect();
+        self.with_runtime(|rt| {
+            if let Runtime::Local { engine, .. } = rt {
+                for (n, v) in driven {
+                    engine.core.set_input(n, v);
+                }
+            }
+        });
+    }
+
+    /// The engine was replaced by the in-page one: tell it the speakers
+    /// and where their events go again. A recording the worker was making
+    /// is lost (it is over, broken).
+    #[cfg(target_arch = "wasm32")]
+    fn resend_speakers_to_local(&mut self) {
+        if let Some(rec) = &self.recording
+            && let Ok(mut r) = rec.lock()
+            && !r.done
+        {
+            r.broken = true;
+            r.done = true;
+        }
+        let probes = self.speaker_probes.clone();
+        let ring = self.speaker_ring.clone();
+        let sink = self.recording.is_none().then_some(ring).flatten();
+        self.speaker_sink_set = sink.is_some();
+        self.with_runtime(|rt| {
+            if let Runtime::Local { engine, .. } = rt {
+                engine.core.set_stream_probes(probes);
+                if let Some(ring) = sink {
+                    engine.core.set_stream_sink(Some(ring));
+                }
+            }
+        });
+        // Records its pacing in the ring.
+        self.sent_rate = None;
+        self.apply_rate();
     }
 
     pub fn take_events(&mut self) -> Vec<EngineEvent> {
@@ -1907,14 +2192,16 @@ pub fn drive_local_engine_system(bridge: Res<SimBridge>) {
 /// Copy the latest probe frame into [`GateValues`] and [`WireState`].
 pub fn project_probes_system(
     bridge: Res<SimBridge>,
-    mut last: Local<Option<(u64, u64, u64)>>,
+    mut last: Local<Option<(u64, u64, u64, u32)>>,
     mut gates: Query<(&GateProbes, &mut GateValues)>,
     mut wires: Query<&mut WireState>,
     work: Option<Res<EntityWorkCounter>>,
 ) {
     let generation = bridge.binding_generation();
     bridge.with_frame(|frame| {
-        let key = (frame.revision, frame.tick, generation);
+        // The epoch too: a view switch while paused brings a frame with
+        // the same revision and tick for other probes.
+        let key = (frame.revision, frame.tick, generation, frame.epoch);
         if *last == Some(key) {
             return;
         }

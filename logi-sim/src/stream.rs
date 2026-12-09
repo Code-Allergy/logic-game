@@ -28,6 +28,7 @@ use crate::sim::Sim;
 /// One thing a stream says. `stream` is the index of the speaker in the
 /// registered list ([`StreamProbe`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub enum StreamMsg {
     /// The speaker's input was `value` from `tick` on.
     Event { stream: u16, tick: u64, value: u32 },
@@ -194,6 +195,7 @@ impl StreamRing {
 /// A speaker to read out: the node at `node` in the instance at `path`
 /// from the root. Its index in the registered list is its stream number.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct StreamProbe {
     pub path: Vec<NodeId>,
     pub node: NodeId,
@@ -325,6 +327,7 @@ impl StreamCursor {
 /// simulate. The engine core fills it ([`StreamState::set_recorder`]); the
 /// owner reads it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Recording {
     /// The first tick recorded and the one it stops at.
     pub start: u64,

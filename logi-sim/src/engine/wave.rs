@@ -24,6 +24,7 @@ pub const WAVE_CAPACITY: usize = 4096;
 /// [`WaveRecorder::set_watches`]); `probe` is `None` while it does not
 /// resolve to a net (its trace is then empty).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Watch {
     pub id: u64,
     pub probe: Option<Probe>,
@@ -31,6 +32,7 @@ pub struct Watch {
 
 /// A value from `tick` on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct Change {
     pub tick: u64,
     pub value: u64,
@@ -38,6 +40,7 @@ pub struct Change {
 
 /// The recorded history of one watched net.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct SignalTrace {
     pub id: u64,
     /// Changes in tick order. The first is the oldest retained one: the
@@ -55,6 +58,7 @@ impl SignalTrace {
 
 /// Everything recorded, as of `tick`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 pub struct WaveSnapshot {
     /// The tick the recording is current to.
     pub tick: u64,

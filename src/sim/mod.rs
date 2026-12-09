@@ -66,6 +66,8 @@ pub mod systems;
 pub mod view;
 pub mod visuals;
 pub mod waves;
+#[cfg(target_arch = "wasm32")]
+pub mod webbench;
 pub mod wiring;
 
 pub use authoring::*;
