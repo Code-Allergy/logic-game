@@ -172,8 +172,9 @@ module apu_frame (input clk, input ce, input evt, input res, input phase, input 
                   input [7:0] d, input rd15, output quarter, output half, output irq, output busy);
   reg [13:0] cnt;
   reg [2:0] step;
-  reg [3:0] fl;
-  reg [7:0] misc;                     // delay (2:0), mode (3), pend (4), inhibit (5), flag (6)
+  reg nq, nh, ni, nw;                 // the flags of the next step: quarter, half, irq set, wrap
+  reg [2:0] delay;
+  reg mode, pend, inhibit, flag;
   reg [17:0] rom [0:15];
   initial begin
     // mode 0: 7457 q, 14913 q+h, 22371 q, 29828 irq, 29829 q+h+irq, 29830 irq and wrap
@@ -186,32 +187,31 @@ module apu_frame (input clk, input ce, input evt, input res, input phase, input 
     rom[13] = 18'd0;               rom[14] = 18'd0;              rom[15] = 18'd0;
   end
   wire wr17 = we & (r == 5'h17);
-  wire [2:0] delay = misc[2:0];
-  wire mode = misc[3], pend = misc[4], inhibit = misc[5], flag = misc[6];
   wire [17:0] row = rom[{mode, step}];
   wire ev = cnt == 14'd0;
   wire apply = ~wr17 & (delay == 3'd1);
   wire kick = apply & pend;                     // a mode-1 reset clocks both units
-  assign quarter = (ev & fl[3]) | kick;
-  assign half = (ev & fl[2]) | kick;
-  wire irq_set = ev & fl[1];
-  wire wrap = ev & fl[0];
+  assign quarter = (ev & nq) | kick;
+  assign half = (ev & nh) | kick;
+  wire irq_set = ev & ni;
+  wire wrap = ev & nw;
   wire restart = res | apply | wrap;
   assign irq = flag;
   wire inhibit_n = (wr17 & d[6]) | (~wr17 & inhibit);
   assign busy = ev | (delay != 3'd0);   // the cycles in which more than the counter changes
   always @(posedge clk) begin
-    if (ce) cnt <= restart ? 14'd7456 : ev ? row[17:4] : cnt - 14'd1;
+    if (ce) cnt <= ({14{restart}} & 14'd7456) | ({14{~restart & ev}} & row[17:4]) | ({14{~restart & ~ev}} & (cnt - 14'd1));
     if (evt) begin
       step <= ({3{~restart & ev}} & (step + 3'd1)) | ({3{~restart & ~ev}} & step);
-      fl <= ({4{restart}} & 4'b1000) | ({4{~restart & ev}} & row[3:0]) | ({4{~restart & ~ev}} & fl);
+      {nq, nh, ni, nw} <= ({4{restart}} & 4'b1000) | ({4{~restart & ev}} & row[3:0]) | ({4{~restart & ~ev}} & {nq, nh, ni, nw});
     end
-    if (evt) misc <= {1'b0,
-      ~res & ((irq_set & ~inhibit_n) | (flag & ~(rd15 | inhibit_n))),
-      inhibit_n,
-      (wr17 & d[7]) | (~wr17 & pend),
-      (apply & pend) | (~apply & mode),
-      res ? 3'd0 : wr17 ? (phase ? 3'd3 : 3'd2) : (delay == 3'd0) ? 3'd0 : delay - 3'd1};
+    if (evt) begin
+      flag <= ~res & ((irq_set & ~inhibit_n) | (flag & ~(rd15 | inhibit_n)));
+      inhibit <= inhibit_n;
+      pend <= (wr17 & d[7]) | (~wr17 & pend);
+      mode <= (apply & pend) | (~apply & mode);
+      delay <= res ? 3'd0 : wr17 ? (phase ? 3'd3 : 3'd2) : (delay == 3'd0) ? 3'd0 : delay - 3'd1;
+    end
   end
 endmodule
 
