@@ -386,12 +386,16 @@ SMB3 itself could not be recorded (no copy of the game), so the review by the
 user the milestone asks for is of that demo, a seeded register script, not of
 the game.
 
-**Stage B cost.** Same scenes, best of four on a slower moment of the same
-machine (so compare ratios): before the APU 4 850 / 5 115 / 3 760 k ticks/s
-(nestest, NROM script, MMC3 script), with stage B 3 325 / 3 240 / 2 250 k:
--31%, -37%, -40%, of which stage B itself is about 10 points (stage A measured
--20 to -28%). Executed operations per tick: triangle 5.5, noise 9, the rest as
-in stage A.
+**Stage B cost.** The MMC3 script scene (the stand-in for SMB3), the three
+workspaces (before the APU, after stage A, after A and B) measured in five
+interleaved rounds on one machine: medians 3 760 / 2 723 / 2 596 k ticks/s,
+that is 70% / 51% / 48% of real time (best of five: 74% / 52% / 49%; the
+spread from run to run is about 10%). Stage A took 27% of the speed, stage B
+about 5% more. Executed operations per tick: triangle 5.5, noise 9. What
+runs while a channel is silent: the triangle's and the noise channel's timers
+and the noise shift register, because their phase is observable when the
+channel resumes; nothing else (the step, the mixer and the registers are
+event-driven).
 
 **Tests that come with it.** The NES plan's tier 2 lists ROMs waiting
 for the APU: `instr_misc` 04 (APU registers), `instr_timing` (the APU as
@@ -529,7 +533,7 @@ Effort is in working days for one agent, rough.
 | 4 | **The part in the editor**: `GateKind::Speaker`, tile, inspector (width, mode, clock, volume, pan), save format, "Real speed" chip, Record and WAV export, MCP `record_audio`; the music box demo | 3 | Screenshot tool shows the tile; the demo's recording has the expected notes (FFT) |
 | 4b | **Built.** RISC-V speaker MMIO (`TONE`, `SAMPLE`) and `tone()` | 1 to 2 | A C program's recording has the expected notes |
 | 5 | **NES APU stage A** (pulses, frame counter, `$4015`, IRQ, pulse mixer), `nes/model/apu.py` | 4 to 6 | Tier-2 APU ROMs and `apu_test` 1 to 6 pass; pulse output events match the model tick for tick on recorded SMB3 register traffic; cost measured. **Built**: all of it except the traffic being SMB3's (seeded scripts instead, no copy of the game); the cost is 20 to 28%, not 5 to 12% (section 3) |
-| 6 | **NES APU stage B** (triangle, noise, full mixer) | 3 to 4 | `apu_test` complete except DMC; SMB3 recording reviewed by you. **Built**: the demo recording `docs/audio/nes-apu-demo.wav` stands in for SMB3 (not available); cost about 10 points more than stage A |
+| 6 | **NES APU stage B** (triangle, noise, full mixer) | 3 to 4 | `apu_test` complete except DMC; SMB3 recording reviewed by you. **Built**: the demo recording `docs/audio/nes-apu-demo.wav` stands in for SMB3 (not available); cost about 5% more than stage A (48% of real time against 51%, MMC3 script scene) |
 | 7 | **NES APU stage C** (DMC, DMA stealing, arbiter with OAM DMA) | 4 to 6 | `apu_test` 7 and 8, `dmc_dma_during_read4`, `sprdma_and_dmc_dma`; every earlier suite still passes |
 | 8 | **Game Boy APU** (four channels, stereo) | 5 to 7 | `dmg_sound` singles; Libbet recording reviewed by you |
 | 9 | **Speed pass**: APU chips into guarded regions, specialization keys checked, the ring counter replaced by a tick op if it pays | 2 to 3 | The NES and Game Boy lose no more than the estimates above |
