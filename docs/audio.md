@@ -779,6 +779,19 @@ on return it fades back. New requests are dropped while unfocused. On the
 web a hidden page stops running frames, so the `visibilitychange` handler
 sets the flag directly; the voices' own decoders do the fade.
 
+### The RISC-V loudspeaker
+
+The `riscv` computer has one speaker behind two write-only registers,
+`TONE` (the half period of a square wave in ticks) and `SAMPLE` (an 8-bit
+level while there is no tone), at `0x4000_0014` and `0x4000_0018`. Its
+clock is declared at the CPU's 1 MHz, so it plays at the real rate when
+the transport is at 1 MHz, and goes quiet and says "too slow" below the
+floor; Record plays it at real speed. The C library has `tone(hz, ms)`,
+`tone_on`, `silence` and `sample_out`; `riscv/sw/programs/tune.c` plays
+eight notes, and a test records it and checks every note's pitch and
+timing from the event stream (`src/mcp/tests/riscv.rs`). See
+`riscv/README.md`, "The loudspeaker".
+
 ### Speakers through the web worker
 
 With the simulation in a Web Worker (`docs/web-worker-plan.md`) the

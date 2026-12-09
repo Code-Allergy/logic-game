@@ -86,6 +86,24 @@ void sleep_ms(uint32_t ms) {
   wait_frame(&deadline, 0);
 }
 
+void tone_on(uint32_t hz) {
+  if (hz == 0) {
+    TONE = 0;
+    return;
+  }
+  /* Half a period in ticks, rounded to the nearest. */
+  uint32_t half = (TICKS_PER_SECOND / 2 + hz / 2) / hz;
+  TONE = half < 1 ? 1 : half > 0xFFFF ? 0xFFFF : half;
+}
+
+void silence(void) { TONE = 0; }
+
+void tone(uint32_t hz, uint32_t ms) {
+  tone_on(hz);
+  sleep_ms(ms);
+  silence();
+}
+
 void console_puts(const char *s) {
   while (*s) CONSOLE = *s++;
 }
