@@ -44,6 +44,8 @@ class Tables(unittest.TestCase):
         self.assertEqual([tt[i] for i in range(203)], list(apu.TND_TABLE))
         lens = {int(i): int(v) for i, v in re.findall(r"tbl\[(\d+)\] = 8'd(\d+);", text)}
         self.assertEqual([lens[i] for i in range(32)], list(apu.LENGTHS))
+        np = {int(i): int(v) for i, v in re.findall(r"np\[(\d+)\] = 11'd(\d+);", text)}
+        self.assertEqual([np[i] for i in range(16)], [p // 2 - 1 for p in apu.NOISE_PERIODS])
 
     def test_mixer_range(self):
         self.assertEqual(apu.PULSE_TABLE[0], 0)
