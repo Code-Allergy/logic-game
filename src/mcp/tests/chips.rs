@@ -728,3 +728,43 @@ fn a_reused_gate_chip_must_have_the_parts_ports() {
         assert!(e.contains("chip \"And_8_gates\""), "{e}");
     }
 }
+
+/// The elements of a chip array share pin names only when their chips
+/// name their pins alike: an element changed to a chip with pins as wide
+/// but named otherwise ends the array, so `arr[1].B` is refused instead of
+/// being wired to the second chip's `C` (the first chip's `B` is pin 1).
+#[test]
+fn array_elements_with_other_pin_names_are_not_one_array() {
+    let chips = json!({"edits": [
+        {"circuit": "ab", "ops": [{"add": [
+            {"name": "A", "type": "Input"}, {"name": "B", "type": "Input"},
+            {"name": "Q", "type": "Output"}
+        ]}]},
+        {"circuit": "bc", "ops": [{"add": [
+            {"name": "B", "type": "Input"}, {"name": "C", "type": "Input"},
+            {"name": "Q", "type": "Output"}
+        ]}]},
+        {"circuit": "ab2", "ops": [{"add": [
+            {"name": "A", "type": "Input"}, {"name": "B", "type": "Input"},
+            {"name": "Q", "type": "Output"}
+        ]}]},
+        {"ops": [
+            {"add": [{"name": "x", "type": "Input"}, {"name": "arr", "use": "ab", "count": 2}]}
+        ]}
+    ]});
+    let (ws, _) = edit(&empty(), chips);
+    // Another chip with the same pin names: still one array.
+    let (same, _) = edit(
+        &ws,
+        json!({"ops": [{"set": [{"part": "arr[1]", "use": "ab2"}]}]}),
+    );
+    let (wired, _) = edit(&same, json!({"ops": [{"wire": [["x", "arr[1].B"]]}]}));
+    assert!(wired.root.wires.iter().any(|w| w.to.pin == 1));
+    // Pins named otherwise: no array to name.
+    let (other, _) = edit(
+        &ws,
+        json!({"ops": [{"set": [{"part": "arr[1]", "use": "bc"}]}]}),
+    );
+    let e = refused(&other, json!({"ops": [{"wire": [["x", "arr[1].B"]]}]}));
+    assert!(e.contains("no node \"arr\""), "{e}");
+}
