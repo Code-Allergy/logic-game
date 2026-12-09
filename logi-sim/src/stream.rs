@@ -518,31 +518,49 @@ impl StreamState {
             } else {
                 r.max_events
             };
-            for m in &self.buf {
-                match *m {
-                    StreamMsg::Event { tick, .. }
-                        if r.events.len() >= cap && tick >= r.start && tick < r.end =>
-                    {
-                        // Full: it ends here, at this tick, short.
-                        r.end = tick;
-                        r.reached = tick;
-                        r.truncated = true;
-                        r.done = true;
-                        break;
-                    }
+            // The speakers' events come one speaker after the other: in
+            // tick order, so that a recording that runs out of room stops
+            // at one tick for all of them.
+            let (start, end) = (r.start, r.end);
+            let mut fresh: Vec<(u16, u64, u32)> = self
+                .buf
+                .iter()
+                .filter_map(|m| match *m {
                     StreamMsg::Event {
                         stream,
                         tick,
                         value,
-                    } if tick >= r.start && tick < r.end => {
-                        r.events.push((stream, tick, value));
+                    } if tick >= start && tick < end => Some((stream, tick, value)),
+                    _ => None,
+                })
+                .collect();
+            if self.probes.len() > 1 {
+                fresh.sort_by_key(|e| e.1);
+            }
+            for e in fresh {
+                if r.events.len() >= cap {
+                    // Full: it ends where the first event that did not
+                    // fit was, so that the data and the span agree.
+                    r.end = e.1;
+                    r.reached = e.1;
+                    r.truncated = true;
+                    r.done = true;
+                    let cut = e.1;
+                    r.events.retain(|k| k.1 < cut);
+                    break;
+                }
+                r.events.push(e);
+            }
+            if !r.done {
+                for m in &self.buf {
+                    match *m {
+                        StreamMsg::Mark { tick } => {
+                            r.reached = tick.clamp(r.start, r.end);
+                            r.done = tick >= r.end;
+                        }
+                        StreamMsg::Gap { lost, .. } => r.lost += u64::from(lost),
+                        _ => {}
                     }
-                    StreamMsg::Mark { tick } => {
-                        r.reached = tick.clamp(r.start, r.end);
-                        r.done = tick >= r.end;
-                    }
-                    StreamMsg::Gap { lost, .. } => r.lost += u64::from(lost),
-                    _ => {}
                 }
             }
         }

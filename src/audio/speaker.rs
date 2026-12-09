@@ -94,6 +94,14 @@ pub const MIN_CLOCK_HZ: f64 = 0.01;
 /// How far above the floor the speed must come back to sound again.
 pub const FLOOR_HYSTERESIS: f64 = 0.05;
 
+/// A simulation this many times faster than a speaker's clock is too fast
+/// for it: the speed follower holds the queue level to within half a
+/// percent, nothing more. The queue is dropped (not finalised) and the
+/// speaker says so, until the speed is back below [`FAST_CLEAR`].
+pub const FAST_LIMIT: f64 = 1.5;
+/// The speed (as a fraction of the clock) it must fall back to.
+pub const FAST_CLEAR: f64 = 1.2;
+
 /// The kernel: for each of `PHASES + 1` fractional positions, the taps of
 /// a windowed-sinc impulse, summing to 1.
 fn kernel() -> &'static [[f32; TAPS]] {
@@ -198,7 +206,7 @@ impl StreamConfig {
 pub struct StreamStatus {
     /// The measured speed as a fraction of real time (`f32` bits).
     speed: AtomicU32,
-    /// 0 idle, 1 buffering, 2 playing, 3 too slow for live sound.
+    /// 0 idle, 1 buffering, 2 playing, 3 too slow for live sound, 4 too fast.
     mode: AtomicU32,
 }
 
@@ -211,6 +219,9 @@ pub enum SpeakerMode {
     Playing,
     /// The speed is below the floor: quiet, and Record is the answer.
     TooSlow,
+    /// The simulation runs much faster than the speaker's clock: what it
+    /// plays is the newest part, in pieces.
+    TooFast,
 }
 
 impl StreamStatus {
@@ -223,6 +234,7 @@ impl StreamStatus {
             1 => SpeakerMode::Buffering,
             2 => SpeakerMode::Playing,
             3 => SpeakerMode::TooSlow,
+            4 => SpeakerMode::TooFast,
             _ => SpeakerMode::Idle,
         }
     }
@@ -236,6 +248,7 @@ impl StreamStatus {
                 SpeakerMode::Buffering => 1,
                 SpeakerMode::Playing => 2,
                 SpeakerMode::TooSlow => 3,
+                SpeakerMode::TooFast => 4,
             },
             Ordering::Relaxed,
         );
@@ -602,6 +615,11 @@ struct Channel {
     held: Vec<StreamMsg>,
     /// The latest mark.
     mark_tick: u64,
+    /// The simulation is much faster than the clock: the speed follower
+    /// cannot keep up, so the queue is dropped (not finalised) and the
+    /// speaker plays from where the simulation is, saying so, until the
+    /// speed is back in range.
+    fast: bool,
     /// Frames played at the last change of an unpaced Follow clock.
     last_clock_change: u64,
     target_fill: f64,
@@ -625,6 +643,7 @@ impl Channel {
             last: 0.0,
             held: Vec::new(),
             mark_tick: origin,
+            fast: false,
             last_clock_change: 0,
             target_fill: f64::from(target_fill) * RATE,
             underruns: 0,
@@ -733,6 +752,20 @@ impl Channel {
             }
             _ => {}
         }
+        // Much faster than the clock (with a margin before it clears):
+        // what is queued is dropped at once, not finalised, and the
+        // channel keeps playing from where the simulation is.
+        match speed {
+            Some(s) if !self.fast && s > FAST_LIMIT => {
+                self.fast = true;
+                if matches!(self.mode, Mode::Buffering | Mode::Playing) {
+                    self.held.clear();
+                    self.fade_to(Then::Restart(self.mark_tick));
+                }
+            }
+            Some(s) if self.fast && s <= FAST_CLEAR => self.fast = false,
+            _ => {}
+        }
         // Far too much queued: play from now on, not from long ago.
         if matches!(self.mode, Mode::Buffering | Mode::Playing)
             // (a tick of a very slow clock is itself more than the queue)
@@ -825,6 +858,7 @@ impl Channel {
         let mode = match self.mode {
             Mode::Floored => SpeakerMode::TooSlow,
             _ if self.meter.idle(frames) => SpeakerMode::Idle,
+            _ if self.fast => SpeakerMode::TooFast,
             Mode::Playing => SpeakerMode::Playing,
             Mode::Buffering | Mode::Fading => SpeakerMode::Buffering,
         };

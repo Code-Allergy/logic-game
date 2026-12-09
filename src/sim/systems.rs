@@ -1108,6 +1108,10 @@ pub fn speaker_status_text(mode: crate::audio::speaker::SpeakerMode, speed: f32)
             "Too slow for live sound ({percent}% of real time). Record in the transport's more \
              card plays it at real speed."
         ),
+        M::TooFast => format!(
+            "Too fast for this clock ({percent}% of real time). Real speed in the transport's \
+             more card paces it to the clock; Record plays it at real speed."
+        ),
     }
 }
 
@@ -2246,6 +2250,11 @@ mod tests {
         let slow = speaker_status_text(M::TooSlow, 0.31);
         assert!(slow.contains("31%") && slow.contains("Record"), "{slow}");
         assert!(speaker_status_text(M::Idle, 0.0).starts_with("Silent"));
+        let fast = speaker_status_text(M::TooFast, 4.2);
+        assert!(
+            fast.contains("Too fast for this clock") && fast.contains("420%"),
+            "{fast}"
+        );
     }
 
     #[test]

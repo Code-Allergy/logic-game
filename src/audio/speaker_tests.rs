@@ -719,6 +719,51 @@ fn a_follow_speaker_paced_below_one_hertz_still_clicks() {
     assert!(peak > 0.05, "a 0.5 Hz beeper is silent: {peak}");
 }
 
+#[test]
+fn a_simulation_much_faster_than_the_clock_is_too_fast_until_it_is_back() {
+    let mut rig = Rig::new(1.0, 1000.0);
+    rig.run(3.0);
+    assert_eq!(rig.feed.status(0).unwrap().mode(), SpeakerMode::Playing);
+    // Three times the clock: the follower cannot keep up. It says so (and
+    // not "too slow"), drops the queue instead of finalising it, and
+    // keeps playing from where the simulation is.
+    let fast_at = rig.played.len();
+    let mut worst = 0.0f64;
+    for _ in 0..(3.0 * RATE / rig.block as f64) as usize {
+        rig.speed = 3.0;
+        rig.block(false);
+        worst = worst.max(rig.mix.fill_seconds(0).unwrap());
+    }
+    assert_eq!(rig.feed.status(0).unwrap().mode(), SpeakerMode::TooFast);
+    assert!((rig.feed.status(0).unwrap().speed() - 3.0).abs() < 0.1);
+    assert!(worst < 0.40, "the queue grew to {worst} s");
+    assert!(rig.peak(rig.played.len() - 4410, rig.played.len()) > 0.3);
+    assert!(rig.max_step(fast_at) < 0.07, "{}", rig.max_step(fast_at));
+    // 1.3 is above the clear level (1.2): it still says so.
+    rig.speed = 1.3;
+    rig.run(2.0);
+    assert_eq!(rig.feed.status(0).unwrap().mode(), SpeakerMode::TooFast);
+    // Back at the clock: playing, and it no longer says so.
+    let back = rig.played.len();
+    rig.speed = 1.0;
+    rig.run(4.0);
+    assert_eq!(rig.feed.status(0).unwrap().mode(), SpeakerMode::Playing);
+    assert!(rig.peak(rig.played.len() - 4410, rig.played.len()) > 0.3);
+    assert!(rig.max_step(back) < 0.07, "{}", rig.max_step(back));
+    let got = frequency(&rig.played[rig.played.len() - RATE as usize..]);
+    assert!(cents(got, 1000.0).abs() < 25.0, "{got} Hz");
+}
+
+#[test]
+fn a_speed_a_little_over_the_clock_is_not_too_fast() {
+    // The follower's nudge and a measurement's noise are not "too fast".
+    let mut rig = Rig::new(1.0, 1000.0);
+    rig.run(2.0);
+    rig.speed = 1.1;
+    rig.run(4.0);
+    assert_eq!(rig.feed.status(0).unwrap().mode(), SpeakerMode::Playing);
+}
+
 /// Messages that arrive while a channel fades out after an underrun
 /// (`Then::Rebuffer`) go on the tape when the fade ends; they are not left
 /// in `held` (to be replayed stale at a later restart, or to fill it).

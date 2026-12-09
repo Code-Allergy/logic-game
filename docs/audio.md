@@ -657,6 +657,7 @@ changes the pitch, which is the lesson.
 | The simulation keeps up | Speed 1 within the nudge: pitch within 0.5% (a cent or two in practice). |
 | The simulation is slower | Pitch and tempo drop together, smoothly: 12 log2(speed) semitones. |
 | Below the floor (Sound section, 50% by default) | A 50 ms fade to silence; the speaker's status says "too slow". It comes back, fading in, 5% above the floor. |
+| Much faster than the speaker's clock (above 150%; it clears at 120%) | The speed follower only holds the queue to within half a percent, so what is queued is dropped at once (a fade and a restart at the latest mark, never finalised) and the speaker plays the newest part; its status says "too fast for this clock". Real speed (or a slower transport rate) fixes it, Record plays it at real speed. |
 | A stall of 40 ms | Absorbed by the queue. |
 | Pause, reset, a new program, lost data, a queue that ran dry | A 5 ms fade out, then in once the queue is full again. No step. |
 | Window unfocused, bus muted | The existing gains (`LiveMix`); the decoder keeps consuming, so nothing piles up. |
