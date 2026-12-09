@@ -24,9 +24,12 @@ use crate::engine::{
 };
 use crate::netlist::{Design, NodeId};
 use crate::sim::SimOptions;
+use crate::stream::{
+    DEFAULT_RING_RECORDS, Recording, SharedRecording, StreamMsg, StreamProbe, StreamRing,
+};
 
 /// The wire format's version: bump it when a message changes.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Identifies the simulator sources this build was made from (a hash of
 /// `logi-sim/src`, taken by its build script). The page and the worker are
@@ -79,6 +82,39 @@ pub enum ToWorker {
     RequestMems,
     /// The reader used frame `seq`.
     Ack(u64),
+    /// The speakers to read out (see [`crate::stream`]), in stream order.
+    StreamProbes(Vec<StreamProbe>),
+    /// Whether to send the speakers' events ([`FromWorker::Stream`]).
+    StreamSink(bool),
+    /// Record the speakers' events for `ticks` ticks from now on (as
+    /// fast as the simulation goes) and send them as
+    /// [`FromWorker::Recorded`]; `None` stops.
+    StreamRecord(Option<RecordSpec>),
+    /// The reader took stream batch `seq` (and all before it).
+    StreamAck(u64),
+}
+
+/// What to record ([`ToWorker::StreamRecord`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordSpec {
+    pub ticks: u64,
+    /// See [`Recording::max_events`].
+    pub max_events: usize,
+}
+
+/// A batch of stream messages, numbered to be acknowledged.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamBatch {
+    pub seq: u64,
+    pub msgs: Vec<StreamMsg>,
+}
+
+/// A recording's progress: its header and the events recorded since the
+/// last update (`events` continue at index `offset`; 0 starts over).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordedUpdate {
+    pub header: Recording,
+    pub offset: usize,
 }
 
 /// A probed memory in a frame.
@@ -125,6 +161,10 @@ pub enum FromWorker {
     },
     Event(WireEvent),
     Frame(WireFrame),
+    /// The speakers' events since the last batch, in order.
+    Stream(StreamBatch),
+    /// A recording's progress (`header.events` holds the new events).
+    Recorded(RecordedUpdate),
 }
 
 /// [`EngineEvent`] on the wire.
@@ -267,6 +307,10 @@ pub struct Client {
     /// Why the worker cannot be used (another build, or messages that do
     /// not decode), if so.
     incompatible: Option<String>,
+    /// Speaker events received and not yet taken.
+    stream: Vec<StreamMsg>,
+    /// Where an asked-for recording is assembled.
+    recorder: Option<SharedRecording>,
 }
 
 impl Default for Client {
@@ -286,7 +330,51 @@ impl Client {
             revision: 0,
             ready: None,
             incompatible: None,
+            stream: Vec::new(),
+            recorder: None,
         }
+    }
+
+    /// The speakers to read out, in stream order.
+    pub fn set_stream_probes(&mut self, probes: Vec<StreamProbe>) {
+        self.out.retain(|m| !matches!(m, ToWorker::StreamProbes(_)));
+        self.out.push(ToWorker::StreamProbes(probes));
+    }
+
+    /// Whether the worker sends the speakers' events.
+    pub fn set_stream_sink(&mut self, on: bool) {
+        self.out.push(ToWorker::StreamSink(on));
+    }
+
+    /// Record `ticks` ticks of the speakers into `rec` (which is reset),
+    /// starting where the simulation is when the worker gets this.
+    /// `None` stops.
+    pub fn set_stream_recorder(&mut self, rec: Option<(SharedRecording, u64)>) {
+        match rec {
+            Some((rec, ticks)) => {
+                let max_events = rec.lock().map_or(0, |r| r.max_events);
+                if let Ok(mut r) = rec.lock() {
+                    *r = Recording {
+                        max_events,
+                        ..Recording::default()
+                    };
+                }
+                self.recorder = Some(rec);
+                self.out.push(ToWorker::StreamRecord(Some(RecordSpec {
+                    ticks,
+                    max_events,
+                })));
+            }
+            None => {
+                self.recorder = None;
+                self.out.push(ToWorker::StreamRecord(None));
+            }
+        }
+    }
+
+    /// The speaker events received since the last call.
+    pub fn take_stream(&mut self) -> Vec<StreamMsg> {
+        std::mem::take(&mut self.stream)
     }
 
     /// Send a design revision (a whole snapshot).
@@ -388,6 +476,26 @@ impl Client {
                 Err(why) => self.incompatible = Some(why),
             },
             FromWorker::Event(e) => self.events.push_back(e.into()),
+            FromWorker::Stream(b) => {
+                self.stream.extend(b.msgs);
+                self.out.push(ToWorker::StreamAck(b.seq));
+            }
+            FromWorker::Recorded(u) => {
+                if let Some(rec) = &self.recorder
+                    && let Ok(mut r) = rec.lock()
+                {
+                    let mut h = u.header;
+                    if u.offset == 0 {
+                        h.max_events = r.max_events;
+                        *r = h;
+                    } else if r.events.len() == u.offset {
+                        r.events.append(&mut h.events);
+                        h.events = std::mem::take(&mut r.events);
+                        h.max_events = r.max_events;
+                        *r = h;
+                    }
+                }
+            }
             FromWorker::Frame(f) => {
                 self.tick = f.tick;
                 self.revision = f.revision;
@@ -453,7 +561,20 @@ pub struct SimHost {
     sent_mems: Vec<Option<Arc<[u64]>>>,
     /// The wave snapshot last sent (`None`: send the next one).
     sent_waves: Option<Arc<WaveSnapshot>>,
+    /// The speakers' events come out of the engine through this ring.
+    stream: Option<Arc<StreamRing>>,
+    stream_seq: u64,
+    stream_acked: u64,
+    /// The recording asked for, and how many of its events were sent.
+    recording: Option<SharedRecording>,
+    rec_sent: usize,
+    rec_finished: bool,
 }
+
+/// Stream batches the page may hold unread before the worker stops
+/// taking events out of the ring (which then drops what does not fit
+/// and says so, as for any slow reader).
+const STREAM_WINDOW: u64 = 64;
 
 impl SimHost {
     pub fn new(options: Options, sim_options: SimOptions) -> Self {
@@ -468,6 +589,55 @@ impl SimHost {
             frame: ProbeFrame::default(),
             sent_mems: Vec::new(),
             sent_waves: None,
+            stream: None,
+            stream_seq: 0,
+            stream_acked: 0,
+            recording: None,
+            rec_sent: 0,
+            rec_finished: false,
+        }
+    }
+
+    /// Send what the speakers logged, and a recording's progress.
+    fn flush_stream(&mut self) {
+        if let Some(ring) = &self.stream
+            && self.stream_seq - self.stream_acked < STREAM_WINDOW
+        {
+            let mut msgs = Vec::new();
+            while let Some(m) = ring.pop() {
+                msgs.push(m);
+            }
+            if !msgs.is_empty() {
+                self.stream_seq += 1;
+                self.outbox.push(FromWorker::Stream(StreamBatch {
+                    seq: self.stream_seq,
+                    msgs,
+                }));
+            }
+        }
+        if let Some(rec) = &self.recording
+            && !self.rec_finished
+            && let Ok(r) = rec.lock()
+        {
+            let new = r.events.len() > self.rec_sent;
+            if new || r.done || self.rec_sent == 0 {
+                let header = Recording {
+                    events: r.events[self.rec_sent.min(r.events.len())..].to_vec(),
+                    start: r.start,
+                    end: r.end,
+                    reached: r.reached,
+                    done: r.done,
+                    broken: r.broken,
+                    lost: r.lost,
+                    max_events: r.max_events,
+                    truncated: r.truncated,
+                };
+                let offset = self.rec_sent.min(r.events.len());
+                self.rec_sent = r.events.len();
+                self.rec_finished = r.done;
+                self.outbox
+                    .push(FromWorker::Recorded(RecordedUpdate { header, offset }));
+            }
         }
     }
 
@@ -529,6 +699,40 @@ impl SimHost {
                         self.in_flight = false;
                     }
                 }
+                ToWorker::StreamProbes(p) => self.engine.core.set_stream_probes(p),
+                ToWorker::StreamSink(on) => {
+                    if on {
+                        let ring = self
+                            .stream
+                            .get_or_insert_with(|| StreamRing::new(DEFAULT_RING_RECORDS))
+                            .clone();
+                        self.engine.core.set_stream_sink(Some(ring));
+                    } else {
+                        self.stream = None;
+                        self.engine.core.set_stream_sink(None);
+                    }
+                }
+                ToWorker::StreamRecord(spec) => {
+                    self.rec_sent = 0;
+                    self.rec_finished = false;
+                    match spec {
+                        Some(RecordSpec { ticks, max_events }) => {
+                            let rec = Arc::new(std::sync::Mutex::new(Recording {
+                                max_events,
+                                ..Recording::default()
+                            }));
+                            self.engine
+                                .core
+                                .set_stream_recorder(Some((Arc::clone(&rec), ticks)));
+                            self.recording = Some(rec);
+                        }
+                        None => {
+                            self.engine.core.set_stream_recorder(None);
+                            self.recording = None;
+                        }
+                    }
+                }
+                ToWorker::StreamAck(seq) => self.stream_acked = self.stream_acked.max(seq),
             }
         }
     }
@@ -541,6 +745,7 @@ impl SimHost {
             self.outbox.push(FromWorker::Event(e.into()));
         }
         let ran = self.engine.run_batch(budget, clock);
+        self.flush_stream();
         let now = clock();
         let core = &mut self.engine.core;
         if !self.in_flight
@@ -884,6 +1089,142 @@ mod tests {
             FromWorker::Event(WireEvent::CompileFailed { revision: 2, .. })
         )));
         assert_eq!(h.engine().core.revision(), 1);
+    }
+
+    /// Run a client and a host against each other until `rounds` rounds
+    /// have passed, through the bytes; returns the stream messages seen.
+    fn pump(c: &mut Client, h: &mut SimHost, rounds: usize) -> Vec<StreamMsg> {
+        let clk = clock();
+        let mut seen = Vec::new();
+        for _ in 0..rounds {
+            for m in c.take_outgoing() {
+                h.push(decode(&encode(&m)).unwrap());
+            }
+            h.run_batch(Duration::from_millis(2), &clk);
+            for m in h.drain() {
+                c.receive(decode(&encode(&m)).unwrap());
+            }
+            seen.extend(c.take_stream());
+        }
+        seen
+    }
+
+    fn event_list(msgs: &[StreamMsg]) -> Vec<(u16, u64, u32)> {
+        msgs.iter()
+            .filter_map(|m| match *m {
+                StreamMsg::Event {
+                    stream,
+                    tick,
+                    value,
+                } => Some((stream, tick, value)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_beeper_streams_the_same_events_over_the_wire_as_in_the_engine() {
+        let (d, spk) = fixtures::beeper(8, 4, 8);
+        let probes = vec![StreamProbe {
+            path: vec![],
+            node: spk,
+        }];
+        // The engine itself.
+        let mut core = crate::engine::EngineCore::new(Options::debug());
+        let ring = StreamRing::new(4096);
+        core.set_stream_sink(Some(ring.clone()));
+        core.set_stream_probes(probes.clone());
+        core.load(&d, 1);
+        core.step(300);
+        let start = std::time::Instant::now();
+        let clk = || start.elapsed();
+        for _ in 0..20 {
+            core.run(Duration::from_millis(2), &clk);
+        }
+        let mut direct = Vec::new();
+        while let Some(m) = ring.pop() {
+            direct.push(m);
+        }
+        // The same over the wire.
+        let mut c = Client::new();
+        let mut h = host();
+        c.receive(ready(false));
+        c.load(&d, 1);
+        c.set_stream_probes(probes);
+        c.set_stream_sink(true);
+        c.step(300);
+        let wired = pump(&mut c, &mut h, 20);
+        assert!(!event_list(&direct).is_empty());
+        assert_eq!(event_list(&wired), event_list(&direct));
+        assert!(
+            wired
+                .iter()
+                .any(|m| matches!(m, StreamMsg::Mark { tick } if *tick >= 300))
+        );
+        // Switched off, nothing more comes.
+        c.set_stream_sink(false);
+        c.step(100);
+        assert!(event_list(&pump(&mut c, &mut h, 10)).is_empty());
+    }
+
+    #[test]
+    fn a_recording_is_made_in_the_worker_and_arrives_whole() {
+        let (d, spk) = fixtures::beeper(8, 4, 8);
+        let mut c = Client::new();
+        let mut h = host();
+        c.receive(ready(false));
+        c.load(&d, 1);
+        c.set_stream_probes(vec![StreamProbe {
+            path: vec![],
+            node: spk,
+        }]);
+        let rec = SharedRecording::default();
+        c.set_stream_recorder(Some((rec.clone(), 400)));
+        c.set_rate(Rate::Unlimited);
+        for _ in 0..40 {
+            pump(&mut c, &mut h, 1);
+            if rec.lock().unwrap().done {
+                break;
+            }
+        }
+        let r = rec.lock().unwrap().clone();
+        assert!(r.done && !r.broken, "{r:?}");
+        assert_eq!(r.end - r.start, 400);
+        // An edge every four ticks.
+        let ticks: Vec<u64> = r.events.iter().map(|e| e.1).collect();
+        assert!(ticks.len() >= 90, "{}", ticks.len());
+        assert!(ticks.windows(2).all(|w| w[1] - w[0] == 4), "{ticks:?}");
+    }
+
+    #[test]
+    fn a_page_that_stops_reading_does_not_make_the_worker_queue_without_end() {
+        let (d, spk) = fixtures::beeper(2, 1, 8);
+        let mut c = Client::new();
+        let mut h = host();
+        c.receive(ready(false));
+        c.load(&d, 1);
+        c.set_stream_probes(vec![StreamProbe {
+            path: vec![],
+            node: spk,
+        }]);
+        c.set_stream_sink(true);
+        c.set_rate(Rate::Unlimited);
+        let clk = clock();
+        for m in c.take_outgoing() {
+            h.push(m);
+        }
+        // Never acknowledged.
+        let mut batches = 0;
+        for _ in 0..300 {
+            h.run_batch(Duration::from_millis(1), &clk);
+            batches += h
+                .drain()
+                .iter()
+                .filter(|m| matches!(m, FromWorker::Stream(_)))
+                .count();
+        }
+        assert!(batches as u64 <= STREAM_WINDOW, "{batches}");
+        assert!(batches > 0);
     }
 
     #[test]

@@ -597,3 +597,43 @@ pub const LOOP_PROGRAM: [u64; 6] = {
         op(JMP, 1),
     ]
 };
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Speakers
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// A clock of `period` ticks (high for `duty`) into a 1-bit level
+/// speaker with a ring of `2^ring_bits` events. Returns the design and
+/// the speaker's node.
+pub fn beeper(period: u32, duty: u32, ring_bits: u8) -> (Design, crate::netlist::NodeId) {
+    let mut d = Design::new("beeper");
+    let r = d.root;
+    let mut b = d.builder(r);
+    let clk = b.clock(period, duty, 0);
+    let spk = b.speaker(
+        crate::netlist::SpeakerMode::Level,
+        1,
+        ring_bits,
+        &[Some(clk)],
+    );
+    (d, spk)
+}
+
+/// A 4-bit counter into a strobed 4-bit speaker, strobed every other
+/// tick: a sawtooth DAC.
+pub fn dac(ring_bits: u8) -> (Design, crate::netlist::NodeId) {
+    let mut d = Design::new("dac");
+    let r = d.root;
+    let mut b = d.builder(r);
+    let one = b.one();
+    let zero = b.zero(1);
+    let q = b.counter(4, one, zero);
+    let strobe = b.clock(2, 1, 0);
+    let spk = b.speaker(
+        crate::netlist::SpeakerMode::Strobe,
+        4,
+        ring_bits,
+        &[Some(q), Some(strobe)],
+    );
+    (d, spk)
+}

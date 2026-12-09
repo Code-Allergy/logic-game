@@ -483,6 +483,18 @@ impl<'a> Builder<'a> {
         )
     }
 
+    /// A speaker; `inputs` are its pins in order (see
+    /// [`super::SpeakerMode`]), `None` for unconnected. Returns the node.
+    pub fn speaker(
+        &mut self,
+        mode: super::SpeakerMode,
+        w: u8,
+        ring_bits: u8,
+        inputs: &[Option<NetId>],
+    ) -> NodeId {
+        self.node(NodeKind::Speaker { mode, w, ring_bits }, inputs)
+    }
+
     /// Add a state element with its inputs unconnected, for building
     /// feedback: use its output, then [`Self::connect`] its inputs later.
     /// Returns `(node, q)`.

@@ -26,7 +26,8 @@ use slotmap::SecondaryMap;
 use smallvec::{SmallVec, smallvec};
 
 use crate::netlist::{
-    CombDeps, DefId, Definition, Design, NetId, NodeId, NodeKind, ScreenMode, ValidationError, mask,
+    CombDeps, DefId, Definition, Design, NetId, NodeId, NodeKind, SPEAKER_TICK_BITS,
+    SPEAKER_TICK_SHIFT, ScreenMode, SpeakerMode, ValidationError, mask,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +67,9 @@ struct Inst {
     /// Pending screen clear (a Pixel screen's `clear`), applied at commit
     /// before the write.
     clears: SecondaryMap<NodeId, bool>,
+    /// A speaker's second pending write (its event count; the first is
+    /// the event itself).
+    writes2: SecondaryMap<NodeId, Option<(usize, u64, u64)>>,
     children: SecondaryMap<NodeId, Inst>,
     /// Inputs of the last settle this tick; a settle with the same inputs is
     /// a no-op. Cleared at commit.
@@ -83,6 +87,7 @@ impl Inst {
             mems: SecondaryMap::new(),
             writes: SecondaryMap::new(),
             clears: SecondaryMap::new(),
+            writes2: SecondaryMap::new(),
             children: SecondaryMap::new(),
             settled_with: None,
         };
@@ -122,6 +127,14 @@ impl Inst {
                         inst.next.insert(id, 0);
                     }
                 }
+                NodeKind::Speaker { ring_bits, .. } => {
+                    inst.mems.insert(id, vec![0u64; 2usize << ring_bits]);
+                    inst.writes.insert(id, None);
+                    inst.writes2.insert(id, None);
+                    // `prev | tick << 16`.
+                    inst.state.insert(id, 0);
+                    inst.next.insert(id, 0);
+                }
                 NodeKind::Instance(child) => {
                     inst.children.insert(id, Inst::new(design, *child));
                 }
@@ -145,6 +158,12 @@ impl Inst {
             }
         }
         for (id, w) in self.writes.iter_mut() {
+            if let Some((addr, data, mask)) = w.take() {
+                let word = &mut self.mems[id][addr];
+                *word = (*word & !mask) | (data & mask);
+            }
+        }
+        for (id, w) in self.writes2.iter_mut() {
             if let Some((addr, data, mask)) = w.take() {
                 let word = &mut self.mems[id][addr];
                 *word = (*word & !mask) | (data & mask);
@@ -424,7 +443,7 @@ fn eval(
         Ram2 { reads, .. } => (0..*reads as usize)
             .map(|k| inst.mems[id][i(3 + k) as usize])
             .collect(),
-        Screen { .. } => smallvec![],
+        Screen { .. } | Speaker { .. } => smallvec![],
         Instance(child) => {
             let child_inputs: Vec<u64> = (0..node.inputs.len()).map(i).collect();
             let child_def = &ctx.design.defs[*child];
@@ -513,6 +532,22 @@ fn compute_next(def: &Definition, inst: &mut Inst) {
                         x | y << (xb + 1)
                     }
                 }
+            }
+            NodeKind::Speaker { mode, w, ring_bits } => {
+                let st = inst.state[id];
+                let tick = st >> 16 & mask(SPEAKER_TICK_BITS);
+                let prev = st & mask(*w);
+                let (we, value, prev_next) = match mode {
+                    SpeakerMode::Level => (i(0) != prev, i(0), i(0)),
+                    SpeakerMode::Strobe => (i(1) != 0, i(0), 0),
+                };
+                let count_at = 1usize << ring_bits;
+                let count = inst.mems[id][count_at] & mask(32);
+                let slot = (count & mask(*ring_bits)) as usize;
+                let event = value | tick << SPEAKER_TICK_SHIFT;
+                inst.writes[id] = we.then_some((slot, event, u64::MAX));
+                inst.writes2[id] = we.then_some((count_at, (count + 1) & mask(32), u64::MAX));
+                prev_next | (((tick + 1) % (1u64 << SPEAKER_TICK_BITS)) << 16)
             }
             _ => continue,
         };

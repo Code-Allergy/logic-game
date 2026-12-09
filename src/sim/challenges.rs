@@ -72,6 +72,7 @@ pub const PRIMITIVE_TYPES: &[&str] = &[
     "Ram",
     "Ram2",
     "Screen",
+    "Speaker",
 ];
 
 pub(crate) fn parse_int(text: &str) -> Option<u64> {

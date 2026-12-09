@@ -2051,6 +2051,7 @@ mod tests {
             let config = SimulationConfig {
                 tick_rate: hz,
                 unlimited_tick_rate: false,
+                ..Default::default()
             };
             let rate = TickRate::of(&config);
             assert_eq!(rate, want, "{hz}");

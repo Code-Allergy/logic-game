@@ -77,6 +77,7 @@ pub fn family(kind: &GateKind) -> Family {
         | G::Output { .. }
         | G::Display { .. }
         | G::Screen { .. }
+        | G::Speaker { .. }
         | G::Clock { .. } => Family::Io,
         G::Delay { .. }
         | G::Register { .. }
@@ -281,6 +282,8 @@ pub enum Glyph {
     Xnor,
     Mux,
     Clock,
+    /// A loudspeaker: the cone and two sound waves.
+    Speaker,
     /// The clock notch on the enable pin of a register or latch.
     Notch,
 }
@@ -298,6 +301,7 @@ impl Glyph {
             G::Xnor { .. } => Glyph::Xnor,
             G::Mux { .. } => Glyph::Mux,
             G::Clock { .. } => Glyph::Clock,
+            G::Speaker { .. } => Glyph::Speaker,
             _ => return None,
         })
     }
@@ -418,6 +422,27 @@ impl Glyph {
                     w,
                     false,
                 ));
+            }
+            Glyph::Speaker => {
+                s.append(&Shape::stroke(
+                    &[
+                        v(-13.0, -4.0),
+                        v(-8.0, -4.0),
+                        v(-1.0, -10.0),
+                        v(-1.0, 10.0),
+                        v(-8.0, 4.0),
+                        v(-13.0, 4.0),
+                    ],
+                    w,
+                    true,
+                ));
+                for r in [6.0, 11.0] {
+                    s.append(&Shape::stroke(
+                        &arc(v(-1.0, 0.0), r, -0.8, 0.8, 8),
+                        w,
+                        false,
+                    ));
+                }
             }
             Glyph::Notch => {
                 s.append(&Shape::stroke(

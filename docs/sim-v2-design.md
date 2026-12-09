@@ -110,6 +110,7 @@ State (output depends on committed state; next state is computed at settle):
 | `Ram{addr_bits, w}` | addr, we(1), wdata → rdata | write at commit | `mem[addr]` (combinational read) |
 | `Ram2{addr_bits, w, reads, mask}` | waddr, we(1 or w), wdata, raddr0.. → rdata0.. | write at commit (`mask`: the bits set in `we`) | `rdata_k = mem[raddr_k]` (combinational read) |
 | `Screen{mode, x_bits, y_bits, w}` | per `mode`, below → (none) | write (and clear, beam) at commit | none; the host reads the memory |
+| `Speaker{mode, w, ring_bits}` | value(w) (`Level`), or value(w), strobe(1) (`Strobe`) → (none) | an event written at commit | none; the host reads the ring (`logi_sim::stream`) |
 
 A `Screen` (item 80) is a write-only memory of `2^(x_bits + y_bits)`
 words, pixel `(x, y)` at `y << x_bits | x`, starting all zero. `Pixel`:
@@ -120,6 +121,23 @@ state; at commit `vsync` sends the beam to `(0, 0)`, else `hsync` to
 `(0, y + 1)`, else `colour` is written at the beam if it is on the screen
 and the beam moves right. `x` stops one past the right edge and `y` one
 past the bottom; nothing is written there.
+
+A `Speaker` (`docs/console-audio-plan.md`, milestone 1) logs what its
+input is, for the host to turn into sound. Its memory is `2^(ring_bits +
+1)` words: a ring of events, `tick << 24 | value` (`value` has `w <= 16`
+bits; `tick` is the simulation's tick count while the value was on the pin,
+modulo 2^40), and, in the word after the ring, the number of events
+written, modulo 2^32. Event `n` is at word `n mod 2^ring_bits`, so a reader
+that saw `n0` and now sees `n1` finds the events `n0..n1` there while
+`n1 - n0 <= 2^ring_bits`. `Level` mode writes an event on every tick whose
+value differs from the previous tick's (the first tick compares with 0);
+`Strobe` mode on every tick `strobe` is 1. The event of a tick is
+committed at the start of the next tick. The node's one state word is
+`prev | tick << 16` (`prev` is 0 in `Strobe` mode). It is made of ordinary
+instructions (a `Copy` and two `RamWrite` commits), so the interpreter,
+both JITs, tick fusion, supersteps and specialization run it like a
+`Screen`; the reference interpreter has the same semantics, and the
+differential tests compare the rings.
 
 Combinational dependency edges for loop detection and ranking are: every
 input→output of a combinational node, `DLatch` en/d→q, `Ram`/`Rom`

@@ -34,6 +34,7 @@ fn bench_name() -> Option<String> {
         .map(str::to_string)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn web_bench_system(
     mut done: Local<bool>,
     mut frames: Local<u64>,

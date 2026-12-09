@@ -36,6 +36,7 @@ use crate::compile::func::MatchCache;
 use crate::compile::{CompileError, NodePath, Options, Program, compile_cached};
 use crate::netlist::{Design, NetId, NodeId};
 use crate::sim::{Sim, SimOptions, SpecBuilt, SpecRequest, SpecStats};
+use crate::stream::{SharedRecording, StreamProbe, StreamRing, StreamState};
 
 /// Tick pacing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -189,6 +190,8 @@ pub struct EngineCore {
     /// build has not come back: the `Sim` asks again after a plan window,
     /// but one plan build (seconds) at a time is all that is wanted.
     plan_inflight: bool,
+    /// The speakers read out after every run (see [`crate::stream`]).
+    streams: StreamState,
 }
 
 /// A specialization build to run off the tick loop: `request` was made by
@@ -249,6 +252,7 @@ impl EngineCore {
             spec_queue: VecDeque::new(),
             spec_inflight: 0,
             plan_inflight: false,
+            streams: StreamState::default(),
         }
     }
 
@@ -288,6 +292,50 @@ impl EngineCore {
         if rate != self.rate {
             self.rate = rate;
             self.anchor = None;
+            self.publish_follow_rate();
+        }
+    }
+
+    /// Speakers (see [`crate::stream`]) to read out after every run, in
+    /// stream order. They are found again in every program installed.
+    pub fn set_stream_probes(&mut self, probes: Vec<StreamProbe>) {
+        self.streams.set_probes(probes, self.sim.as_ref());
+    }
+
+    /// Where the speakers' events go; `None` stops them. The rate the
+    /// simulation is paced at is published in the ring
+    /// ([`StreamRing::follow_hz`]).
+    pub fn set_stream_sink(&mut self, sink: Option<Arc<StreamRing>>) {
+        self.streams.set_sink(sink);
+        self.publish_follow_rate();
+        if let Some(sim) = &self.sim {
+            self.streams.resolve(Some(sim));
+            self.streams.restart(sim);
+        }
+    }
+
+    /// Record the speakers' events for the next `ticks` ticks into
+    /// `recording` (see [`crate::stream::Recording`]); the recording is
+    /// reset, and starts at the tick the simulation is at. `None` stops.
+    /// Run the simulation as fast as it goes while recording.
+    pub fn set_stream_recorder(&mut self, recording: Option<(SharedRecording, u64)>) {
+        let start = self.tick_count();
+        let has_sim = self.sim.is_some();
+        self.streams
+            .set_recorder(recording.map(|(rec, ticks)| (rec, start, ticks)));
+        // No program, or no speaker in it: nothing will ever be recorded.
+        if has_sim && !self.streams.probes().is_empty() {
+            return;
+        }
+        self.streams.break_recording();
+    }
+
+    fn publish_follow_rate(&self) {
+        if let Some(sink) = self.streams.sink() {
+            sink.set_follow_hz(match self.rate {
+                Rate::Hz(hz) => hz,
+                _ => 0.0,
+            });
         }
     }
 
@@ -301,7 +349,10 @@ impl EngineCore {
     /// dropped; the rate is unchanged. No-op before the first load.
     pub fn reset(&mut self) {
         if let Some(sim) = &mut self.sim {
+            // The speakers' last events go out before time restarts.
+            self.streams.drain(sim);
             sim.reset();
+            self.streams.restart(sim);
             self.waves.clear();
             self.pending_steps = 0;
             self.anchor = None;
@@ -468,6 +519,10 @@ impl EngineCore {
         };
         self.sim = Some(sim);
         self.revision = revision;
+        if let Some(sim) = &self.sim {
+            self.streams.resolve(Some(sim));
+            self.streams.restart(sim);
+        }
         // Builds in flight were for the old program (their results are
         // dropped by revision, and refused by the `Sim` anyway).
         self.spec_queue.clear();
@@ -672,7 +727,12 @@ impl EngineCore {
         let target = budget / CHUNK_SHARE;
         let mut ran = 0;
         while ran < max {
-            let n = self.chunk.min(max - ran);
+            // A speaker's ring holds a chunk's events (one a tick at most).
+            let n = self
+                .chunk
+                .min(max - ran)
+                .min(self.streams.chunk_limit())
+                .max(1);
             let t = clock();
             if self.waves.active() {
                 // Watched nets: read after every tick, in bodies that settle
@@ -683,6 +743,10 @@ impl EngineCore {
                 });
             } else {
                 sim.run(n);
+            }
+            // Nothing when there is no speaker: an empty list.
+            if self.streams.active() {
+                self.streams.drain(sim);
             }
             ran += n;
             let now = clock();
@@ -936,6 +1000,9 @@ mod threaded {
         Reset,
         SetProbes(Vec<Probe>),
         SetMemProbes(Vec<MemProbe>),
+        SetStreamProbes(Vec<StreamProbe>),
+        SetStreamSink(Option<Arc<StreamRing>>),
+        SetStreamRecorder(Option<(SharedRecording, u64)>),
         SetWatches(Vec<Watch>),
         ClearWaves,
         RequestMems,
@@ -1185,6 +1252,24 @@ mod threaded {
         pub fn set_mem_probes(&self, probes: Vec<MemProbe>) {
             let _ = self.tx.send(Msg::SetMemProbes(probes));
         }
+
+        /// Speakers to read out after every run (see
+        /// [`EngineCore::set_stream_probes`]).
+        pub fn set_stream_probes(&self, probes: Vec<StreamProbe>) {
+            let _ = self.tx.send(Msg::SetStreamProbes(probes));
+        }
+
+        /// Where the speakers' events go (see
+        /// [`EngineCore::set_stream_sink`]).
+        pub fn set_stream_sink(&self, sink: Option<Arc<StreamRing>>) {
+            let _ = self.tx.send(Msg::SetStreamSink(sink));
+        }
+
+        /// Record the speakers' events (see
+        /// [`EngineCore::set_stream_recorder`]).
+        pub fn set_stream_recorder(&self, recording: Option<(SharedRecording, u64)>) {
+            let _ = self.tx.send(Msg::SetStreamRecorder(recording));
+        }
         /// Ask for fresh copies of the probed memories (once per drawn
         /// frame); they are in a frame published soon after, also while
         /// paused.
@@ -1278,6 +1363,9 @@ mod threaded {
                 Msg::Reset => core.reset(),
                 Msg::SetProbes(p) => core.set_probes(p),
                 Msg::SetMemProbes(p) => core.set_mem_probes(p),
+                Msg::SetStreamProbes(p) => core.set_stream_probes(p),
+                Msg::SetStreamSink(k) => core.set_stream_sink(k),
+                Msg::SetStreamRecorder(r) => core.set_stream_recorder(r),
                 Msg::SetWatches(w) => core.set_watches(w),
                 Msg::ClearWaves => core.clear_waves(),
                 Msg::RequestMems => core.request_mems(),

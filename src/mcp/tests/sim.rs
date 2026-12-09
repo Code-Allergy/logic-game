@@ -1325,3 +1325,109 @@ fn a_pin_past_the_256th_is_refused_not_wrapped() {
         );
     }
 }
+
+/// `record_audio`: a circuit's speakers, run from power-on and written as
+/// a WAV, with what the sound measures.
+#[test]
+fn record_audio_writes_the_tune_of_a_circuit_and_says_what_it_measures() {
+    let dir = scratch("record_audio");
+    let mut s = Session::new(WorkspaceStore::in_dir(&dir));
+    s.workspace_tool("open_demo", Some("music_box"), false)
+        .unwrap();
+    let out = dir.join("tune.wav");
+    // Four notes: a second of simulated time at the speaker's 400 kHz.
+    let text = s
+        .record_audio_tool(None, Some(1.0), None, None, &out)
+        .unwrap();
+    assert!(
+        text.contains("recorded 400000 ticks (1.000 s at 400000 Hz) of 1 speaker"),
+        "{text}"
+    );
+    assert!(text.contains("speaker 0: 1 bit, "), "{text}");
+    assert!(text.contains("dc offset"), "{text}");
+    // E4 (329.6 Hz), F4 (349.2 Hz), G4 (392 Hz): the strongest line of the
+    // middle of the recording is one of the tune's.
+    assert!(text.contains("middle: strongest"), "{text}");
+    let bytes = std::fs::read(&out).unwrap();
+    let pcm = crate::audio::wav::decode(&bytes).unwrap();
+    assert_eq!((pcm.channels, pcm.sample_rate), (2, 44_100));
+    assert_eq!(pcm.frames(), 44_100);
+    assert!(pcm.samples.iter().any(|v| v.abs() > 0.2));
+    // The same call again writes the same file: the render is
+    // deterministic.
+    let again = dir.join("again.wav");
+    s.record_audio_tool(None, None, Some(400_000), None, &again)
+        .unwrap();
+    assert_eq!(std::fs::read(&again).unwrap(), bytes);
+    // A circuit with no speaker, no length and nonsense are refused.
+    let mut empty = Session::new(WorkspaceStore::in_dir(&dir));
+    empty.workspace_tool("new", Some("silent"), false).unwrap();
+    let e = empty
+        .record_audio_tool(None, Some(1.0), None, None, &out)
+        .unwrap_err();
+    assert!(e.contains("no speaker"), "{e}");
+    let e = s
+        .record_audio_tool(None, None, None, None, &out)
+        .unwrap_err();
+    assert!(e.contains("seconds, or ticks"), "{e}");
+    let e = s
+        .record_audio_tool(None, Some(-1.0), None, None, &out)
+        .unwrap_err();
+    assert!(e.contains("above 0"), "{e}");
+    let e = s
+        .record_audio_tool(None, Some(1.0), None, Some(0.0), &out)
+        .unwrap_err();
+    assert!(e.contains("tick_rate"), "{e}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A speaker that writes an event every tick loses none of them to its
+/// ring, however long the run: the recorder reads between chunks no longer
+/// than the ring; and a recording of more than two minutes is refused
+/// before anything runs.
+#[test]
+fn record_audio_loses_no_events_and_refuses_hours() {
+    let (ws, _) = edit(
+        &empty(),
+        json!({"ops": [
+            {"add": [
+                {"name": "clk", "type": "Clock", "period": 2, "duty": 1, "phase": 0},
+                {"name": "spk", "type": "Speaker", "clock": 44100}
+            ]},
+            {"wire": [["clk", "spk"]]}
+        ]}),
+    );
+    let mut rig = Rig::of(ws).unwrap();
+    let sites = rig.speakers();
+    assert_eq!(sites.len(), 1);
+    // 300 000 ticks, an edge on each: far more than the ring's 16 384.
+    let rec = rig.record_speakers(&sites, 300_000);
+    assert_eq!(rec.lost, 0);
+    assert_eq!(rec.events.len(), 300_000);
+    assert!(rec.events.windows(2).all(|w| w[1].1 == w[0].1 + 1));
+
+    let dir = scratch("record_audio_long");
+    let mut s = Session::new(WorkspaceStore::in_dir(&dir));
+    s.workspace_tool("open_demo", Some("music_box"), false)
+        .unwrap();
+    let e = s
+        .record_audio_tool(None, Some(3600.0), None, None, &dir.join("long.wav"))
+        .unwrap_err();
+    assert!(e.contains("at most 120 s"), "{e}");
+    let e = s
+        .record_audio_tool(
+            None,
+            None,
+            Some(400_000_000 * 2),
+            None,
+            &dir.join("long.wav"),
+        )
+        .unwrap_err();
+    assert!(e.contains("at most 120 s"), "{e}");
+    // A folder that is not there yet is made.
+    let nested = dir.join("a").join("b").join("tune.wav");
+    s.record_audio_tool(None, None, Some(40_000), None, &nested)
+        .unwrap();
+    assert!(nested.exists());
+    let _ = std::fs::remove_dir_all(dir);
+}

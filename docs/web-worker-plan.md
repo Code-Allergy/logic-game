@@ -385,6 +385,10 @@ driven inputs across `install`; this is a test, not new code).
 
 ### 4.6 Audio samples (Speaker events)
 
+*Built (protocol 3), as `Stream` batches rather than `Samples`: see
+`docs/audio.md`, "Speakers through the web worker". The text below is the
+plan it followed.*
+
 `docs/console-audio-plan.md` (branch `claude/console-audio-plan`) has the
 `Speaker` primitive log `(tick, value)` events into a ring inside the
 simulation, drained by the engine after each chunk into an SPSC ring that
