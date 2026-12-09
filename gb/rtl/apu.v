@@ -14,114 +14,154 @@
 // is on contributes 2 * level - 15, in 1/15 units; one whose DAC is off,
 // nothing.
 
+// Each channel keeps its state in two or three words and works out their
+// next values in a combinational block that walks the events in order
+// (the model's order: the frame sequencer's, the timer's, the CPU's), then
+// loads them all on one enable: the channel's clock when something can
+// change (it plays, or an event or a write falls on it). Idle channels cost
+// the simulator almost nothing: one region guarded by one condition.
+
 // Pulse channel 1 (with the sweep) and 2 (`has_sweep` 0).
 module gb_pulse (input clk, input ce, input power, input has_sweep,
                  input len_clk, input env_clk, input sw_clk, input next_odd,
                  input [7:0] d, input w0, input w1, input w2, input w3, input w4,
-                 output reg [6:0] nr0, output reg [7:0] nr1, output reg [7:0] nr2,
-                 output reg [7:0] nr3, output reg [7:0] nr4, output reg on,
+                 output [6:0] nr0, output [7:0] nr1, output [7:0] nr2,
+                 output [7:0] nr3, output [7:0] nr4, output on,
                  output [3:0] lvl, output dac_on);
-  reg [6:0] length;
-  reg [11:0] timer;
-  reg [2:0] pos;
-  reg [3:0] vol;
-  reg [3:0] env_timer;
-  reg [10:0] shadow;
-  reg [3:0] sw_timer;
-  reg sw_on, neg_used, was_len, was_on, was_neg;
-  reg [11:0] sw_new, sw_delta;
+  reg [34:0] cfg;          // {nr0, nr1, nr2, nr3, {length enable, frequency high bits}}
+  reg [47:0] run;          // {on, length, timer, pos, vol, env_timer, shadow, sw_timer, sw_on, neg_used}
+  wire [6:0] r0 = cfg[34:28];
+  wire [7:0] r1 = cfg[27:20];
+  wire [7:0] r2 = cfg[19:12];
+  wire [7:0] r3 = cfg[11:4];
+  wire [3:0] r4 = cfg[3:0];
+  wire r_on = run[47];
+  wire [6:0] r_len = run[46:40];
+  wire [11:0] r_timer = run[39:28];
+  wire [2:0] r_pos = run[27:25];
+  wire [3:0] r_vol = run[24:21];
+  wire [3:0] r_env = run[20:17];
+  wire [10:0] r_shadow = run[16:6];
+  wire [3:0] r_swt = run[5:2];
+  wire r_swon = run[1];
+  wire r_neg = run[0];
+  assign nr0 = r0; assign nr1 = r1; assign nr2 = r2; assign nr3 = r3;
+  assign nr4 = {1'b0, r4[3], 3'd0, r4[2:0]};
+  assign on = r_on;
+  assign dac_on = r2[7:3] != 5'd0;
   reg [7:0] pat;
-  wire [10:0] freq = {nr4[2:0], nr3};
-  assign dac_on = nr2[7:3] != 5'd0;
-  always @* case (nr1[7:6])
+  always @* case (r1[7:6])
     2'd0: pat = 8'b00000001;
     2'd1: pat = 8'b10000001;
     2'd2: pat = 8'b10000111;
     default: pat = 8'b01111110;
   endcase
-  assign lvl = (on & pat[3'd7 - pos]) ? vol : 4'd0;
+  assign lvl = (r_on & pat[3'd7 - r_pos]) ? r_vol : 4'd0;
+  // The next state.
+  reg [6:0] n0, n_len;
+  reg [7:0] n1, n2, n3;
+  reg [3:0] n4, n_vol, n_env, n_swt;
+  reg [11:0] n_timer, sw_new, sw_delta;
+  reg [10:0] n_shadow;
+  reg [2:0] n_pos;
+  reg n_on, n_swon, n_neg, was_len, was_on, was_neg;
   task sweep_calc;
     begin
-      sw_delta = {1'b0, shadow} >> nr0[2:0];
-      if (nr0[3]) begin neg_used = 1'b1; sw_new = {1'b0, shadow} - sw_delta; end
-      else sw_new = {1'b0, shadow} + sw_delta;
-      if (sw_new > 12'd2047) on = 1'b0;
+      sw_delta = {1'b0, n_shadow} >> n0[2:0];
+      if (n0[3]) begin n_neg = 1'b1; sw_new = {1'b0, n_shadow} - sw_delta; end
+      else sw_new = {1'b0, n_shadow} + sw_delta;
+      if (sw_new > 12'd2047) n_on = 1'b0;
     end
   endtask
-  always @(posedge clk) if (ce) begin
-    if (~power) begin
-      nr0 = 7'd0; nr1 = 8'd0; nr2 = 8'd0; nr3 = 8'd0; nr4 = 8'd0; on = 1'b0;
-      timer = 12'd0; pos = 3'd0; vol = 4'd0; env_timer = 4'd0; shadow = 11'd0;
-      sw_timer = 4'd0; sw_on = 1'b0; neg_used = 1'b0;
-      if (w1) length = 7'd64 - {1'b0, d[5:0]};                 // the DMG takes lengths while off
-    end else begin
+  wire wev = ~power | w0 | w1 | w2 | w3 | w4;
+  always @* begin
+    n0 = r0; n1 = r1; n2 = r2; n3 = r3; n4 = r4;
+    n_on = r_on; n_len = r_len; n_timer = r_timer; n_pos = r_pos; n_vol = r_vol; n_env = r_env;
+    n_shadow = r_shadow; n_swt = r_swt; n_swon = r_swon; n_neg = r_neg;
+    sw_new = 12'd0; sw_delta = 12'd0; was_len = 1'b0; was_on = 1'b0; was_neg = 1'b0;
+    if (power) begin
       // The frame sequencer's events.
-      if (len_clk & nr4[6] & (length != 7'd0)) begin
-        length = length - 7'd1;
-        if (length == 7'd0) on = 1'b0;
+      if (len_clk & n4[3] & (n_len != 7'd0)) begin
+        n_len = n_len - 7'd1;
+        if (n_len == 7'd0) n_on = 1'b0;
       end
-      if (sw_clk & has_sweep & sw_on) begin
-        sw_timer = sw_timer - 4'd1;
-        if (sw_timer == 4'd0) begin
-          sw_timer = (nr0[6:4] != 3'd0) ? {1'b0, nr0[6:4]} : 4'd8;
-          if (nr0[6:4] != 3'd0) begin
+      if (sw_clk & has_sweep & n_swon) begin
+        n_swt = n_swt - 4'd1;
+        if (n_swt == 4'd0) begin
+          n_swt = (n0[6:4] != 3'd0) ? {1'b0, n0[6:4]} : 4'd8;
+          if (n0[6:4] != 3'd0) begin
             sweep_calc;
-            if (sw_new <= 12'd2047 && nr0[2:0] != 3'd0) begin
-              shadow = sw_new[10:0]; nr3 = sw_new[7:0]; nr4[2:0] = sw_new[10:8];
+            if (sw_new <= 12'd2047 && n0[2:0] != 3'd0) begin
+              n_shadow = sw_new[10:0]; n3 = sw_new[7:0]; n4[2:0] = sw_new[10:8];
               sweep_calc;
             end
           end
         end
       end
-      if (env_clk & on & (nr2[2:0] != 3'd0)) begin
-        env_timer = env_timer - 4'd1;
-        if (env_timer == 4'd0) begin
-          env_timer = {1'b0, nr2[2:0]};
-          if (nr2[3] & (vol != 4'd15)) vol = vol + 4'd1;
-          else if (~nr2[3] & (vol != 4'd0)) vol = vol - 4'd1;
+      if (env_clk & n_on & (n2[2:0] != 3'd0)) begin
+        n_env = n_env - 4'd1;
+        if (n_env == 4'd0) begin
+          n_env = {1'b0, n2[2:0]};
+          if (n2[3] & (n_vol != 4'd15)) n_vol = n_vol + 4'd1;
+          else if (~n2[3] & (n_vol != 4'd0)) n_vol = n_vol - 4'd1;
         end
       end
       // The timer.
-      if (on) begin
-        timer = timer - 12'd1;
-        if (timer == 12'd0) begin timer = 12'd2048 - {1'b0, freq}; pos = pos + 3'd1; end
+      if (n_on) begin
+        n_timer = n_timer - 12'd1;
+        if (n_timer == 12'd0) begin n_timer = 12'd2048 - {1'b0, n4[2:0], n3}; n_pos = n_pos + 3'd1; end
       end
-      // The CPU's write.
-      if (w0) begin
-        was_neg = nr0[3]; nr0 = d[6:0];
-        if (neg_used & was_neg & ~d[3]) on = 1'b0;
-      end
-      if (w1) begin nr1 = d; length = 7'd64 - {1'b0, d[5:0]}; end
-      if (w2) begin nr2 = d; if (d[7:3] == 5'd0) on = 1'b0; end
-      if (w3) nr3 = d;
-      if (w4) begin
-        was_len = nr4[6];
-        nr4 = {1'b0, d[6], 3'd0, d[2:0]};
-        if (~was_len & d[6] & next_odd & (length != 7'd0)) begin
-          length = length - 7'd1;
-          if (length == 7'd0 & ~d[7]) on = 1'b0;
+    end
+    // The CPU's write (and what the APU being off does).
+    if (wev) begin
+      if (~power) begin
+        n0 = 7'd0; n1 = 8'd0; n2 = 8'd0; n3 = 8'd0; n4 = 4'd0; n_on = 1'b0;
+        n_timer = 12'd0; n_pos = 3'd0; n_vol = 4'd0; n_env = 4'd0; n_shadow = 11'd0;
+        n_swt = 4'd0; n_swon = 1'b0; n_neg = 1'b0;
+        if (w1) n_len = 7'd64 - {1'b0, d[5:0]};                  // the DMG takes lengths while off
+      end else begin
+        if (w0) begin
+          was_neg = n0[3]; n0 = d[6:0];
+          if (n_neg & was_neg & ~d[3]) n_on = 1'b0;
         end
-        if (d[7]) begin
-          if (length == 7'd0) begin
-            length = 7'd64;
-            if (d[6] & next_odd) length = 7'd63;
+        if (w1) begin n1 = d; n_len = 7'd64 - {1'b0, d[5:0]}; end
+        if (w2) begin n2 = d; if (d[7:3] == 5'd0) n_on = 1'b0; end
+        if (w3) n3 = d;
+        if (w4) begin
+          was_len = n4[3];
+          n4 = {d[6], d[2:0]};
+          if (~was_len & d[6] & next_odd & (n_len != 7'd0)) begin
+            n_len = n_len - 7'd1;
+            if (n_len == 7'd0 & ~d[7]) n_on = 1'b0;
           end
-          was_on = on;
-          on = dac_on;
-          timer = 12'd2048 - {1'b0, nr4[2:0], nr3};
-          if (~was_on) pos = 3'd0;
-          vol = nr2[7:4];
-          env_timer = (nr2[2:0] != 3'd0) ? {1'b0, nr2[2:0]} : 4'd8;
-          if (has_sweep) begin
-            shadow = {nr4[2:0], nr3};
-            sw_timer = (nr0[6:4] != 3'd0) ? {1'b0, nr0[6:4]} : 4'd8;
-            sw_on = (nr0[6:4] != 3'd0) | (nr0[2:0] != 3'd0);
-            neg_used = 1'b0;
-            if (nr0[2:0] != 3'd0) sweep_calc;
+          if (d[7]) begin
+            if (n_len == 7'd0) begin
+              n_len = 7'd64;
+              if (d[6] & next_odd) n_len = 7'd63;
+            end
+            was_on = n_on;
+            n_on = n2[7:3] != 5'd0;
+            n_timer = 12'd2048 - {1'b0, n4[2:0], n3};
+            if (~was_on) n_pos = 3'd0;
+            n_vol = n2[7:4];
+            n_env = (n2[2:0] != 3'd0) ? {1'b0, n2[2:0]} : 4'd8;
+            if (has_sweep) begin
+              n_shadow = {n4[2:0], n3};
+              n_swt = (n0[6:4] != 3'd0) ? {1'b0, n0[6:4]} : 4'd8;
+              n_swon = (n0[6:4] != 3'd0) | (n0[2:0] != 3'd0);
+              n_neg = 1'b0;
+              if (n0[2:0] != 3'd0) sweep_calc;
+            end
           end
         end
       end
     end
+  end
+  // One enable for all of it: the channel plays, or something happens to it.
+  wire act = ce & (r_on | len_clk | env_clk | sw_clk | wev);
+  always @(posedge clk) if (act) begin
+    cfg <= {n0, n1, n2, n3, n4};
+    run <= {n_on, n_len, n_timer, n_pos, n_vol, n_env, n_shadow, n_swt, n_swon, n_neg};
   end
 endmodule
 
@@ -131,26 +171,37 @@ module gb_wave (input clk, input ce, input half, input power,
                 input len_clk, input next_odd,
                 input [7:0] d, input w0, input w1, input w2, input w3, input w4,
                 input ram_we, input [3:0] ram_a,
-                output reg [7:0] nr0, output reg [7:0] nr1, output reg [7:0] nr2,
-                output reg [7:0] nr3, output reg [7:0] nr4, output reg on,
+                output [7:0] nr0, output [7:0] nr1, output [7:0] nr2,
+                output [7:0] nr3, output [7:0] nr4, output on,
                 output [3:0] lvl, output dac_on, output [7:0] ram_q);
-  reg [8:0] length;
-  reg [11:0] timer;
-  reg [4:0] pos;
-  reg [3:0] buf_;
-  reg just_read, was_len;
-  reg [4:0] ci;
+  reg [14:0] cfg;          // {dac, volume code, nr3, {length enable, frequency high bits}}
+  reg [31:0] run;          // {on, length, timer, pos, sample, just_read}
+  wire r_dac = cfg[14];
+  wire [1:0] r_code = cfg[13:12];
+  wire [7:0] r3 = cfg[11:4];
+  wire [3:0] r4 = cfg[3:0];
+  wire r_on = run[31];
+  wire [8:0] r_len = run[30:22];
+  wire [11:0] r_timer = run[21:10];
+  wire [4:0] r_pos = run[9:5];
+  wire [3:0] r_buf = run[4:1];
+  wire r_just = run[0];
+  assign nr0 = {r_dac, 7'd0};
+  assign nr1 = 8'd0;
+  assign nr2 = {1'b0, r_code, 5'd0};
+  assign nr3 = r3;
+  assign nr4 = {1'b0, r4[3], 3'd0, r4[2:0]};
+  assign on = r_on;
+  assign dac_on = r_dac;
+  assign lvl = (r_on & (r_code != 2'd0)) ? (r_buf >> (r_code - 2'd1)) : 4'd0;
   // The 16 bytes of wave RAM.
   reg [7:0] b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15;
-  wire [10:0] freq = {nr4[2:0], nr3};
-  assign dac_on = nr0[7];
-  assign lvl = (on & (nr2[6:5] != 2'd0)) ? (buf_ >> (nr2[6:5] - 2'd1)) : 4'd0;
   // One read port: while the channel plays, the byte its next step reads,
   // and the CPU sees it only on the step that reads it ($FF otherwise);
   // when it is off, the byte the CPU asks for.
-  wire will_read = on & (timer == 12'd1);
-  wire [4:0] next_pos = pos + 5'd1;
-  wire [3:0] ra = on ? next_pos[4:1] : ram_a;
+  wire will_read = r_on & (r_timer == 12'd1);
+  wire [4:0] next_pos = r_pos + 5'd1;
+  wire [3:0] ra = r_on ? next_pos[4:1] : ram_a;
   reg [7:0] rbyte;
   always @* case (ra)
     4'd0: rbyte = b0;   4'd1: rbyte = b1;   4'd2: rbyte = b2;   4'd3: rbyte = b3;
@@ -158,77 +209,106 @@ module gb_wave (input clk, input ce, input half, input power,
     4'd8: rbyte = b8;   4'd9: rbyte = b9;   4'd10: rbyte = b10; 4'd11: rbyte = b11;
     4'd12: rbyte = b12; 4'd13: rbyte = b13; 4'd14: rbyte = b14; default: rbyte = b15;
   endcase
-  assign ram_q = (~on | will_read) ? rbyte : 8'hFF;
-  always @(posedge clk) if (ce | half) begin
-    if (~power) begin
-      if (ce) begin
-        nr0 = 8'd0; nr1 = 8'd0; nr2 = 8'd0; nr3 = 8'd0; nr4 = 8'd0; on = 1'b0;
-        timer = 12'd0; pos = 5'd0; buf_ = 4'd0; just_read = 1'b0;
-        if (w1) length = 9'd256 - {1'b0, d};
-      end
-    end else begin
-      just_read = 1'b0;
-      if (on) begin
-        timer = timer - 12'd1;
-        if (timer == 12'd0) begin
-          timer = 12'd2048 - {1'b0, freq};
-          pos = next_pos;
-          buf_ = pos[0] ? rbyte[3:0] : rbyte[7:4];
-          just_read = 1'b1;
-        end
-      end
-      if (ce) begin
-        if (len_clk & nr4[6] & (length != 9'd0)) begin
-          length = length - 9'd1;
-          if (length == 9'd0) on = 1'b0;
-        end
-        if (w0) begin nr0 = {d[7], 7'd0}; if (~d[7]) on = 1'b0; end
-        if (w1) begin nr1 = d; length = 9'd256 - {1'b0, d}; end
-        if (w2) nr2 = {1'b0, d[6:5], 5'd0};
-        if (w3) nr3 = d;
-        if (w4) begin
-          was_len = nr4[6];
-          nr4 = {1'b0, d[6], 3'd0, d[2:0]};
-          if (~was_len & d[6] & next_odd & (length != 9'd0)) begin
-            length = length - 9'd1;
-            if (length == 9'd0 & ~d[7]) on = 1'b0;
-          end
-          if (d[7]) begin
-            if (on & (timer == 12'd1)) begin
-              // The DMG's retrigger bug, when the next half cycle would
-              // read a sample: the byte it reads (`rbyte`), or the four
-              // bytes around it, overwrite the first ones.
-              ci = pos + 5'd1;                         // the byte index is ci[4:1]
-              if (ci[4:3] == 2'd0) case (ci[2:1])
-                2'd1: b0 = b1;
-                2'd2: b0 = b2;
-                2'd3: b0 = b3;
-                default: b0 = b0;
-              endcase else case (ci[4:3])
-                2'd1: begin b0 = b4;  b1 = b5;  b2 = b6;  b3 = b7;  end
-                2'd2: begin b0 = b8;  b1 = b9;  b2 = b10; b3 = b11; end
-                default: begin b0 = b12; b1 = b13; b2 = b14; b3 = b15; end
-              endcase
-            end
-            if (length == 9'd0) begin
-              length = 9'd256;
-              if (d[6] & next_odd) length = 9'd255;
-            end
-            on = dac_on;
-            timer = 12'd2048 - {1'b0, nr4[2:0], nr3} + 12'd3;
-            pos = 5'd0;
-          end
+  assign ram_q = (~r_on | will_read) ? rbyte : 8'hFF;
+  // The next state: the step (on `ce` and `half`, while it plays), then
+  // on `ce` the frame sequencer's length clock, the CPU's register writes
+  // and its wave RAM writes.
+  reg n_dac, n_on, n_just, was_len;
+  reg [1:0] n_code;
+  reg [7:0] n3;
+  reg [3:0] n4, n_buf;
+  reg [8:0] n_len;
+  reg [11:0] n_timer;
+  reg [4:0] n_pos, ci;
+  reg [7:0] m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15;
+  wire wev = ~power | w0 | w1 | w2 | w3 | w4;
+  always @* begin
+    n_dac = r_dac; n_code = r_code; n3 = r3; n4 = r4;
+    n_on = r_on; n_len = r_len; n_timer = r_timer; n_pos = r_pos; n_buf = r_buf; n_just = r_just;
+    was_len = 1'b0; ci = 5'd0;
+    m0 = b0; m1 = b1; m2 = b2; m3 = b3; m4 = b4; m5 = b5; m6 = b6; m7 = b7;
+    m8 = b8; m9 = b9; m10 = b10; m11 = b11; m12 = b12; m13 = b13; m14 = b14; m15 = b15;
+    if (power) begin
+      n_just = 1'b0;
+      if (n_on) begin
+        n_timer = n_timer - 12'd1;
+        if (n_timer == 12'd0) begin
+          n_timer = 12'd2048 - {1'b0, n4[2:0], n3};
+          n_pos = next_pos;
+          n_buf = n_pos[0] ? rbyte[3:0] : rbyte[7:4];
+          n_just = 1'b1;
         end
       end
     end
-    // Wave RAM, written by the CPU: the byte asked for while off, the byte
-    // the channel has just read while it plays (nowhere on the other steps).
-    if (ce & ram_we & (~on | just_read)) case (on ? pos[4:1] : ram_a)
-      4'd0: b0 = d;   4'd1: b1 = d;   4'd2: b2 = d;   4'd3: b3 = d;
-      4'd4: b4 = d;   4'd5: b5 = d;   4'd6: b6 = d;   4'd7: b7 = d;
-      4'd8: b8 = d;   4'd9: b9 = d;   4'd10: b10 = d; 4'd11: b11 = d;
-      4'd12: b12 = d; 4'd13: b13 = d; 4'd14: b14 = d; default: b15 = d;
-    endcase
+    if (ce) begin
+      if (power & len_clk & n4[3] & (n_len != 9'd0)) begin
+        n_len = n_len - 9'd1;
+        if (n_len == 9'd0) n_on = 1'b0;
+      end
+      if (wev) begin
+        if (~power) begin
+          n_dac = 1'b0; n_code = 2'd0; n3 = 8'd0; n4 = 4'd0; n_on = 1'b0;
+          n_timer = 12'd0; n_pos = 5'd0; n_buf = 4'd0; n_just = 1'b0;
+          if (w1) n_len = 9'd256 - {1'b0, d};
+        end else begin
+          if (w0) begin n_dac = d[7]; if (~d[7]) n_on = 1'b0; end
+          if (w1) n_len = 9'd256 - {1'b0, d};
+          if (w2) n_code = d[6:5];
+          if (w3) n3 = d;
+          if (w4) begin
+            was_len = n4[3];
+            n4 = {d[6], d[2:0]};
+            if (~was_len & d[6] & next_odd & (n_len != 9'd0)) begin
+              n_len = n_len - 9'd1;
+              if (n_len == 9'd0 & ~d[7]) n_on = 1'b0;
+            end
+            if (d[7]) begin
+              if (n_on & (n_timer == 12'd1)) begin
+                // The DMG's retrigger bug, when the next half cycle would
+                // read a sample: the byte it reads, or the four bytes
+                // around it, overwrite the first ones.
+                ci = n_pos + 5'd1;                         // the byte index is ci[4:1]
+                if (ci[4:3] == 2'd0) case (ci[2:1])
+                  2'd1: m0 = m1;
+                  2'd2: m0 = m2;
+                  2'd3: m0 = m3;
+                  default: m0 = m0;
+                endcase else case (ci[4:3])
+                  2'd1: begin m0 = m4;  m1 = m5;  m2 = m6;  m3 = m7;  end
+                  2'd2: begin m0 = m8;  m1 = m9;  m2 = m10; m3 = m11; end
+                  default: begin m0 = m12; m1 = m13; m2 = m14; m3 = m15; end
+                endcase
+              end
+              if (n_len == 9'd0) begin
+                n_len = 9'd256;
+                if (d[6] & next_odd) n_len = 9'd255;
+              end
+              n_on = n_dac;
+              n_timer = 12'd2048 - {1'b0, n4[2:0], n3} + 12'd3;
+              n_pos = 5'd0;
+            end
+          end
+        end
+      end
+      // Wave RAM, written by the CPU: the byte asked for while off, the byte
+      // the channel has just read while it plays (nowhere on the other steps).
+      if (ram_we & (~n_on | n_just)) case (n_on ? n_pos[4:1] : ram_a)
+        4'd0: m0 = d;   4'd1: m1 = d;   4'd2: m2 = d;   4'd3: m3 = d;
+        4'd4: m4 = d;   4'd5: m5 = d;   4'd6: m6 = d;   4'd7: m7 = d;
+        4'd8: m8 = d;   4'd9: m9 = d;   4'd10: m10 = d; 4'd11: m11 = d;
+        4'd12: m12 = d; 4'd13: m13 = d; 4'd14: m14 = d; default: m15 = d;
+      endcase
+    end
+  end
+  wire act = (ce | half) & (r_on | (ce & (len_clk | wev)));
+  always @(posedge clk) if (act) begin
+    cfg <= {n_dac, n_code, n3, n4};
+    run <= {n_on, n_len, n_timer, n_pos, n_buf, n_just};
+  end
+  wire ram_act = ce & (ram_we | w4);
+  always @(posedge clk) if (ram_act) begin
+    b0 <= m0; b1 <= m1; b2 <= m2; b3 <= m3; b4 <= m4; b5 <= m5; b6 <= m6; b7 <= m7;
+    b8 <= m8; b9 <= m9; b10 <= m10; b11 <= m11; b12 <= m12; b13 <= m13; b14 <= m14; b15 <= m15;
   end
 endmodule
 
@@ -236,18 +316,23 @@ endmodule
 module gb_noise (input clk, input ce, input power,
                  input len_clk, input env_clk, input next_odd,
                  input [7:0] d, input w1, input w2, input w3, input w4,
-                 output reg [7:0] nr2, output reg [7:0] nr3, output reg [7:0] nr4,
-                 output reg on, output [3:0] lvl, output dac_on);
-  reg [6:0] length;
-  reg [19:0] timer;
-  reg [14:0] lfsr;
-  reg [3:0] vol;
-  reg [3:0] env_timer;
-  reg was_len, x;
-  reg [4:0] div;
-  wire dac = nr2[7:3] != 5'd0;
-  assign dac_on = dac;
-  assign lvl = (on & ~lfsr[0]) ? vol : 4'd0;
+                 output [7:0] nr2, output [7:0] nr3, output [7:0] nr4,
+                 output on, output [3:0] lvl, output dac_on);
+  reg [16:0] cfg;          // {nr2, nr3, length enable}
+  reg [50:0] run;          // {on, length, timer, lfsr, vol, env_timer}
+  wire [7:0] r2 = cfg[16:9];
+  wire [7:0] r3 = cfg[8:1];
+  wire r4 = cfg[0];
+  wire r_on = run[50];
+  wire [6:0] r_len = run[49:43];
+  wire [19:0] r_timer = run[42:23];
+  wire [14:0] r_lfsr = run[22:8];
+  wire [3:0] r_vol = run[7:4];
+  wire [3:0] r_env = run[3:0];
+  assign nr2 = r2; assign nr3 = r3; assign nr4 = {1'b0, r4, 6'd0};
+  assign on = r_on;
+  assign dac_on = r2[7:3] != 5'd0;
+  assign lvl = (r_on & ~r_lfsr[0]) ? r_vol : 4'd0;
   function [4:0] divisor(input [2:0] r);
     case (r)
       3'd0: divisor = 5'd2;
@@ -260,59 +345,77 @@ module gb_noise (input clk, input ce, input power,
       default: divisor = 5'd28;
     endcase
   endfunction
-  wire [19:0] period = {15'd0, divisor(nr3[2:0])} << nr3[7:4];
-  always @(posedge clk) if (ce) begin
-    if (~power) begin
-      nr2 = 8'd0; nr3 = 8'd0; nr4 = 8'd0; on = 1'b0;
-      timer = 20'd0; lfsr = 15'h7FFF; vol = 4'd0; env_timer = 4'd0;
-      if (w1) length = 7'd64 - {1'b0, d[5:0]};
-    end else begin
-      if (len_clk & nr4[6] & (length != 7'd0)) begin
-        length = length - 7'd1;
-        if (length == 7'd0) on = 1'b0;
+  wire [19:0] period = {15'd0, divisor(r3[2:0])} << r3[7:4];
+  reg [7:0] n2, n3;
+  reg n4, n_on, was_len, x;
+  reg [6:0] n_len;
+  reg [19:0] n_timer;
+  reg [14:0] n_lfsr;
+  reg [3:0] n_vol, n_env;
+  wire wev = ~power | w1 | w2 | w3 | w4;
+  always @* begin
+    n2 = r2; n3 = r3; n4 = r4; n_on = r_on; n_len = r_len; n_timer = r_timer;
+    n_lfsr = r_lfsr; n_vol = r_vol; n_env = r_env; was_len = 1'b0; x = 1'b0;
+    if (power) begin
+      if (len_clk & n4 & (n_len != 7'd0)) begin
+        n_len = n_len - 7'd1;
+        if (n_len == 7'd0) n_on = 1'b0;
       end
-      if (env_clk & on & (nr2[2:0] != 3'd0)) begin
-        env_timer = env_timer - 4'd1;
-        if (env_timer == 4'd0) begin
-          env_timer = {1'b0, nr2[2:0]};
-          if (nr2[3] & (vol != 4'd15)) vol = vol + 4'd1;
-          else if (~nr2[3] & (vol != 4'd0)) vol = vol - 4'd1;
+      if (env_clk & n_on & (n2[2:0] != 3'd0)) begin
+        n_env = n_env - 4'd1;
+        if (n_env == 4'd0) begin
+          n_env = {1'b0, n2[2:0]};
+          if (n2[3] & (n_vol != 4'd15)) n_vol = n_vol + 4'd1;
+          else if (~n2[3] & (n_vol != 4'd0)) n_vol = n_vol - 4'd1;
         end
       end
-      if (on) begin
-        timer = timer - 20'd1;
-        if (timer == 20'd0) begin
-          timer = period;
-          if (nr3[7:4] < 4'd14) begin
-            x = lfsr[0] ^ lfsr[1];
-            lfsr = {x, lfsr[14:1]};
-            if (nr3[3]) lfsr[6] = x;
+      if (n_on) begin
+        n_timer = n_timer - 20'd1;
+        if (n_timer == 20'd0) begin
+          n_timer = period;
+          if (n3[7:4] < 4'd14) begin
+            x = n_lfsr[0] ^ n_lfsr[1];
+            n_lfsr = {x, n_lfsr[14:1]};
+            if (n3[3]) n_lfsr[6] = x;
           end
-        end
-      end
-      if (w1) length = 7'd64 - {1'b0, d[5:0]};
-      if (w2) begin nr2 = d; if (d[7:3] == 5'd0) on = 1'b0; end
-      if (w3) nr3 = d;
-      if (w4) begin
-        was_len = nr4[6];
-        nr4 = {1'b0, d[6], 6'd0};
-        if (~was_len & d[6] & next_odd & (length != 7'd0)) begin
-          length = length - 7'd1;
-          if (length == 7'd0 & ~d[7]) on = 1'b0;
-        end
-        if (d[7]) begin
-          if (length == 7'd0) begin
-            length = 7'd64;
-            if (d[6] & next_odd) length = 7'd63;
-          end
-          on = dac;
-          timer = period;
-          lfsr = 15'h7FFF;
-          vol = nr2[7:4];
-          env_timer = (nr2[2:0] != 3'd0) ? {1'b0, nr2[2:0]} : 4'd8;
         end
       end
     end
+    if (wev) begin
+      if (~power) begin
+        n2 = 8'd0; n3 = 8'd0; n4 = 1'b0; n_on = 1'b0;
+        n_timer = 20'd0; n_lfsr = 15'h7FFF; n_vol = 4'd0; n_env = 4'd0;
+        if (w1) n_len = 7'd64 - {1'b0, d[5:0]};
+      end else begin
+        if (w1) n_len = 7'd64 - {1'b0, d[5:0]};
+        if (w2) begin n2 = d; if (d[7:3] == 5'd0) n_on = 1'b0; end
+        if (w3) n3 = d;
+        if (w4) begin
+          was_len = n4;
+          n4 = d[6];
+          if (~was_len & d[6] & next_odd & (n_len != 7'd0)) begin
+            n_len = n_len - 7'd1;
+            if (n_len == 7'd0 & ~d[7]) n_on = 1'b0;
+          end
+          if (d[7]) begin
+            if (n_len == 7'd0) begin
+              n_len = 7'd64;
+              if (d[6] & next_odd) n_len = 7'd63;
+            end
+            n_on = n2[7:3] != 5'd0;
+            n_timer = period;
+            n_lfsr = 15'h7FFF;
+            n_vol = n2[7:4];
+            n_env = (n2[2:0] != 3'd0) ? {1'b0, n2[2:0]} : 4'd8;
+          end
+        end
+      end
+    end
+  end
+  wire act = ce & (r_on | len_clk | env_clk | wev);
+  always @(posedge clk) if (act) begin
+    cfg <= {n2, n3, n4};
+    run <= {n_on, n_len, n_timer, n_lfsr, n_vol, n_env};
   end
 endmodule
 
@@ -406,12 +509,16 @@ module gb_apu (input clk, input ce, input half, input res, input [7:0] a, input 
   wire signed [6:0] sum_r = (nr51[0] ? s1 : 6'sd0) + (nr51[1] ? s2 : 6'sd0)
                           + (nr51[2] ? s3 : 6'sd0) + (nr51[3] ? s4 : 6'sd0);
   wire signed [4:0] vol_l = {2'b00, nr50[6:4]} + 5'sd1, vol_r = {2'b00, nr50[2:0]} + 5'sd1;
-  // The outputs are registers, updated with the channels' clocks (`ce` and
-  // `half`) from what the channels show just before the edge: the mix is
-  // worked out only when something can have changed, and the speakers read
-  // a plain register.
+  // The outputs are registers, loaded with the channels' clocks (`ce` and
+  // `half`) from what the channels show just before the edge, and only when
+  // something the mix depends on has changed since it was last worked out:
+  // the speakers read a plain register, and a silent console pays for a
+  // comparison.
   reg signed [9:0] left_r, right_r;
-  always @(posedge clk) if (ce | half) begin
+  reg [36:0] mkey;
+  wire [36:0] ckey = {l1, l2, l3, l4, dac1, dac2, dac3, dac4, nr50, nr51, power & ~res};
+  always @(posedge clk) if ((ce | half) & (ckey != mkey)) begin
+    mkey <= ckey;
     left_r <= (power & ~res) ? sum_l * vol_l : 10'sd0;
     right_r <= (power & ~res) ? sum_r * vol_r : 10'sd0;
   end
