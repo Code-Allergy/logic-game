@@ -316,13 +316,13 @@ and on the one before the APU, JIT, variants and fusion, 8 million ticks, on
 the same shared 4-core machine (read as lower bounds on a quiet desktop; the last
 row of figures were taken while a build ran beside them, and the nestest and
 script scenes differ by more than their cost should, so take the spread
--20 to -37% as the honest answer, not one number):
+-20 to -28% as the honest answer, not one number):
 
 | Scene | Before | After | Change |
 |---|---|---|---|
-| nestest (NROM, APU idle) | 5 500 k ticks/s (102% of real time) | 3 470 k (65%) | -37% |
-| the register-script ROM, NROM, both pulses playing | 5 270 to 5 660 k (98 to 105%) | 4 250 to 4 460 k (79 to 83%) | -20% |
-| the same on an MMC3 board (the cartridge's IRQ line is live, as in SMB3's; the closest stand-in for SMB3 World 1-1 available) | 4 000 to 4 150 k (75 to 77%) | 2 700 to 2 790 k (50 to 52%) | -33% |
+| nestest (NROM, APU idle) | 5 430 to 5 580 k ticks/s (101 to 104% of real time) | 4 070 to 4 350 k (76 to 81%) | -20 to -27% |
+| the register-script ROM, NROM, both pulses playing | 5 490 to 5 560 k (102 to 104%) | 3 990 to 4 230 k (74 to 79%) | -23 to -28% |
+| the same on an MMC3 board (the cartridge's IRQ line is live, as in SMB3's; the closest stand-in for SMB3 World 1-1 available) | 4 080 to 4 190 k (76 to 78%) | 3 000 to 3 160 k (56 to 59%) | -24 to -26% |
 | the interpreter, NROM | 929 k (17%) | 700 k (13%) | -25% |
 
 The cost does not depend on what the APU plays (idle and playing are the
@@ -342,7 +342,7 @@ the length counters 7%, the rest 5%.
 they cost about 1.4 times the console's average operation (more of them are
 not in a guard region, which the compiler needs 12 or more operations to
 make). SMB3's World 1-1, 82% of real time with specialization on, would be
-about 55%, close to the 50% floor. Where the operations go, and
+about 60%. Where the operations go, and
 what was tried: a third of them are the importer's slices and
 concatenations of buses (`Shr` and `Concat`: 15 of a pulse's 139 are
 `Concat`, 36 are `Shr`) and enable ANDs written as `Concat` plus
@@ -352,7 +352,7 @@ registers of a channel into one word written only on events, a registered
 mix written only when a channel changed, a frame counter that counts down
 to its next step and loads the next step's flags from a ROM only at a
 step, and making every enable an AND of `ce` (so that the compiler sees 0 on
-the other ticks) (registers as masked terms sharing one enable, so the compiler guards them as regions, was the big one: -38% to -20% on the script scene) took the first draft from -53% to the figures above; more
+the other ticks) (registers as masked terms sharing one enable, so the compiler guards them as regions: -38% to -20% on the script scene; then one enable for all event-driven registers, and the sequencer step outside it, because a muted channel at period 0 ticks every APU cycle and was pulling the whole region in: nestest -40% to -24%) took the first draft from -53% to the figures above; more
 is possible but not by reshaping the same logic: a shared sweep unit
 between the channels, the importer folding slices of registers, and a
 compiler rule that groups many small mux arms with one enable are what
@@ -432,7 +432,7 @@ Real time is 5.37 M ticks/s for the NES (one tick per PPU dot) and
 | NES with the stage A APU, raw JIT, nestest, spec off | 5.5 M before, 3.3 M after | 102% before, 62% after | `nes_bench`, "What stage A costs" |
 | NES with the stage A APU, raw JIT, MMC3 register-script ROM | 4.1 M before, 2.7 M after | 77% before, 51% after | the same |
 
-Add the APU's cost: the estimate was 5 to 12%, stage A measured 20 to 37% (above, "What stage A costs"). So:
+Add the APU's cost: the estimate was 5 to 12%, stage A measured 20 to 28% (above, "What stage A costs"). So:
 
 * **Natively**, light scenes run faster than real time (sound exact,
   paced at the clock), heavy ones at 55 to 80% (sound 4 to 10 semitones
@@ -494,7 +494,7 @@ Effort is in working days for one agent, rough.
 | 3 | **Playback**: `VoiceSource::Stream`, band-limited steps, high-pass, rate follower, floor, fades; the bus | 3 to 4 | Offline tests below pass; a run in the game natively and in headless Chromium delivers samples after the unlock |
 | 4 | **The part in the editor**: `GateKind::Speaker`, tile, inspector (width, mode, clock, volume, pan), save format, "Real speed" chip, Record and WAV export, MCP `record_audio`; the music box demo | 3 | Screenshot tool shows the tile; the demo's recording has the expected notes (FFT) |
 | 4b | **Built.** RISC-V speaker MMIO (`TONE`, `SAMPLE`) and `tone()` | 1 to 2 | A C program's recording has the expected notes |
-| 5 | **NES APU stage A** (pulses, frame counter, `$4015`, IRQ, pulse mixer), `nes/model/apu.py` | 4 to 6 | Tier-2 APU ROMs and `apu_test` 1 to 6 pass; pulse output events match the model tick for tick on recorded SMB3 register traffic; cost measured. **Built**: all of it except the traffic being SMB3's (seeded scripts instead, no copy of the game); the cost is 20 to 37%, not 5 to 12% (section 3) |
+| 5 | **NES APU stage A** (pulses, frame counter, `$4015`, IRQ, pulse mixer), `nes/model/apu.py` | 4 to 6 | Tier-2 APU ROMs and `apu_test` 1 to 6 pass; pulse output events match the model tick for tick on recorded SMB3 register traffic; cost measured. **Built**: all of it except the traffic being SMB3's (seeded scripts instead, no copy of the game); the cost is 20 to 28%, not 5 to 12% (section 3) |
 | 6 | **NES APU stage B** (triangle, noise, full mixer) | 3 to 4 | `apu_test` complete except DMC; SMB3 recording reviewed by you |
 | 7 | **NES APU stage C** (DMC, DMA stealing, arbiter with OAM DMA) | 4 to 6 | `apu_test` 7 and 8, `dmc_dma_during_read4`, `sprdma_and_dmc_dma`; every earlier suite still passes |
 | 8 | **Game Boy APU** (four channels, stereo) | 5 to 7 | `dmg_sound` singles; Libbet recording reviewed by you |
