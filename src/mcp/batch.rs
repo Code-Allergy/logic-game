@@ -1940,7 +1940,7 @@ impl Group<'_> {
             }
             let def_id = self.gate_chip(&kind)?;
             let chip = Arc::clone(&self.library.definitions[&def_id]);
-            let (in_map, out_map) = chips::pin_maps(&kind, &chip);
+            let (in_map, out_map) = chips::pin_maps(&kind, &chip).map_err(SourceError)?;
             for wire in &mut self.doc.wires {
                 if wire.to.node == id {
                     wire.to.pin = in_map.get(usize::from(wire.to.pin)).copied().unwrap_or(0);

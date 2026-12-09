@@ -684,3 +684,47 @@ fn a_reimported_hierarchy_keeps_the_wires_of_its_new_ports() {
     let top = ws.definitions.values().find(|d| d.name == "top").unwrap();
     assert_eq!(top.wires, again.root.wires);
 }
+
+/// A chip named for a part's gate-level form that is not of its shape (a
+/// port renamed, resized, missing) is refused, not wired by guess; the
+/// one made before, unchanged, is used again.
+#[test]
+fn a_reused_gate_chip_must_have_the_parts_ports() {
+    let root = json!({"ops": [
+        {"add": [
+            {"name": "x", "type": "Input", "w": 8}, {"name": "y", "type": "Input", "w": 8},
+            {"name": "g", "type": "And", "w": 8}, {"name": "q", "type": "Output", "w": 8}
+        ]},
+        {"wire": [["x", "g.a"], ["y", "g.b"], ["g", "q"]]}
+    ]});
+    let (ws, _) = edit(&empty(), root);
+    let (made, report) = edit(&ws, json!({"ops": [{"expand": true}]}));
+    assert_eq!(report.circuits[0].expanded, 1, "{report}");
+    let another = json!({"ops": [
+        {"add": [{"name": "h", "type": "And", "w": 8}]},
+        {"expand": ["h"]}
+    ]});
+    // Unchanged, it is used again.
+    let (again, report) = edit(&made, another.clone());
+    assert_eq!(report.circuits[0].expanded, 1, "{report}");
+    assert_eq!(again.definitions.len(), made.definitions.len());
+    for (change, says) in [
+        (
+            json!({"set": [{"part": "a", "label": "z"}]}),
+            "has not one input \"a\"",
+        ),
+        (
+            json!({"set": [{"part": "a", "w": 4}]}),
+            "input \"a\" is 4 bits wide, not 8",
+        ),
+        (json!({"remove": ["a"]}), "it has 1 inputs, not 2"),
+    ] {
+        let (bad, _) = edit(
+            &made,
+            json!({"circuit": "And_8_gates", "ops": [change.clone()]}),
+        );
+        let e = refused(&bad, another.clone());
+        assert!(e.contains(says), "{change}: {e}");
+        assert!(e.contains("chip \"And_8_gates\""), "{e}");
+    }
+}
