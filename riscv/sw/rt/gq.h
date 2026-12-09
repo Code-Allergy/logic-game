@@ -58,6 +58,24 @@ void sleep_ms(uint32_t ms);
 #define RANDOM (*(volatile uint32_t *)0x40000008)
 static inline uint32_t random_below(uint32_t n) { return RANDOM % n; }
 
+/* ── Speaker ─────────────────────────────────────────────────────────────
+ * One loudspeaker, declared at the CPU's 1 MHz, so a tick is a microsecond
+ * of sound whatever the transport shows. TONE takes the half period of a
+ * square wave in ticks (0: no tone); while there is none the speaker plays
+ * SAMPLE, an 8-bit level, so a program can also play samples of its own
+ * at whatever rate it keeps. Both are write only. */
+#define TONE (*(volatile uint32_t *)0x40000014)
+#define SAMPLE (*(volatile uint32_t *)0x40000018)
+/* Start a square wave of `hz` (about 16 Hz to 250 kHz) and go on; 0 is
+ * silence. The pitch is the nearest a whole half period gives: within
+ * 0.2% from 100 Hz to 2.5 kHz. */
+void tone_on(uint32_t hz);
+void silence(void);
+/* Play `hz` for `ms` milliseconds, then silence (`hz` 0 is a rest). */
+void tone(uint32_t hz, uint32_t ms);
+/* Set the level the speaker plays when there is no tone (0..255). */
+static inline void sample_out(uint8_t level) { SAMPLE = level; }
+
 /* ── Test bench outputs ──────────────────────────────────────────────── */
 #define CONSOLE (*(volatile uint8_t *)0x4000000C) /* a byte to the root's `console` */
 #define LEDS (*(volatile uint32_t *)0x40000010)   /* a number shown on the root */
