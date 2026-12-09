@@ -56,7 +56,9 @@ use logi_sim::compile::{CompileError, NodePath, Options};
 use logi_sim::engine::Engine;
 use logi_sim::engine::{EngineEvent, LocalEngine, MemProbe, Probe, ProbeFrame, Rate, Watch};
 use logi_sim::netlist::{DefId, Design, NodeId, NodeKind, PinRef};
-use logi_sim::stream::{DEFAULT_RING_RECORDS, Recording, SharedRecording, StreamProbe, StreamRing};
+use logi_sim::stream::{
+    DEFAULT_RING_RECORDS, Recording, SharedRecording, StreamProbe, StreamRelay, StreamRing,
+};
 use uuid::Uuid;
 
 use super::document::{CircuitDocument, CircuitLibrary, DocNode};
@@ -278,6 +280,9 @@ pub struct SimBridge {
     /// in stream order, and where their events go once there is one.
     speakers: Vec<SpeakerSite>,
     speaker_ring: Option<Arc<StreamRing>>,
+    /// Puts what the worker sends into the ring (see [`StreamRelay`]).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    speaker_relay: StreamRelay,
     /// Changes whenever `speakers` does.
     speaker_generation: u64,
     /// The stream of each root-level speaker node.
@@ -364,6 +369,7 @@ impl SimBridge {
             last_event_revision: 0,
             speakers: Vec::new(),
             speaker_ring: None,
+            speaker_relay: StreamRelay::default(),
             speaker_generation: 0,
             speaker_stream: HashMap::new(),
             speaker_probes: Vec::new(),
@@ -1265,6 +1271,8 @@ impl SimBridge {
         self.speaker_probes = probes.clone();
         if self.speaker_ring.is_none() && !probes.is_empty() {
             self.speaker_ring = Some(StreamRing::new(DEFAULT_RING_RECORDS));
+            #[cfg(target_arch = "wasm32")]
+            self.publish_follow_rate();
         }
         // The sink is given once (a recording takes it away and gives it
         // back when it is done).
@@ -1515,6 +1523,25 @@ impl SimBridge {
         self.apply_rate();
     }
 
+    /// The pacing in Hz that the speakers' ring publishes (0: not paced).
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+    fn follow_hz(rate: Option<Rate>) -> f64 {
+        match rate {
+            Some(Rate::Hz(hz)) => hz,
+            _ => 0.0,
+        }
+    }
+
+    /// Across the worker the page publishes the pacing in the ring (the
+    /// engine does it itself when it runs here). Also when the ring is
+    /// made or replaced, not only when the rate changes.
+    #[cfg(target_arch = "wasm32")]
+    fn publish_follow_rate(&self) {
+        if let Some(ring) = &self.speaker_ring {
+            ring.set_follow_hz(Self::follow_hz(self.sent_rate));
+        }
+    }
+
     fn apply_rate(&mut self) {
         let rate = match (self.recording.is_some(), self.running, self.tick_rate) {
             // A recording runs as fast as the circuit goes, paused or not.
@@ -1530,12 +1557,7 @@ impl SimBridge {
         // The engine publishes the pacing in the ring; across the worker
         // the page does.
         #[cfg(target_arch = "wasm32")]
-        if let Some(ring) = &self.speaker_ring {
-            ring.set_follow_hz(match rate {
-                Rate::Hz(hz) => hz,
-                _ => 0.0,
-            });
-        }
+        self.publish_follow_rate();
         self.with_runtime(|rt| match rt {
             #[cfg(not(target_arch = "wasm32"))]
             Runtime::Threaded(engine) => engine.set_rate(rate),
@@ -1679,14 +1701,14 @@ impl SimBridge {
 
     /// Hand the speakers' events the worker sent to the audio side's ring.
     #[cfg(target_arch = "wasm32")]
-    fn pump_speaker_stream(&self) {
+    fn pump_speaker_stream(&mut self) {
         let msgs = web::with(|w| w.client_mut().take_stream()).unwrap_or_default();
         if msgs.is_empty() {
             return;
         }
         // No ring (no speaker any more): nothing listens.
         if let Some(ring) = &self.speaker_ring {
-            ring.push_all(&msgs);
+            self.speaker_relay.push(ring, &msgs);
         }
     }
 
@@ -2260,7 +2282,7 @@ fn pin_indices(count: usize) -> impl Iterator<Item = u8> {
 
 #[cfg(test)]
 mod pin_index_tests {
-    use super::pin_indices;
+    use super::{Rate, SimBridge, pin_indices};
 
     /// A side of exactly 256 pins has all of them (the count cast to `u8`
     /// was 0: none), and a longer one stops at the 256th.
@@ -2271,5 +2293,14 @@ mod pin_index_tests {
         assert_eq!(pin_indices(256).count(), 256);
         assert_eq!(pin_indices(256).last(), Some(255));
         assert_eq!(pin_indices(300).count(), 256);
+    }
+
+    #[test]
+    fn the_published_pacing_is_the_paced_rate_and_zero_otherwise() {
+        assert_eq!(SimBridge::follow_hz(Some(Rate::Hz(4.0e6))), 4.0e6);
+        assert_eq!(SimBridge::follow_hz(Some(Rate::Unlimited)), 0.0);
+        assert_eq!(SimBridge::follow_hz(Some(Rate::Paused)), 0.0);
+        // Nothing sent yet.
+        assert_eq!(SimBridge::follow_hz(None), 0.0);
     }
 }

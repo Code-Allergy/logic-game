@@ -835,3 +835,60 @@ fn a_change_of_the_probe_list_restarts_the_streams() {
     core.set_stream_probes(vec![probe]);
     assert!(matches!(ring.pop(), Some(StreamMsg::Restart { .. })));
 }
+
+#[test]
+fn a_relay_never_joins_the_two_sides_of_a_gap() {
+    use crate::stream::StreamRelay;
+    let ring = StreamRing::new(64);
+    let cap = ring.capacity();
+    let ev = |t: u64| StreamMsg::Event {
+        stream: 0,
+        tick: t,
+        value: (t & 1) as u32,
+    };
+    let mut relay = StreamRelay::default();
+    // More than the ring holds, nobody reading: the front fits, the rest
+    // is dropped.
+    let first: Vec<StreamMsg> = (0..3 * cap as u64).map(ev).collect();
+    relay.push(&ring, &first);
+    assert!(relay.dropped_batches > 0);
+    let mut got = Vec::new();
+    while let Some(m) = ring.pop() {
+        got.push(m);
+    }
+    assert!(!got.is_empty() && got.len() <= cap);
+    assert!(got.iter().all(|m| !matches!(m, StreamMsg::Lost { .. })));
+    // The reader is back: what comes next is preceded by a marker.
+    let next: Vec<StreamMsg> = (1000..1010).map(ev).collect();
+    relay.push(&ring, &next);
+    let mut got = Vec::new();
+    while let Some(m) = ring.pop() {
+        got.push(m);
+    }
+    assert_eq!(got[0], StreamMsg::Lost { tick: 1000 });
+    assert_eq!(&got[1..], &next[..]);
+    // And not again.
+    relay.push(&ring, &next);
+    assert!(matches!(ring.pop(), Some(StreamMsg::Event { .. })));
+}
+
+#[test]
+fn a_relay_that_dropped_a_restart_sends_it_in_place_of_the_marker() {
+    use crate::stream::StreamRelay;
+    let ring = StreamRing::new(16);
+    let cap = ring.capacity();
+    let mut relay = StreamRelay::default();
+    // Fill the ring so the next batch is refused whole.
+    let fill: Vec<StreamMsg> = (0..cap as u64)
+        .map(|t| StreamMsg::Mark { tick: t })
+        .collect();
+    relay.push(&ring, &fill);
+    relay.push(
+        &ring,
+        &[StreamMsg::Restart { tick: 7 }, StreamMsg::Mark { tick: 9 }],
+    );
+    while ring.pop().is_some() {}
+    relay.push(&ring, &[StreamMsg::Mark { tick: 20 }]);
+    assert_eq!(ring.pop(), Some(StreamMsg::Restart { tick: 7 }));
+    assert_eq!(ring.pop(), Some(StreamMsg::Mark { tick: 20 }));
+}

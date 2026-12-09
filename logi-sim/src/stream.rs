@@ -578,6 +578,79 @@ impl StreamState {
     }
 }
 
+/// The page's side of a stream that crossed a message boundary (the web
+/// worker): puts what arrived into a ring without ever joining the two
+/// sides of a gap. [`StreamRing::push_all`] takes a batch whole or not at
+/// all; a refused batch is remembered, and the next one that fits is
+/// preceded by the marker that says so, as [`StreamState`] does.
+#[derive(Debug, Default)]
+pub struct StreamRelay {
+    /// Something was dropped and the marker has not been sent yet.
+    lost: bool,
+    /// The last [`StreamMsg::Restart`] that was dropped: time goes on from
+    /// it, which a plain `Lost` would not say.
+    restart: Option<u64>,
+    /// Batches dropped, in total.
+    pub dropped_batches: u64,
+}
+
+impl StreamRelay {
+    /// Push `msgs` (in order) into `ring`, in pieces that fit it. A piece
+    /// the ring refuses ends the push: the rest is dropped (the reader is
+    /// not reading; more of the same would only join more of the past).
+    pub fn push(&mut self, ring: &StreamRing, msgs: &[StreamMsg]) {
+        // A piece must fit an empty ring with its marker.
+        let piece = (ring.capacity() / 2).max(1);
+        let mut at = 0;
+        while at < msgs.len() {
+            let end = (at + piece).min(msgs.len());
+            let chunk = &msgs[at..end];
+            if self.lost {
+                let mut buf = Vec::with_capacity(chunk.len() + 1);
+                buf.push(match self.restart {
+                    Some(tick) => StreamMsg::Restart { tick },
+                    None => StreamMsg::Lost {
+                        tick: chunk.iter().map(msg_tick).min().unwrap_or(0),
+                    },
+                });
+                buf.extend_from_slice(chunk);
+                if ring.push_all(&buf) {
+                    self.lost = false;
+                    self.restart = None;
+                } else {
+                    self.drop_rest(&msgs[at..]);
+                    return;
+                }
+            } else if !ring.push_all(chunk) {
+                self.drop_rest(&msgs[at..]);
+                return;
+            }
+            at = end;
+        }
+    }
+
+    fn drop_rest(&mut self, rest: &[StreamMsg]) {
+        self.lost = true;
+        self.dropped_batches += 1;
+        if let Some(tick) = rest.iter().rev().find_map(|m| match *m {
+            StreamMsg::Restart { tick } => Some(tick),
+            _ => None,
+        }) {
+            self.restart = Some(tick);
+        }
+    }
+}
+
+fn msg_tick(m: &StreamMsg) -> u64 {
+    match *m {
+        StreamMsg::Event { tick, .. }
+        | StreamMsg::Mark { tick }
+        | StreamMsg::Gap { tick, .. }
+        | StreamMsg::Restart { tick }
+        | StreamMsg::Lost { tick } => tick,
+    }
+}
+
 #[cfg(test)]
 #[path = "stream_tests.rs"]
 mod tests;
