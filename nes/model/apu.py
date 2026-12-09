@@ -1,0 +1,311 @@
+"""A cycle-accurate model of the 2A03's APU, stage A: the two pulse channels,
+the frame counter, the length counters, `$4015` and the frame IRQ, and the
+pulse half of the mixer.
+
+The circuit (`nes/rtl/apu_ref.v`) is checked against this file, tick for
+tick, on the register traffic of real programs (`nes/model/apu_check.py`),
+as the CPU is checked against `cpu.py`. Triangle, noise and the DMC (stages
+B and C of `docs/console-audio-plan.md`) are not here: `mix` takes their
+levels as arguments, defaulting to 0, and `cycle` takes writes to their
+registers and ignores them.
+
+The unit of time is one CPU cycle, the circuit's `ce`. `Apu.cycle(write,
+read)` runs one: the bus access of the cycle (`write` is `(addr, data)` for
+a write to `$4000-$4017`, `read` an address) and then every register updates
+at once from the state it had when the cycle began. The only places where an
+access and the clocks of the same cycle meet are written out below (a write
+wins over a clock of the field it writes, except the length counter, which
+ignores a reload in the cycle that clocked it). After a cycle, `out`, `irq`
+and `status` describe the new state: the circuit's outputs are
+combinational on its registers.
+
+Frame counter. `fc` counts the CPU cycles since the sequencer was reset
+(the first cycle after is 1). The quarter-frame clock (envelopes) and the
+half-frame clock (length counters and sweeps) happen in the cycle where `fc`
+reaches:
+
+    4-step:  7457 q,  14913 q+h,  22371 q,  29829 q+h; the frame IRQ flag is
+             set at 29828, 29829, 29830 (if not inhibited), and `fc` wraps
+             to 0 after 29830
+    5-step:  7457 q,  14913 q+h,  22371 q,  37281 q+h; `fc` wraps after 37282
+
+A write to `$4017` takes effect two cycles after the one that wrote it if
+the write was on an even cycle (counted from power-on) and three after if
+odd, i.e. the sequencer is reset at the end of cycle w + 2 or w + 3; with
+bit 7 set that reset also clocks both units at once. Bit 6 set clears the
+frame IRQ flag at once and keeps it clear.
+
+Length counter. A write to `$4003` loads it (if the channel is enabled)
+at the end of the cycle, unless that cycle's half-frame clock changed it
+(then the reload is lost); a write to `$4000` changes the halt flag at the
+end of the cycle, so a clock in the same cycle still used the old one.
+"""
+
+LENGTHS = (10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14,
+           12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30)
+
+# The duty sequences, indexed by the step counter (which counts down).
+DUTY = ((0, 0, 0, 0, 0, 0, 0, 1), (0, 0, 0, 0, 0, 0, 1, 1),
+        (0, 0, 0, 0, 1, 1, 1, 1), (1, 1, 1, 1, 1, 1, 0, 0))
+
+# Frame counter: (cycle, quarter, half, irq) per step, for the two modes.
+STEPS = (
+    ((7457, 1, 0, 0), (14913, 1, 1, 0), (22371, 1, 0, 0), (29828, 0, 0, 1),
+     (29829, 1, 1, 1), (29830, 0, 0, 1)),
+    ((7457, 1, 0, 0), (14913, 1, 1, 0), (22371, 1, 0, 0), (37281, 1, 1, 0)),
+)
+FRAME_LEN = (29830, 37282)
+
+# The pulse mixer: 95.52 / (8128 / n + 100) for n = pulse1 + pulse2 (n = 0
+# is 0), scaled so that the full mix of stage B (< 1.02) fits 16 bits.
+SCALE = 64000
+PULSE_TABLE = tuple(0 if n == 0 else round(SCALE * 95.52 / (8128 / n + 100)) for n in range(31))
+# The other half, 163.67 / (24329 / (3 tri + 2 noise + dmc) + 100) over
+# 3 tri + 2 noise + dmc = 0..202 (stage B and C).
+TND_TABLE = tuple(0 if n == 0 else round(SCALE * 163.67 / (24329 / n + 100)) for n in range(203))
+
+
+class Length:
+    """One length counter. Pulse 1, pulse 2, the triangle and the noise
+    channel each have one. Stage A has the triangle's and noise's (which
+    `$4015` and blargg's length tests see) without the channels."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.halt = 0
+        self.count = 0
+        self.enabled = 0
+
+    def cycle(self, half, load=None, halt=None, en=None):
+        clocked = bool(half and self.count > 0 and not self.halt)
+        if clocked:
+            self.count -= 1
+        if halt is not None:
+            self.halt = halt
+        if load is not None and self.enabled and not clocked:
+            self.count = LENGTHS[load]
+        if en is not None:
+            self.enabled = en
+            if not en:
+                self.count = 0
+
+
+class Pulse:
+    def __init__(self, ones_complement):
+        self.ones = ones_complement      # pulse 1 negates by ones' complement
+        self.reset()
+
+    def reset(self):
+        self.duty = 0
+        self.len = Length()              # its halt flag is also the envelope loop
+        self.const = 0                   # constant volume
+        self.vol = 0                     # the V field
+        self.sw_en = 0
+        self.sw_period = 0
+        self.sw_neg = 0
+        self.sw_shift = 0
+        self.sw_div = 0
+        self.sw_reload = 0
+        self.period = 0                  # the 11-bit timer period
+        self.timer = 0                   # divider, counts down on APU cycles
+        self.step = 0                    # sequencer position, counts down
+        self.env_start = 0
+        self.env_div = 0
+        self.env_decay = 0
+
+    # combinational parts
+    def target(self):
+        delta = self.period >> self.sw_shift
+        if self.sw_neg:
+            return (self.period - delta - self.ones) & 0xFFFF
+        return self.period + delta
+
+    def muted(self):
+        return self.period < 8 or (not self.sw_neg and self.target() > 0x7FF)
+
+    def volume(self):
+        return self.vol if self.const else self.env_decay
+
+    def out(self):
+        if DUTY[self.duty][self.step] == 0 or self.len.count == 0 or self.muted():
+            return 0
+        return self.volume()
+
+    # one cycle
+    def cycle(self, apu_tick, quarter, half, regs):
+        """`regs`: the writes of this cycle, a dict reg -> data for reg in 0..3,
+        and 'en' for a $4015 write (the new enable bit)."""
+        # Clocks, from the state at the start of the cycle.
+        if quarter:
+            if self.env_start:
+                self.env_start = 0
+                self.env_decay = 15
+                self.env_div = self.vol
+            elif self.env_div == 0:
+                self.env_div = self.vol
+                if self.env_decay > 0:
+                    self.env_decay -= 1
+                elif self.len.halt:
+                    self.env_decay = 15
+            else:
+                self.env_div -= 1
+        if half:
+            if self.sw_div == 0 and self.sw_en and self.sw_shift and not self.muted():
+                self.period = self.target()
+            if self.sw_div == 0 or self.sw_reload:
+                self.sw_div = self.sw_period
+                self.sw_reload = 0
+            else:
+                self.sw_div -= 1
+        if apu_tick:
+            if self.timer == 0:
+                self.timer = self.period
+                self.step = (self.step - 1) & 7
+            else:
+                self.timer -= 1
+        # Writes: they win over the clocks of the fields they write.
+        halt = load = None
+        if 0 in regs:
+            d = regs[0]
+            self.duty, self.const, self.vol = d >> 6, d >> 4 & 1, d & 15
+            halt = d >> 5 & 1
+        if 1 in regs:
+            d = regs[1]
+            self.sw_en, self.sw_period, self.sw_neg, self.sw_shift = d >> 7, d >> 4 & 7, d >> 3 & 1, d & 7
+            self.sw_reload = 1
+        if 2 in regs:
+            self.period = self.period & 0x700 | regs[2]
+        if 3 in regs:
+            d = regs[3]
+            self.period = self.period & 0xFF | (d & 7) << 8
+            self.step = 0
+            self.env_start = 1
+            load = d >> 3
+        self.len.cycle(half, load, halt, regs.get('en'))
+
+
+class Apu:
+    def __init__(self):
+        self.p1 = Pulse(1)
+        self.p2 = Pulse(0)
+        self.cycles = 0
+        self.mode = 0
+        self.inhibit = 0
+        self.irq_flag = 0
+        self.fc = 0
+        self.delay = 0                   # cycles until a pending $4017 applies
+        self.pending = 0
+        self.tri_len = Length()
+        self.noise_len = Length()
+        self.reset()
+
+    def reset(self):
+        """Power-on and the reset button: channels silent, sequencer restarted
+        (the mode bit is kept), the flag clear."""
+        self.p1.reset()
+        self.p2.reset()
+        self.tri_len.reset()
+        self.noise_len.reset()
+        self.fc = 0
+        self.delay = 0
+        self.irq_flag = 0
+        self.inhibit = 0
+
+    # outputs, of the state after a cycle
+    @property
+    def irq(self):
+        return self.irq_flag
+
+    def status(self):
+        """The $4015 bits this stage drives (bit 5 is open bus; DMC, noise and
+        triangle read 0)."""
+        return self.irq_flag << 6 | (self.noise_len.count > 0) << 3 | (self.tri_len.count > 0) << 2 | (self.p2.len.count > 0) << 1 | (self.p1.len.count > 0)
+
+    def mix(self, tri=0, noise=0, dmc=0):
+        return PULSE_TABLE[self.p1.out() + self.p2.out()] + TND_TABLE[3 * tri + 2 * noise + dmc]
+
+    @property
+    def out(self):
+        return self.mix()
+
+    def cycle(self, write=None, read=None):
+        """Run one CPU cycle. Returns the $4015 value if `read` is $4015."""
+        odd = self.cycles & 1
+        value = None
+        if read == 0x4015:
+            value = self.status()
+        regs = ({}, {})
+        tri_en = noise_en = tri_halt = tri_load = noise_halt = noise_load = None
+        if write is not None:
+            addr, data = write
+            if 0x4000 <= addr <= 0x4007:
+                regs[addr >> 2 & 1][addr & 3] = data
+            elif addr == 0x4008:
+                tri_halt = data >> 7
+            elif addr == 0x400B:
+                tri_load = data >> 3
+            elif addr == 0x400C:
+                noise_halt = data >> 5 & 1
+            elif addr == 0x400F:
+                noise_load = data >> 3
+            elif addr == 0x4015:
+                regs[0]['en'] = data & 1
+                regs[1]['en'] = data >> 1 & 1
+                tri_en, noise_en = data >> 2 & 1, data >> 3 & 1
+            elif addr == 0x4017:
+                self.pending = data
+                self.delay = 4 if odd else 3
+                self.inhibit = data >> 6 & 1
+        # The frame sequencer.
+        quarter = half = irq_set = 0
+        self.fc += 1
+        for at, q, h, i in STEPS[self.mode]:
+            if self.fc == at:
+                quarter, half, irq_set = q, h, i
+        wrap = self.fc == FRAME_LEN[self.mode]
+        # A read clears the flag; so does an inhibiting write (and keeps it
+        # clear); the sequencer sets it.
+        if read == 0x4015 or self.inhibit:
+            self.irq_flag = 0
+        if irq_set and not self.inhibit:
+            self.irq_flag = 1
+        if wrap:
+            self.fc = 0
+        if self.delay:
+            self.delay -= 1
+            if self.delay == 0:
+                self.mode = self.pending >> 7 & 1
+                self.fc = 0
+                if self.mode:
+                    quarter = half = 1
+        apu_tick = odd
+        self.p1.cycle(apu_tick, quarter, half, regs[0])
+        self.p2.cycle(apu_tick, quarter, half, regs[1])
+        self.tri_len.cycle(half, tri_load, tri_halt, tri_en)
+        self.noise_len.cycle(half, noise_load, noise_halt, noise_en)
+        self.cycles += 1
+        return value
+
+
+def events(trace, cycles=None):
+    """Run the model over a register trace: `trace` is a list of (cycle,
+    addr, data) writes (cycle numbers from power-on, increasing). Returns the
+    list of (cycle, value) changes of the mixer output, as the circuit's
+    speaker logs them, and the model after `cycles` cycles."""
+    apu = Apu()
+    out, last = [], 0
+    i = 0
+    end = cycles if cycles is not None else (trace[-1][0] + 1 if trace else 0)
+    for c in range(end):
+        w = None
+        if i < len(trace) and trace[i][0] == c:
+            w = (trace[i][1], trace[i][2])
+            i += 1
+        apu.cycle(w)
+        v = apu.out
+        if v != last:
+            out.append((c, v))
+            last = v
+    return out, apu
