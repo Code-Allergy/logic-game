@@ -94,17 +94,18 @@ endmodule
 // cycle (the mixer is recomputed in the next one).
 module apu_pulse (input clk, input ce, input evt, input ones, input phase, input quarter, input half,
                   input we, input [1:0] rr, input [7:0] d, input common, input nz, input halt,
-                  output [3:0] out, output chg, output tick);
+                  output [3:0] out, output chg);
   // st: r0 (7:0), r1 (15:8), sweep divider (18:16), reload (19), target (30:20), ok (31),
-  // period (42:32), envelope: pending (43), divider (47:44), decay (51:48), step (54:52)
-  reg [54:0] st;
+  // period (42:32), envelope: pending (43), divider (47:44), decay (51:48)
+  reg [51:0] st;
+  reg [2:0] step;
   reg [10:0] timer;
   wire [7:0] r0 = st[7:0], r1 = st[15:8];
-  wire [2:0] sdiv = st[18:16], step = st[54:52];
+  wire [2:0] sdiv = st[18:16];
   wire reload = st[19], ok = st[31], pending = st[43];
   wire [10:0] tgt = st[30:20], period = st[42:32];
   wire [3:0] ediv = st[47:44], decay = st[51:48];
-  assign tick = phase & (timer == 11'd0);
+  wire tick = phase & (timer == 11'd0);
   wire [3:0] w = {4{we}} & (4'd1 << rr);
   // sweep
   wire zero = sdiv == 3'd0;
@@ -127,9 +128,7 @@ module apu_pulse (input clk, input ce, input evt, input ones, input phase, input
   wire qb = quarter & ~pending & ezero & (decay != 4'd0);   // decay counts down
   wire qc = quarter & ~pending & ezero & (decay == 4'd0) & halt;   // and loops
   wire rl_n = w[1] | (reload & ~(half & go_div));
-  wire [54:0] st_n = {
-    // step: a $4003 write restarts the sequence, a tick moves it
-    ({3{~w[3] & tick}} & (step - 3'd1)) | ({3{~w[3] & ~tick}} & step),
+  wire [51:0] st_n = {
     // decay
     ({4{qa | qc}} & 4'd15) | ({4{qb}} & dec_decay) | ({4{~(qa | qb | qc)}} & decay),
     // envelope divider
@@ -151,12 +150,15 @@ module apu_pulse (input clk, input ce, input evt, input ones, input phase, input
   always @(posedge clk) begin
     if (evt) st <= st_n;
     if (ce & phase) timer <= (timer == 11'd0) ? period : timer - 11'd1;
+    // a $4003 write restarts the sequence, a tick moves it (outside `evt`: a
+    // muted channel at period 0 ticks every APU cycle and must cost nothing)
+    if (ce & (w[3] | tick)) step <= w[3] ? 3'd0 : step - 3'd1;
   end
   // the duty sequencer's output bit: {duty, step} picks a bit of the table
   wire [3:0] volume = r0[4] ? vol : decay;
   wire seq = (32'h3FF0_C080 >> {r0[7:6], step}) & 1'b1;
   assign out = (seq & nz & ok) ? volume : 4'd0;
-  assign chg = we | tick | common;
+  assign chg = we | (tick & ok & nz) | common;
 endmodule
 
 // The frame counter: a down counter to the next step of the sequence (the
@@ -473,7 +475,7 @@ module apu_ref (input clk, input ce, input res, input [15:0] a, input rw, input 
   wire [4:0] r = a[4:0];
   wire we = ce & sel & ~rw;                             // a register write in this cycle
   assign rd15 = sel & rw & (r == 5'h15);
-  wire q, h, irq, chg1, chg2, tick1, tick2, busy;
+  wire q, h, irq, chg1, chg2, busy;
   wire [3:0] o1, o2, nz, halt;
   reg phase, upd;
   always @(posedge clk) if (ce) begin
@@ -485,15 +487,15 @@ module apu_ref (input clk, input ce, input res, input [15:0] a, input rw, input 
   // counter's steps and $4017 delay, the channels' sequencers, envelopes and
   // sweeps, the length counters): it is 0 in nearly every cycle, so they are
   // one region of the compiled code, run only when it is 1.
-  wire evt = (ce & (busy | tick1 | tick2 | res)) | we | (ce & rd15);
+  wire evt = (ce & (busy | res)) | we | (ce & rd15);
   apu_frame frame (.clk(clk), .ce(ce), .evt(evt), .res(res), .phase(phase), .we(we), .r(r), .d(d),
                    .rd15(ce & rd15), .quarter(q), .half(h), .irq(irq), .busy(busy));
   apu_pulse p1 (.clk(clk), .ce(ce), .evt(evt), .ones(1'b1), .phase(phase), .quarter(q), .half(h),
                 .we(we & (r[4:2] == 3'd0)), .rr(r[1:0]), .d(d), .common(common), .nz(nz[0]),
-                .halt(halt[0]), .out(o1), .chg(chg1), .tick(tick1));
+                .halt(halt[0]), .out(o1), .chg(chg1));
   apu_pulse p2 (.clk(clk), .ce(ce), .evt(evt), .ones(1'b0), .phase(phase), .quarter(q), .half(h),
                 .we(we & (r[4:2] == 3'd1)), .rr(r[1:0]), .d(d), .common(common), .nz(nz[1]),
-                .halt(halt[1]), .out(o2), .chg(chg2), .tick(tick2));
+                .halt(halt[1]), .out(o2), .chg(chg2));
   // The four length counters; the triangle's and noise channel's halt flags
   // are $4008 bit 7 and $400C bit 5 (their channels are stage B).
   apu_lens lens (.clk(clk), .ce(ce), .evt(evt), .res(res), .half(h), .we(we), .r(r), .d(d), .nz(nz),
