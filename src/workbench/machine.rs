@@ -157,6 +157,11 @@ impl Machine {
             rig.set_sim_options(SimOptions::jit())?;
         }
         let compile = start.elapsed();
+        if setup.runtime == Runtime::Jit && !rig.sim().jit_active() {
+            // A body the JIT cannot compile runs interpreted: say so,
+            // since the timing is then the interpreter's.
+            notes.push("the JIT did not compile this program; it runs interpreted".into());
+        }
         for (name, value) in &held {
             rig.set(name, *value)?;
         }

@@ -1,23 +1,23 @@
 # The `gatequest` command line
 
-Status: design; the scene format below is fixed first so that the
-performance scene catalog (`perf/scenes/`) can be written against it.
-Sections are filled in as the commands land.
-
 `gatequest` is a command-line program over the same core as the MCP server
-(`docs/mcp-server.md`): open a workspace, edit it with an MCP-style batch,
-run it, test it, benchmark it. It holds no window and starts no Bevy app.
+(`docs/mcp-server.md`, "Layers"): open a workspace, edit it with an
+MCP-style batch, run it, test it, benchmark it, run the test-ROM suites.
+It holds no window and starts no Bevy app. The commands are a thin
+adapter over `gate_quest::workbench` (`src/workbench/`); the program is
+`src/bin/gatequest/`.
 
 ```sh
-cargo run --release --bin gatequest -- <command> [args]
-cargo run --release --features jit --bin gatequest -- run nes/workspace --rom smb.nes --frames 60 --jit
+cargo build --release --bin gatequest                  # the interpreter only
+cargo build --release --features jit --bin gatequest   # with the JIT (--jit)
 ```
 
 Output is for people by default. Every command takes `--json`: one JSON
-object on standard output, and nothing else there (messages go to standard
-error). Exit codes: 0 success, 1 a check failed (a test, a suite case, a
-`bench` regression gate), 2 the command could not run (bad arguments, a
-file that does not parse, a missing workspace).
+object on standard output and nothing else there (progress and messages
+go to standard error). Exit codes: 0 success, 1 a check failed (a test,
+a suite config, a scene that errored), 2 the command could not run (bad
+arguments, a file that does not parse, a missing workspace; with `--json`
+the object is `{"error": "..."}`).
 
 ## Workspaces
 
@@ -25,20 +25,121 @@ Wherever a command takes `<workspace>` it accepts:
 
 - a workspace folder holding `manifest.json` (`nes/workspace`), or the
   manifest file itself, or any version 5 or 6 workspace file;
-- `demo:<id>`: a built-in demo or gallery item (`demo:cpu16`);
-- a bare name: a workspace of the player's store (`GATEQUEST_DATA_DIR`
-  overrides its folder, as for the game).
+- `demo:<id>`: an editable copy of a built-in demo or gallery item
+  (`demo:cpu16`; the ids are the file names in `assets/demos/` and
+  `assets/gallery/`);
+- `new:<name>`: an empty workspace, for a script to build in;
+- a bare name: a workspace of the player's folder (`GATEQUEST_DATA_DIR`
+  overrides it, as for the game).
 
 ## Commands
 
-| Command | What it does |
-|---|---|
-| `run <workspace> [--circuit c] [--rom file] [--ticks N \| --frames N] [--screen out.png] [--audio out.wav] [--jit \| --interp] [--set input=value ...]` | Compile and run; print ticks/s and, for a known console, % of real time. `--rom` inserts an iNES or Game Boy cartridge into the console's slot. `--screen` writes the last frame of the circuit's screen memory; `--audio` records its speakers. |
-| `test <workspace> [--circuit c]` | Run the stored tests (as the MCP `test` tool); one summary line; exit 1 if any failed. |
-| `bench <scene ...> [--ab <other gatequest>] [--rounds N] [--json]` | Time scenes (below). Compile time is reported apart from run time. `--ab` alternates rounds between this binary and another `gatequest` binary and reports both and the ratio. |
-| `suite nes\|gb [--filter P] [--workspace w] [--jit]` | The test-ROM suites (`docs/suite-runner.md`): every config under `nes/tests/` or `gb/tests/`, a table, exit 1 on any failure. |
-| `script <workspace> <batch.json> [--save [name]] [--out file]` | Apply an MCP-style batch (the `edit` tool's argument, `docs/mcp-server.md`) and print its report; `edit` is the same command. Nothing is written unless `--save` or `--out`. |
-| `info <workspace> [--circuit c]` | Circuits, part counts, and the stats panel's analysis (state bits, depth, compiled program size). |
+### `run`
+
+```sh
+gatequest run <workspace> [--circuit c] [--rom file] [--ticks N | --frames N]
+              [--set input=value ...] [--off pass,..] [--screen out.png]
+              [--audio out.wav] [--jit | --interp]
+```
+
+Compile the circuit (the root, or `--circuit`), hold the `--set` inputs,
+run, and say how fast. A **known console** (the NES or Game Boy
+workspace, found by its cartridge slot) runs in frames and gets a
+real-time percentage; `--rom` inserts an iNES or Game Boy cartridge into
+its slot as the editor does when a ROM is dropped on the window. Without
+`--ticks` or `--frames` a console runs 60 frames, anything else a million
+ticks. `--off` compiles without passes (`func_match`, `lift`, `words`).
+`--screen` writes the first screen part as it shows at the end, as a PNG.
+`--audio` records the circuit's speakers over the run, as the MCP
+`record_audio` tool does (the timing then includes the recording).
+`--jit` needs a build with `--features jit`.
+
+```
+$ gatequest run nes/workspace --rom roms/nestest.nes --frames 120 --screen shot.png
+nes (NES) on the interpreter: compiled in 76 ms
+Inserted nestest.nes: cart_nrom, 16 KiB PRG, 8 KiB CHR, horizontal mirroring
+ran 10,721,040 ticks (120 frames) in 3.95 s: 2.71 Mticks/s, 50.5% of real time
+screen screen written to shot.png
+```
+
+(Numbers are illustrative.)
+
+### `test`
+
+```sh
+gatequest test <workspace> [--circuit c] [--name t]
+```
+
+The stored tests, as the MCP `test` tool runs them: the root and every
+chip it reaches, or one circuit; `--name` only tests of that name.
+Failures in full, then one summary line; exit 1 if any failed.
+
+```
+$ gatequest test adders
+1 of 1 tests passed in 1 circuit(s) (4 cases)
+no tests: main
+```
+
+### `script` (or `edit`)
+
+```sh
+gatequest script <workspace> <batch.json> [--dry-run] [--out file|folder] [--save]
+```
+
+Apply an MCP-style batch: the `edit` tool's argument (`circuit` and `ops`,
+or `edits`), read from a file. Prints the batch report the MCP server
+gives. Nothing is written unless `--out` (a file, or a folder for its
+`manifest.json`) or `--save` (back where the workspace came from: its
+folder or manifest, or the player's folder for a bare name; a demo or a
+version 6 file must use `--out`).
+
+```sh
+gatequest script new:adders adder.json --out build/adders
+gatequest test build/adders
+```
+
+### `info`
+
+```sh
+gatequest info <workspace> [--circuit c]
+```
+
+The circuits with their part and wire counts, the console if it is one,
+the stored tests, and the stats panel's analysis (`sim::stats`): parts by
+kind at the top and flattened, chips, state bits, logic depth with its
+path, and the compiled program's size.
+
+### `bench`
+
+```sh
+gatequest bench [scene ...] [--rounds N] [--tag t,..] [--catalog dir] [--ab <other gatequest>]
+```
+
+Time scenes (below). The arguments are scene files, folders, or scene
+names looked up in the catalog (`perf/scenes/`, or `--catalog`); none
+means the whole catalog. `--rounds` defaults to 5. `--tag` keeps the
+scenes with one of the tags. `--ab B` compares this binary (A) with
+another `gatequest` binary B: see "A/B" below.
+
+### `suite`
+
+```sh
+gatequest suite nes|gb [--filter P,..] [--workspace w] [--jit] [--jobs N] [--unoptimized]
+```
+
+Every suite config under `nes/tests/` or `gb/tests/` (but
+`*.example.json`), run with the native suite runner
+(`docs/suite-runner.md`) in this process: Harte suites one at a time on
+`--jobs` threads, program suites side by side, one per thread. `--filter`
+keeps the configs whose path under the tests folder, or whose stem,
+matches a pattern (`*`, `?`): `--filter "blargg/*"`, `--filter nestest`.
+The workspace defaults to `nes/workspace`, and for the Game Boy to
+`gb/build/data/workspaces/gb` (what `gb/gen/build.sh` makes, with the test
+benches) or else `gb/workspace`. Run it from the repository root. One line
+per config, a total, and exit 1 when anything failed or could not run (a
+test ROM that is not fetched: `nes/tests/README.md`, `gb/tests/README.md`).
+For the full reports (`report.md`, `repro.json`) run one config with
+`examples/nes_suite.rs`.
 
 ## Scenes (`bench`)
 
@@ -145,3 +246,30 @@ alternate A, B, B, A, A, B, ... and each line gives both medians and
 is a reason when the scene did not run (a missing optional ROM, a JIT
 scene in a build without the JIT). With `--ab`, `ab` is
 `{"binary": "...", "results": [...]}` with the same rows for B.
+
+### A/B
+
+`bench --ab B` runs every round of every scene as a fresh process of
+each binary, alternating the order (A then B, B then A, ...) so that
+drift (heat, other load) falls on both alike. B must be a `gatequest`
+that has the worker command:
+
+```sh
+gatequest bench-sample <scene file> <scene name> <interp|jit>
+```
+
+which loads, compiles, warms up and times the scene once and prints one
+JSON object: `{"ticks", "compile_ms", "run_ms", "ticks_per_sec",
+"real_time"}`, or `{"skipped": reason}`, or `{"error": message}`.
+
+A typical comparison of a change against the main line:
+
+```sh
+git worktree add ../base origin/dev/sim-v2
+(cd ../base && cargo build --release --bin gatequest)
+cargo build --release --bin gatequest
+target/release/gatequest bench perf/scenes --ab ../base/target/release/gatequest --rounds 7
+```
+
+The human output gives each binary's line and `B/A`, B's median
+throughput over A's.
