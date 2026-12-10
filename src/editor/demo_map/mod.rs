@@ -3,10 +3,13 @@
 //!
 //! - The road map (left): one stop per level, marigold once one of its
 //!   demos has been opened, sky with a ring and a "You are here" pin for
-//!   the current one, white before that; the last stop is a larger tile.
+//!   the current one (the stop of the next challenge on the [`track`]
+//!   while there is one, else of the demo opened last), white before
+//!   that; the last stop is a larger tile.
 //!   The road is laid out from the level count ([`road`]). Click a stop to
-//!   pick the level. A progress card in the corner counts the opened demos
-//!   and names the next stop.
+//!   pick the level. A progress card in the corner counts the opened
+//!   demos and names the next challenge (once the track is done, the next
+//!   stop). Challenge cards say "Up next", "Skipped" or "Locked".
 //! - The level panel (right): the stop's title and description, its demos
 //!   as cards with a thumbnail ([`thumbnail`]) and a visited box, and
 //!   "Open" and "Copy to my workshop"; below them its build-it challenges
@@ -25,6 +28,7 @@ pub mod challenges;
 pub mod progress;
 pub mod road;
 pub mod thumbnail;
+pub mod track;
 
 use std::sync::Arc;
 
@@ -63,7 +67,9 @@ pub fn gallery_items<'a>(gallery: &'a [Demo], category: Option<&str>) -> Vec<&'a
         .collect()
 }
 
-/// The road's state from the catalog and the record.
+/// The road's state from the catalog and the record. "You are here"
+/// stands on the stop of the next challenge while the track has one
+/// ([`track::next_in`]), else on the stop of the demo opened last.
 pub fn catalog_status(catalog: &DemoCatalog, progress: &DemoProgress) -> RoadStatus {
     let levels: Vec<u32> = catalog.levels.iter().map(|l| l.level).collect();
     let demos: Vec<(u32, &str)> = catalog
@@ -71,7 +77,13 @@ pub fn catalog_status(catalog: &DemoCatalog, progress: &DemoProgress) -> RoadSta
         .iter()
         .map(|d| (d.level, d.id.as_str()))
         .collect();
-    road_status(&levels, &demos, progress)
+    let mut status = road_status(&levels, &demos, progress);
+    if let Some(stop) =
+        track::next_in(catalog, progress).and_then(|c| levels.iter().position(|&l| l == c.level))
+    {
+        status.put_current(stop);
+    }
+    status
 }
 
 /// The demo a level starts on: its first unopened demo, else the one
@@ -495,6 +507,22 @@ pub fn demo_map_system(
                 next_state.set(GameState::Simulating);
             }
             Action::OpenChallenge(challenge) => {
+                // The lock policy (none for now): a locked challenge
+                // first skips the ones before it, or stays shut.
+                let ids = track::ids(catalog);
+                if let Some(i) = ids.iter().position(|id| *id == challenge.id) {
+                    match track::open_outcome(&ids, i, &progress, track::LOCK_POLICY) {
+                        track::OpenOutcome::Open => {}
+                        track::OpenOutcome::SkipAhead(_) => {
+                            if track::skip_ahead(&ids, i, &mut progress)
+                                && let Err(e) = progress.save()
+                            {
+                                warn!("Cannot save the demo map progress: {e}");
+                            }
+                        }
+                        track::OpenOutcome::Refused(_) => continue,
+                    }
+                }
                 open_in_editor(
                     editor.as_deref_mut(),
                     &mut load,
@@ -894,18 +922,22 @@ fn progress_card(
     let p = kit.p;
     let rect = to_rect(layout.progress_card());
     let next = status.next.and_then(|i| catalog.levels.get(i));
+    // While the track has a challenge to do, the card names it.
+    let challenge = track::next_in(catalog, progress);
     let response = ui
         .interact(rect, ui.id().with("progress"), Sense::click())
-        .on_hover_text(if next.is_some() {
-            "Go to the next stop"
-        } else {
-            "Every stop visited"
+        .on_hover_text(match (challenge, next) {
+            (Some(c), _) => format!("Go to stop {}: {}", c.level, c.title),
+            (None, Some(_)) => "Go to the next stop".into(),
+            (None, None) => "Every stop visited".into(),
         });
     crate::audio::ui_sounds::button(&response);
-    if response.clicked()
-        && let Some(level) = next
-    {
-        actions.push(Action::SelectLevel(level.level));
+    if response.clicked() {
+        if let Some(c) = challenge {
+            actions.push(Action::SelectLevel(c.level));
+        } else if let Some(level) = next {
+            actions.push(Action::SelectLevel(level.level));
+        }
     }
     let painter = ui.painter();
     kit.card(painter, rect, 14.0, p.tile);
@@ -945,6 +977,36 @@ fn progress_card(
         FontId::monospace(12.0 * s),
         p.text,
     );
+    if let Some(c) = challenge {
+        kit.text(
+            painter,
+            at(16.0, 100.0),
+            Align2::LEFT_CENTER,
+            format!("Next challenge · stop {}:", c.level),
+            kit.body(13.0),
+            p.text_secondary,
+        );
+        let title = painter.layout_job(egui::text::LayoutJob {
+            wrap: egui::text::TextWrapping {
+                max_width: rect.width() - 32.0 * s,
+                max_rows: 1,
+                break_anywhere: false,
+                overflow_character: Some('…'),
+            },
+            ..egui::text::LayoutJob::simple(
+                c.title.clone(),
+                kit.heavy(14.0),
+                kit.c(p.text),
+                rect.width() - 32.0 * s,
+            )
+        });
+        painter.galley(
+            at(16.0, 122.0) - egui::vec2(0.0, title.size().y * 0.5),
+            title,
+            Color32::PLACEHOLDER,
+        );
+        return;
+    }
     match next {
         Some(level) => {
             kit.text(
@@ -1100,12 +1162,18 @@ fn level_panel(
                 if !level_challenges.is_empty() {
                     let (done, total) = challenges::level_count(catalog, level.level, progress);
                     challenges::heading(ui, kit, done, total);
+                    let ids = track::ids(catalog);
+                    let next = track::next_in(catalog, progress).map(|c| c.id.as_str());
                     for challenge in level_challenges {
+                        let index = ids.iter().position(|id| *id == challenge.id);
+                        let state = index.map_or(track::ChallengeState::Open, |i| {
+                            track::state(&ids, i, progress, track::LOCK_POLICY)
+                        });
                         challenges::card(
                             ui,
                             kit,
                             challenge,
-                            progress.is_completed(&challenge.id),
+                            (state, next == Some(challenge.id.as_str())),
                             actions,
                         );
                     }
@@ -1465,6 +1533,38 @@ mod tests {
         assert!(gallery_items(&catalog.gallery, Some("no such shelf")).is_empty());
     }
 
+    /// The pin stands on the next challenge's stop, whatever demos were
+    /// opened last; once the track is done, on the last demo's stop.
+    #[test]
+    fn you_are_here_follows_the_next_challenge() {
+        let catalog = demos::catalog().unwrap();
+        let level_of = |status: &RoadStatus| status.current.map(|i| catalog.levels[i].level);
+        // A new player: stop 1, though nothing is opened.
+        let fresh = DemoProgress::in_memory();
+        assert_eq!(level_of(&catalog_status(catalog, &fresh)), Some(1));
+        assert_eq!(initial_selection(catalog, &fresh).level, Some(1));
+        // The counter opened last, the stop 1 challenges done: stop 2.
+        let mut progress = DemoProgress::with_opened(["gates", "counter"]);
+        for c in catalog.challenges.iter().filter(|c| c.level == 1) {
+            progress.mark_completed(&c.id);
+        }
+        let status = catalog_status(catalog, &progress);
+        assert_eq!(level_of(&status), Some(2));
+        let stop7 = catalog.levels.iter().position(|l| l.level == 7).unwrap();
+        assert_eq!(status.stops[stop7], StopState::Visited);
+        assert_eq!(initial_selection(catalog, &progress).level, Some(2));
+        // Skipped ones are passed over.
+        for c in catalog.challenges.iter().filter(|c| c.level == 2) {
+            progress.mark_skipped(&c.id);
+        }
+        assert_eq!(level_of(&catalog_status(catalog, &progress)), Some(3));
+        // The track done: back to the demo opened last.
+        for c in &catalog.challenges {
+            progress.mark_completed(&c.id);
+        }
+        assert_eq!(level_of(&catalog_status(catalog, &progress)), Some(7));
+    }
+
     #[test]
     fn the_map_opens_on_the_current_stop_with_its_next_demo() {
         let catalog = demos::catalog().unwrap();
@@ -1482,7 +1582,12 @@ mod tests {
             .map(|d| d.id.as_str())
             .collect();
         ids.push("register");
-        let progress = DemoProgress::with_opened(ids);
+        let mut progress = DemoProgress::with_opened(ids);
+        // "You are here" follows the next challenge: with those of stops
+        // 1 to 6 done, it is on stop 7 too.
+        for c in catalog.challenges.iter().filter(|c| c.level <= 6) {
+            progress.mark_completed(&c.id);
+        }
         let picked = initial_selection(catalog, &progress);
         assert_eq!(picked.level, Some(7));
         assert_eq!(picked.demo.as_deref(), Some("counter"));

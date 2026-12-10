@@ -652,6 +652,10 @@ runs on the player's circuit.
 | `allowed` | Optional. The only primitive `type`s the circuit may use besides `Input`, `Output` and `Display`. |
 | `forbidden` | Optional. Primitive `type`s, and `"demo/circuit"` definitions (a demo placed as a chip that would be the answer), it must not use. |
 | `uses` | As for demos: the `"demo/circuit"` references in the starter file (usually none). |
+| `hints` | Optional. Hints the card reveals one at a time ("Hint", then "Another hint"), the last close to the answer. None may be empty. |
+| `demo` | Optional. The id of the demo or gallery item that shows the circuit built: the card's "See it built" opens it read-only, and a card on it leads back to the challenge. Loading refuses an id that is neither. |
+| `guide` | Optional. The steps of a guided challenge (the first lesson, `first_light`): each `{"say": "…", "when": {…}}`, where `when` is `{"count": {"Input": 2}}` (at least that many parts of each primitive type), `{"wired": {"from": "Input", "to": "And", "inputs": 2}}` (a `to` part with that many input pins wired from as many `from` parts; `inputs` defaults to 1) or `{"seen": [1, 0]}` (the Output has shown these values in order while the player tried the built circuit). The card shows the first step not met and points the parts bar at the part it asks for; once every step is met, the circuit is checked by itself, and a pass finishes the lesson. |
+| `ports` | Optional. `"by_kind"`: the player places the ports, so the starter may have none; the check takes the root's Inputs and Outputs, top to bottom, as the table test's `inputs` and `outputs` (one bit each), whatever their labels, and says how many it needs when the count differs. Only for a `table` test. |
 | `test` | One of `table`, `formula` or `sequence`, below. |
 
 The rules apply to the whole circuit: chips (subcircuits, demos, saved

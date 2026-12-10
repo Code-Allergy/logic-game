@@ -21,6 +21,7 @@
 //! and runs the cases on it, which takes microseconds to milliseconds.
 
 pub mod expr;
+pub mod guide;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -33,6 +34,7 @@ use uuid::Uuid;
 use super::source::{self, SourceFile};
 use super::{DemoCatalog, GateKind, WorkspaceDocument};
 use expr::Expr;
+use guide::GuideStep;
 
 /// Inputs of a `formula` test with more bits than this between them need
 /// `samples` (2^16 cases is the most an exhaustive check runs).
@@ -109,6 +111,14 @@ pub(super) struct ManifestChallenge {
     forbidden: Vec<String>,
     #[serde(default)]
     uses: Vec<String>,
+    #[serde(default)]
+    hints: Vec<String>,
+    #[serde(default)]
+    demo: Option<String>,
+    #[serde(default)]
+    guide: Vec<guide::StepSpec>,
+    #[serde(default)]
+    ports: Option<String>,
     test: TestSpec,
 }
 
@@ -209,6 +219,18 @@ pub struct Challenge {
     /// The forbidden chips: reference, definition id, name for the player.
     forbidden_defs: Vec<(String, Uuid, String)>,
     pub test: ChallengeTest,
+    /// Hints, shown one at a time; the last is close to the answer.
+    pub hints: Vec<String>,
+    /// The demo or gallery item that shows this circuit built ("See it
+    /// built"); checked once the gallery has loaded ([`check_demo_links`]).
+    pub demo: Option<String>,
+    /// The steps of a guided challenge (the first lesson); empty for the
+    /// others.
+    pub guide: Vec<GuideStep>,
+    /// The player places the ports: the check takes the Inputs and the
+    /// Outputs top to bottom as the test's ports, whatever their labels
+    /// (`"ports": "by_kind"`, for a table test).
+    pub ports_by_kind: bool,
     /// The starter file as written.
     pub source: SourceFile,
     /// The starter: the ports, placed and labelled.
@@ -305,11 +327,69 @@ impl Challenge {
             && self.refused_part(chip).is_none()
     }
 
+    /// `workspace` with its root's Inputs and Outputs, top to bottom,
+    /// labelled as the test's ports (for [`Self::ports_by_kind`]).
+    pub fn label_by_kind(
+        &self,
+        workspace: &WorkspaceDocument,
+    ) -> Result<WorkspaceDocument, Failure> {
+        let mut workspace = workspace.clone();
+        let nodes = &mut workspace.root.nodes;
+        let order = |input: bool| -> Vec<usize> {
+            let mut at: Vec<usize> = (0..nodes.len())
+                .filter(|&i| match nodes[i].kind {
+                    GateKind::Input { .. } => input,
+                    GateKind::Output { .. } => !input,
+                    _ => false,
+                })
+                .collect();
+            at.sort_by(|&a, &b| {
+                nodes[b]
+                    .y
+                    .total_cmp(&nodes[a].y)
+                    .then(nodes[a].x.total_cmp(&nodes[b].x))
+            });
+            at
+        };
+        let (ins, outs) = (order(true), order(false));
+        if ins.len() != self.inputs.len() || outs.len() != self.outputs.len() {
+            let plural =
+                |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+            return Err(Failure::Placed(format!(
+                "it needs {} and {}, and has {} and {}",
+                plural(self.inputs.len(), "Input"),
+                plural(self.outputs.len(), "Output"),
+                plural(ins.len(), "Input"),
+                plural(outs.len(), "Output"),
+            )));
+        }
+        for (i, port) in ins
+            .iter()
+            .zip(&self.inputs)
+            .chain(outs.iter().zip(&self.outputs))
+        {
+            nodes[*i].label = Some(port.name.clone());
+        }
+        Ok(workspace)
+    }
+
     /// Run the test on `workspace`.
     pub fn check(&self, workspace: &WorkspaceDocument) -> CheckReport {
         let fail = |failure| CheckReport {
             cases: 0,
             failure: Some(failure),
+        };
+        let relabelled;
+        let workspace = if self.ports_by_kind {
+            match self.label_by_kind(workspace) {
+                Ok(w) => {
+                    relabelled = w;
+                    &relabelled
+                }
+                Err(e) => return fail(e),
+            }
+        } else {
+            workspace
         };
         if let Some((part, circuit)) = self.refused_part(workspace) {
             return fail(Failure::Part {
@@ -732,6 +812,9 @@ pub enum Failure {
     Build(String),
     /// A port the test needs is missing or has the wrong width.
     Port(String),
+    /// The player places the ports ([`Challenge::ports_by_kind`]), and
+    /// there are not as many as the test needs.
+    Placed(String),
     /// A part the rules refuse.
     Part {
         part: String,
@@ -754,6 +837,7 @@ impl fmt::Display for Failure {
         match self {
             Failure::Build(e) => write!(f, "The circuit does not build: {e}."),
             Failure::Port(e) => write!(f, "Ports: {e}. Keep the starter's ports and labels."),
+            Failure::Placed(e) => write!(f, "Not yet: {e}."),
             Failure::Part {
                 part,
                 circuit,
@@ -838,6 +922,9 @@ pub(super) fn load(
         if entry.title.trim().is_empty() || entry.brief.trim().is_empty() {
             return Err(place("needs a title and a brief".into()));
         }
+        if entry.hints.iter().any(|h| h.trim().is_empty()) {
+            return Err(place("\"hints\": a hint is empty".into()));
+        }
         let source = source::parse(&read(&file)?).map_err(|e| place(e.to_string()))?;
         let used = source.external_uses();
         let listed: BTreeSet<String> = entry.uses.iter().cloned().collect();
@@ -888,10 +975,38 @@ pub(super) fn load(
             }
             Ok(ports)
         };
-        let (inputs, outputs) = (ports(true)?, ports(false)?);
+        let ports_by_kind = match entry.ports.as_deref() {
+            None => false,
+            Some("by_kind") => true,
+            Some(other) => {
+                return Err(place(format!("\"ports\": \"{other}\" is not \"by_kind\"")));
+            }
+        };
+        let (inputs, outputs) = if ports_by_kind {
+            // The player places them: the test's columns, one bit each.
+            let TestSpec::Table {
+                inputs, outputs, ..
+            } = &entry.test
+            else {
+                return Err(place("\"ports\": \"by_kind\" needs a table test".into()));
+            };
+            let one_bit = |names: &[String]| -> Vec<Port> {
+                names
+                    .iter()
+                    .map(|n| Port {
+                        name: n.clone(),
+                        w: 1,
+                    })
+                    .collect()
+            };
+            (one_bit(inputs), one_bit(outputs))
+        } else {
+            (ports(true)?, ports(false)?)
+        };
         if inputs.is_empty() || outputs.is_empty() {
             return Err(place("the starter needs inputs and outputs".into()));
         }
+        let guide = guide::load(entry.guide).map_err(place)?;
 
         // Parts rules.
         for t in entry.allowed.iter().flatten() {
@@ -929,11 +1044,32 @@ pub(super) fn load(
             forbidden: entry.forbidden,
             forbidden_defs,
             test,
+            hints: entry.hints,
+            demo: entry.demo,
+            guide,
+            ports_by_kind,
             source,
             starter: Arc::new(starter),
             inputs,
             outputs,
         });
+    }
+    Ok(())
+}
+
+/// Check that every challenge's `demo` names a demo or gallery item (once
+/// both are loaded).
+pub(super) fn check_demo_links(catalog: &DemoCatalog) -> Result<(), String> {
+    for c in &catalog.challenges {
+        if let Some(demo) = &c.demo
+            && catalog.get(demo).is_none()
+        {
+            return Err(format!(
+                "challenge \"{}\" ({}): \"demo\": no demo or gallery item \"{demo}\"",
+                c.id,
+                starter_file(&c.id)
+            ));
+        }
     }
     Ok(())
 }

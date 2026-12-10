@@ -629,6 +629,10 @@ pub struct HudLayout {
     pub transport: Vec2,
 }
 
+/// The narrowest canvas area a circuit is fitted into beside the left
+/// column ([`HudLayout::free_area_beside_left_column`]).
+pub const MIN_FIT_WIDTH: f32 = 320.0;
+
 impl HudLayout {
     pub fn new(screen: Vec2) -> Self {
         let compact = screen.x < 1600.0 || screen.y < 900.0;
@@ -848,6 +852,26 @@ impl HudLayout {
     pub fn free_area_in_window(&self, scale: f32) -> Rect {
         let free = self.free_area();
         Rect::from_corners(free.min * scale, free.max * scale)
+    }
+
+    /// [`Self::free_area_beside_left_column`] in the window's logical
+    /// pixels at UI scale `scale`.
+    pub fn free_area_beside_left_column_in_window(&self, scale: f32) -> Rect {
+        let free = self.free_area_beside_left_column();
+        Rect::from_corners(free.min * scale, free.max * scale)
+    }
+
+    /// [`Self::free_area`] right of the left column, for a circuit shown
+    /// beside a card there (the challenge card), so the card covers none
+    /// of it; the whole free area when that would leave less than
+    /// [`MIN_FIT_WIDTH`].
+    pub fn free_area_beside_left_column(&self) -> Rect {
+        let mut free = self.free_area();
+        let left = self.left_column_rect(false).max.x + self.gap;
+        if free.max.x - left >= MIN_FIT_WIDTH {
+            free.min.x = left;
+        }
+        free
     }
 
     /// The canvas area no card covers: between the top and bottom rows,
