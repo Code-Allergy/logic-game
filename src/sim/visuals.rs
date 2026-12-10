@@ -1948,8 +1948,8 @@ pub fn apply_theme_to_canvas_system(
         && let Some((old, new)) = art.use_name_face(theme.fonts().heavy, &mut fonts)
     {
         for mut font in &mut faces {
-            if matches!(&font.font, bevy::text::FontSource::Handle(h) if *h == old) {
-                font.font = new.clone().into();
+            if font.font == old {
+                font.font = new.clone();
             }
         }
     }

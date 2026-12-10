@@ -359,12 +359,13 @@ impl Palette {
         shadow_blur: 0.0,
     };
 
-    /// Soft Clay: pastel lavender with light outlines.
+    /// Soft Clay: pastel lavender with soft mid-lavender outlines (dark
+    /// enough for pin rings and switch knobs: 3:1 on every surface).
     pub const CLAY: Palette = Palette {
         bench: hex(0xF7F4FB),
         bench_dot: hex(0xE6E0F0),
         tile: hex(0xFFFFFF),
-        ink: hex(0xD6D0E2),
+        ink: hex(0x6B6585),
         text: hex(0x4D4763),
         text_secondary: hex(0x6B6585),
         text_faint: hex(0x8D88A3),
@@ -963,6 +964,43 @@ mod tests {
             assert!(contrast(safe.tile, safe.bus) >= 4.5, "{id:?}");
             assert!(contrast(safe.text, safe.bus_zero) >= 4.5, "{id:?}");
             assert!(contrast(safe.on_ink, safe.on) >= 4.5, "{id:?}");
+        }
+    }
+
+    /// Marks drawn in ink (outlines, pin rings, switch knobs) stand out
+    /// from every surface they are drawn on: at least 3:1 (WCAG 1.4.11,
+    /// non-text contrast). Workshop night is kept exactly as designed:
+    /// its ink is a near-black shadow tone and its outlines are meant to
+    /// sink into the dark bench; its parts read by their fills, and the
+    /// marks that must stand out alone (the minimap's logic parts, the
+    /// inspector's swatch) are drawn in text colour in every theme.
+    #[test]
+    fn ink_marks_stand_out_in_every_theme() {
+        for id in ThemeId::ALL {
+            if id == ThemeId::Night {
+                continue;
+            }
+            let p = id.palette();
+            for (name, surface) in [
+                ("bench", p.bench),
+                ("tile", p.tile),
+                ("logic", p.logic),
+                ("well", p.well),
+                ("raised", p.raised),
+                ("state_tint", p.state_tint),
+                ("io_tint", p.io_tint),
+            ] {
+                let ratio = contrast(p.ink, surface);
+                assert!(ratio >= 3.0, "{id:?}: ink on {name} {ratio:.2}");
+            }
+        }
+        // The text-coloured marks, in every theme including night.
+        for id in ThemeId::ALL {
+            let p = id.palette();
+            for surface in [p.well, p.logic] {
+                let ratio = contrast(p.text, surface);
+                assert!(ratio >= 3.0, "{id:?}: {ratio:.2}");
+            }
         }
     }
 

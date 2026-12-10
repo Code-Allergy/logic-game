@@ -9,9 +9,11 @@
 //!   Fredoka SemiBold (Toybox), Baloo 2 Bold (Circuit Critters), IBM Plex
 //!   Sans SemiBold (Bench), Patrick Hand (Paper Craft). Fredoka and Baloo
 //!   2 are their variable fonts fixed at that weight, and they and Patrick
-//!   Hand are cut to Latin (`pyftsubset`; their licences reserve no
-//!   name); IBM Plex Sans is IBM's own static file, unmodified (its
-//!   licence reserves the name "Plex").
+//!   Hand are cut (`pyftsubset`; their licences reserve no name) to Latin,
+//!   Latin Extended-A, sub- and superscripts, arrows and `± × ÷ − ≠ ≤ ≥`,
+//!   as far as each covers them; IBM Plex Sans is IBM's own static file,
+//!   unmodified (its licence reserves the name "Plex"). What a face lacks
+//!   (Cyrillic, say) falls back to Nunito, in egui and on the canvas.
 
 pub const NUNITO_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Nunito-SemiBold.ttf");
 pub const NUNITO_EXTRABOLD: &[u8] = include_bytes!("../assets/fonts/Nunito-ExtraBold.ttf");

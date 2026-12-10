@@ -1624,7 +1624,8 @@ pub fn ui_for_selected_gate(
                             let swatch = match family {
                                 Family::State => palette.state,
                                 Family::Io => palette.io,
-                                Family::Logic => palette.ink,
+                                // Reads on the logic fill in every theme.
+                                Family::Logic => palette.text,
                             };
                             ui.painter().rect_filled(
                                 egui::Rect::from_center_size(icon.center(), egui::vec2(18.0, 16.0)),
