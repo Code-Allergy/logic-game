@@ -115,6 +115,18 @@ fn spawn_main_menu(
                 font(56.0),
                 TextColor(palette.text),
             ));
+            // The version, small in the corner (for bug reports).
+            parent.spawn((
+                Text::new(format!("v{}", crate::GAME_VERSION)),
+                font(14.0),
+                TextColor(palette.text_secondary),
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: Val::Px(14.0),
+                    bottom: Val::Px(10.0),
+                    ..default()
+                },
+            ));
             parent
                 .spawn(button(MainMenuButtonAction::Start))
                 .with_child(label("Start"));

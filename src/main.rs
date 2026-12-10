@@ -1,3 +1,7 @@
+// Release builds on Windows are a GUI program: no console window beside
+// the game (debug builds keep it, for the log).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::env;
 
 use bevy::prelude::*;
@@ -71,6 +75,7 @@ fn main() {
             // host that answers a missing file with a page breaks the
             // load).
             .set(AssetPlugin {
+                file_path: asset_folder(),
                 meta_check: bevy::asset::AssetMetaCheck::Never,
                 ..default()
             })
@@ -107,6 +112,7 @@ fn main() {
         .add_systems(
             Startup,
             (
+                || info!("{GAME_TITLE} {}", gate_quest::GAME_VERSION),
                 initial_startup_system.before(configure_camera_scaling),
                 configure_camera_scaling,
             ),
@@ -126,6 +132,22 @@ fn main() {
     }
 
     app.run();
+}
+
+/// The assets folder: `assets` beside the executable (Bevy's default;
+/// under `cargo run`, the package's), except in a macOS `.app` bundle,
+/// where it is `Contents/Resources/assets` (the release workflow puts it
+/// there: `Contents/MacOS` is for code).
+fn asset_folder() -> String {
+    #[cfg(target_os = "macos")]
+    if let Some(resources) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/assets")))
+        .filter(|dir| dir.is_dir())
+    {
+        return resources.to_string_lossy().into_owned();
+    }
+    "assets".to_string()
 }
 
 /// `--mcp`: serve the MCP tools on the open workspace, over HTTP on this

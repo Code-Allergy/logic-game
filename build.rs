@@ -9,6 +9,7 @@ mod icon;
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=src/icon.rs");
+    println!("cargo::rerun-if-env-changed=GATEQUEST_VERSION");
     let target = env::var("TARGET").unwrap();
     // The simulator's wasm JIT (logi-sim feature `jit` on wasm32) puts the
     // functions it generates in the module's function table, which must be
@@ -31,7 +32,11 @@ fn windows_resources() {
     let out = Path::new(&out);
     let ico = out.join("gatequest.ico");
     std::fs::write(&ico, icon::ico()).unwrap();
-    let version = env::var("CARGO_PKG_VERSION").unwrap();
+    // As `GAME_VERSION` (src/lib.rs): the release's, else the package's.
+    let version = env::var("GATEQUEST_VERSION")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| env::var("CARGO_PKG_VERSION").unwrap());
     let numbers: Vec<u16> = version
         .split(['.', '-', '+'])
         .take(3)

@@ -3,6 +3,8 @@
 //!
 //! ```sh
 //! cargo run --example icons -- out/
+//! # or without building the game (as the release workflow does):
+//! rustc -O --edition 2024 examples/icons.rs -o make-icons && ./make-icons out/
 //! ```
 //!
 //! Writes into the folder:
@@ -15,7 +17,10 @@
 
 use std::path::PathBuf;
 
-use gate_quest::icon;
+/// The icon module on its own (only `std`), so this file also builds with
+/// plain `rustc`.
+#[path = "../src/icon.rs"]
+mod icon;
 
 fn main() -> std::io::Result<()> {
     let dir = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "icons".into()));
