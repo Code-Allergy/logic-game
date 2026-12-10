@@ -146,6 +146,11 @@ prints the two merged result files instead.
 - A side that fails a round (crashes, or writes no result) has that
   round left out and the comparison goes on with the others; a side that
   fails every round is an error.
+- A round that writes its result but exits with a failure (a scene
+  failed, or a ROM is missing with `--require-roms`) is kept, and the
+  comparison then exits 1, naming the rounds.
+- Demo scenes measure the circuits built into each binary, not the
+  `assets/` of the working directory.
 - B must have the shared runner: a `gatequest` from before the runner
   moved into it (or any other program) is recognised before anything
   runs, and refused. To compare with an older revision, use `cargo xtask
