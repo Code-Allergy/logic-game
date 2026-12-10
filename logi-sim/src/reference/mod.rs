@@ -27,7 +27,7 @@ use smallvec::{SmallVec, smallvec};
 
 use crate::netlist::{
     CombDeps, DefId, Definition, Design, NetId, NodeId, NodeKind, SPEAKER_TICK_BITS,
-    SPEAKER_TICK_SHIFT, ScreenMode, SpeakerMode, ValidationError, mask,
+    SPEAKER_TICK_SHIFT, ScreenMode, SpeakerMode, TerminalLayout, ValidationError, mask,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +132,14 @@ impl Inst {
                     inst.writes.insert(id, None);
                     inst.writes2.insert(id, None);
                     // `prev | tick << 16`.
+                    inst.state.insert(id, 0);
+                    inst.next.insert(id, 0);
+                }
+                NodeKind::Terminal { tx_bits, .. } => {
+                    inst.mems.insert(id, vec![0u64; 2usize << tx_bits]);
+                    inst.writes.insert(id, None);
+                    inst.writes2.insert(id, None);
+                    // The receive queue's head.
                     inst.state.insert(id, 0);
                     inst.next.insert(id, 0);
                 }
@@ -303,6 +311,27 @@ impl Reference {
         self.inst(path)?.mems.get(node).map(Vec::as_slice)
     }
 
+    /// Set word `addr` of the memory of `node` in the instance reached by
+    /// `path` (a host writing it between ticks, as [`crate::sim::Sim::set_mem_word`]
+    /// does): nothing is evaluated until the next tick. Returns false if
+    /// there is no such memory or word.
+    pub fn set_mem_word(&mut self, path: &[NodeId], node: NodeId, addr: usize, value: u64) -> bool {
+        let mut inst = &mut self.root;
+        for n in path {
+            match inst.children.get_mut(*n) {
+                Some(child) => inst = child,
+                None => return false,
+            }
+        }
+        match inst.mems.get_mut(node).and_then(|m| m.get_mut(addr)) {
+            Some(word) => {
+                *word = value;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Commit, advance the tick count, settle.
     pub fn tick(&mut self) -> Result<(), ReferenceError> {
         self.root.commit();
@@ -444,6 +473,10 @@ fn eval(
             .map(|k| inst.mems[id][i(3 + k) as usize])
             .collect(),
         Screen { .. } | Speaker { .. } => smallvec![],
+        Terminal { tx_bits, rx_bits } => {
+            let (byte, ready) = terminal_rx(&inst.mems[id], inst.state[id], *tx_bits, *rx_bits);
+            smallvec![byte, b(ready)]
+        }
         Instance(child) => {
             let child_inputs: Vec<u64> = (0..node.inputs.len()).map(i).collect();
             let child_def = &ctx.design.defs[*child];
@@ -549,10 +582,33 @@ fn compute_next(def: &Definition, inst: &mut Inst) {
                 inst.writes2[id] = we.then_some((count_at, (count + 1) & mask(32), u64::MAX));
                 prev_next | (((tick + 1) % (1u64 << SPEAKER_TICK_BITS)) << 16)
             }
+            NodeKind::Terminal { tx_bits, rx_bits } => {
+                let lay = TerminalLayout {
+                    tx_bits: *tx_bits,
+                    rx_bits: *rx_bits,
+                };
+                let count = inst.mems[id][lay.tx_count()] & mask(32);
+                let head = inst.state[id];
+                let (_, ready) = terminal_rx(&inst.mems[id], head, *tx_bits, *rx_bits);
+                let (byte, we, take) = (i(0), i(1) != 0, i(2) != 0);
+                let slot = (count & mask(*tx_bits)) as usize;
+                inst.writes[id] = we.then_some((slot, byte, u64::MAX));
+                inst.writes2[id] = we.then_some((lay.tx_count(), (count + 1) & mask(32), u64::MAX));
+                (head + u64::from(ready && take)) & mask(32)
+            }
             _ => continue,
         };
         inst.next[id] = next;
     }
+}
+
+/// A terminal's receive side: the byte at the head of its queue (0 when
+/// it is empty) and whether there is one.
+fn terminal_rx(mem: &[u64], head: u64, tx_bits: u8, rx_bits: u8) -> (u64, bool) {
+    let lay = TerminalLayout { tx_bits, rx_bits };
+    let ready = mem[lay.rx_tail()] & mask(32) != head;
+    let at = lay.rx_base() + (head & mask(rx_bits)) as usize;
+    (if ready { mem[at] & 0xFF } else { 0 }, ready)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

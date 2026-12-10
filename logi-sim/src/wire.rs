@@ -27,12 +27,13 @@ use crate::sim::SimOptions;
 use crate::stream::{
     DEFAULT_RING_RECORDS, Recording, SharedRecording, StreamMsg, StreamProbe, StreamRing,
 };
+use crate::terminal::TerminalTarget;
 
 mod words;
 pub use words::MemWords;
 
 /// The wire format's version: bump it when a message changes.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// Identifies the simulator sources this build was made from (a hash of
 /// `logi-sim/src`, taken by its build script). The page and the worker are
@@ -66,6 +67,12 @@ pub enum ToWorker {
     },
     /// Root input values; later entries win.
     SetInputs(Vec<(NodeId, u64)>),
+    /// Bytes for a terminal's receive queue ([`crate::engine::EngineCore::push_bytes`]),
+    /// in order with the other messages, never merged.
+    PushBytes {
+        target: TerminalTarget,
+        bytes: Vec<u8>,
+    },
     SetRate(Rate),
     Step(u64),
     Reset,
@@ -401,6 +408,24 @@ impl Client {
         }
     }
 
+    /// Queued in order; consecutive bytes for one terminal go in one
+    /// message.
+    pub fn push_bytes(&mut self, target: TerminalTarget, bytes: &[u8]) {
+        if let Some(ToWorker::PushBytes {
+            target: t,
+            bytes: b,
+        }) = self.out.last_mut()
+            && *t == target
+        {
+            b.extend_from_slice(bytes);
+            return;
+        }
+        self.out.push(ToWorker::PushBytes {
+            target,
+            bytes: bytes.to_vec(),
+        });
+    }
+
     pub fn set_rate(&mut self, rate: Rate) {
         self.out.push(ToWorker::SetRate(rate));
     }
@@ -678,6 +703,9 @@ impl SimHost {
                         self.engine.core.set_input(n, x);
                     }
                 }
+                ToWorker::PushBytes { target, bytes } => {
+                    self.engine.core.push_bytes(target, &bytes)
+                }
                 ToWorker::SetRate(r) => self.engine.core.set_rate(r),
                 ToWorker::Step(n) => self.engine.core.step(n),
                 ToWorker::Reset => self.engine.core.reset(),
@@ -894,6 +922,57 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Bytes for a terminal cross the wire in order, consecutive ones for
+    /// one terminal in one message, never merged like inputs, and the
+    /// worker's engine echoes them all.
+    #[test]
+    fn terminal_bytes_cross_the_wire() {
+        use crate::terminal::{TerminalTarget, TxCursor};
+        let (d, term) = fixtures::terminal_echo(6, 4);
+        let take = d.defs[d.root].find("take").unwrap();
+        let target = TerminalTarget {
+            path: vec![],
+            node: term,
+            rx_bits: 4,
+        };
+        let mut client = Client::new();
+        client.receive(FromWorker::Ready {
+            jit: false,
+            version: PROTOCOL_VERSION,
+            build: BUILD_ID.to_string(),
+        });
+        client.push_bytes(target.clone(), b"ab");
+        client.push_bytes(target.clone(), b"c");
+        client.set_input(take, 1);
+        client.push_bytes(target.clone(), b"d");
+        let out = client.take_outgoing();
+        assert_eq!(out.len(), 3, "{out:?}");
+        let mut h = host();
+        h.push(ToWorker::Load {
+            revision: 1,
+            design: d,
+        });
+        for m in out {
+            assert!(
+                matches!(m, ToWorker::PushBytes { .. } | ToWorker::SetInputs(_)),
+                "unexpected {m:?}"
+            );
+            h.push(decode(&encode(&m)).unwrap());
+        }
+        h.push(ToWorker::Step(50));
+        h.run_batch(Duration::from_secs(5), &clock());
+        let sim = h.engine().core.sim().unwrap();
+        let mem = sim
+            .mem_index(&crate::compile::NodePath {
+                instances: vec![],
+                node: term,
+            })
+            .unwrap();
+        let mut echoed = Vec::new();
+        TxCursor::new(6).drain(sim.mem(mem), &mut echoed);
+        assert_eq!(echoed, b"abcd");
     }
 
     #[test]
