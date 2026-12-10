@@ -20,7 +20,8 @@
 //! - **Dead stores.** A slot write is stored only if a read of that value
 //!   loads it from memory: a read in a later chunk, a read after the end
 //!   of the guarded range that wrote it, or a read after the superstep
-//!   (`live_end`: what the next commit reads, and every state slot). A
+//!   (`live_end`: every state slot, and what the commits that run first
+//!   after it read, those of its last settle; see `Sim::super_parts`). A
 //!   state slot rewritten by the next tick's commit with no load in
 //!   between is never stored; a value nothing reads at all is not even
 //!   computed.
@@ -53,7 +54,9 @@ use crate::compile::{Commit, Program};
 // Deliberate bugs for the tests to catch (0: none): 1, the stores after
 // the superstep are dropped; 2, a superstep starts at any phase
 // (`Sim::run`); 3, values read by a later chunk are not stored; 4, a
-// copy placed early ignores the reads of its state (`early_copies`).
+// copy placed early ignores the reads of its state (`early_copies`); 6,
+// it may go inside a guarded range (exact, but the range is split: see
+// `early_copies_never_split_a_guarded_range`).
 #[cfg(any(test, feature = "selftest"))]
 thread_local! {
     pub(crate) static MUTATION: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
@@ -74,8 +77,11 @@ pub struct SuperRef<'a> {
     pub parts: &'a [Part],
     /// Ticks the superstep advances.
     pub ticks: u64,
-    /// Slots read after the superstep before anything writes them: what
-    /// the next commit reads and every state slot.
+    /// Slots read after the superstep before anything writes them, all
+    /// stored when it ends: every state slot, and what the commits that
+    /// run first after it read (its last settle's; `Sim::super_parts`
+    /// also adds any commit read of another body that its own settle does
+    /// not write). Other slots may be left unstored.
     pub live_end: &'a [u32],
     /// Items (instructions, packed words, commits) per chunk function.
     pub chunk: usize,
@@ -222,6 +228,9 @@ fn early_copies(
     }
     // Guard conditions: read where their range starts (segment
     // `base + g + 1` is `b.guards[g]`).
+    // (A guard's conditions are the selects of the muxes that read its
+    // range, which come after it, so this never moves a copy further
+    // than those reads do; it is kept so as not to depend on that.)
     let mut regions_seen = foldhash::HashSet::default();
     for (k, &(_, seg)) in items.iter().enumerate() {
         if seg != 0 && regions_seen.insert(seg) {
@@ -234,8 +243,16 @@ fn early_copies(
     }
     // The positions where a commit can go: between two items not in one
     // guarded range.
+    #[cfg(any(test, feature = "selftest"))]
+    let anywhere = MUTATION.get() == 6;
+    #[cfg(not(any(test, feature = "selftest")))]
+    let anywhere = false;
     let ok = |at: usize| {
-        at == 0 || at == items.len() || items[at - 1].1 == 0 || items[at - 1].1 != items[at].1
+        anywhere
+            || at == 0
+            || at == items.len()
+            || items[at - 1].1 == 0
+            || items[at - 1].1 != items[at].1
     };
     let mut at: Vec<(usize, u32)> = Vec::new();
     for (k, c) in b.commits.iter().enumerate() {
