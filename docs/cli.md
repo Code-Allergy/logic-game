@@ -273,3 +273,35 @@ target/release/gatequest bench perf/scenes --ab ../base/target/release/gatequest
 
 The human output gives each binary's line and `B/A`, B's median
 throughput over A's.
+
+## Follow-up: the workbench as a crate
+
+Today the workbench is a module of the game crate (`gate_quest::workbench`),
+so `gatequest` links Bevy, though it never builds an app. The workbench
+itself uses no Bevy path (a test checks it); what ties it to the game
+crate is the document layer under it:
+
+- `GateKind`, `ScreenPalette`, `SpeakerMode` derive Bevy's `Reflect`
+  (`sim/kind.rs`, `sim/speaker.rs`); `CircuitLibrary` is a `Resource`
+  (`sim/document.rs`);
+- positions and sizes are `bevy::math::Vec2` (`sim::document::Vec2`,
+  used by `layout`, `source`, `chip`);
+- `sim/source.rs` reads key bindings through `sim/keybind.rs` (Bevy's
+  `KeyCode`), `sim/stats.rs` times with Bevy's `Instant`, `sim/demos.rs`
+  logs with `bevy::log`;
+- the workspace store (`editor/workspace.rs`, `storage/slots.rs`), the
+  cartridges (`editor/cartridge.rs`, `editor/gb_cartridge.rs`) and the
+  sound pieces `record_audio` uses (`audio/synth.rs`, `audio/wav.rs`,
+  `audio/analysis/`, `editor/record.rs`'s render) are Bevy-free but live
+  in modules that are not.
+
+The split: a crate `gq-doc` (the document model: kinds, documents,
+source format, layout, chip planning, netlist, demos, the workspace store
+and format, cartridges, screen rasterising) with an optional `bevy`
+feature that adds the `Reflect` and `Resource` derives and makes `Vec2`
+Bevy's (else `glam`'s, already in the tree, or a small type of its own);
+the game turns the feature on. Then the workbench moves into `gq-doc`'s
+neighbour `gq-core` (or into `gq-doc` itself), the game and `gatequest-mcp`
+depend on it, and `gatequest` depends on it alone. It touches most files
+under `src/sim/` and `src/editor/`, so it wants a quiet moment on
+`dev/sim-v2`, not a branch beside others.
