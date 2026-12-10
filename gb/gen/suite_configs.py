@@ -15,18 +15,23 @@
 Every config runs on a test bench, `tb_mbc1` (`tb_mbc5` for the MBC5
 programs): the console with that cartridge, whatever the root's slot
 holds. It loads the program into the cartridge with the masks its size
-gives. Run them with gb/tests/run.py.
+gives, the RAM mask as `cartridge.py` (and the game's loader) sets it: a
+program whose header has no RAM gets none ($80), so $A000-$BFFF reads $FF
+as on the hardware. Run them with gb/tests/run.py.
 """
 
 import glob
 import json
 import os
 import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cartridge import RAM_BANKS, ram_mask  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TESTS = os.path.normpath(os.path.join(HERE, "../tests"))
 SUITES = os.path.normpath(os.path.join(HERE, "../roms/suites"))
-RAM_BANKS = {0: 1, 1: 1, 2: 1, 3: 4, 4: 16, 5: 8}
 # The serial log is looked at once per this many M-cycles.
 STEP = 256
 
@@ -40,7 +45,7 @@ def load_steps(path, base):
         steps.append({"load": {"part": "cart/rom_hi", "file": rel, "skip": 1 << 20}})
     return steps + [
         {"load": {"part": "cart/rom_mask", "data": [banks - 1] * 2}},
-        {"load": {"part": "cart/ram_mask", "data": [RAM_BANKS.get(rom[0x149], 1) - 1] * 2}},
+        {"load": {"part": "cart/ram_mask", "data": [ram_mask(RAM_BANKS.get(rom[0x149], 1))] * 2}},
     ]
 
 
