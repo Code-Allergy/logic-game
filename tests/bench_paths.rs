@@ -7,6 +7,9 @@
 //! `scenes` program makes (`perf/src/bin/scenes.rs`: its arguments, to
 //! `cli::main`). Both run at a tiny scale with one repetition, so the test
 //! checks what is measured and how it is reported, not how fast.
+//!
+//! Native only, as the runner is.
+#![cfg(not(target_arch = "wasm32"))]
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
