@@ -703,12 +703,12 @@ the same without the game.
 The NES console of `nes/` has one Speaker, `speaker` at its root, `w` 16,
 Level mode, unsigned, `clock` 5 369 318 (one tick is one PPU dot), fed by
 the APU's mixer (`apu/mix`, `nes/rtl/apu_ref.v`, `docs/console-audio-plan.md`,
-"NES (2A03 APU)"). Stage A has the two pulse channels and the length
-counters; the mixer is the hardware's non-linear one as two lookup tables,
+"NES (2A03 APU)"). The APU has the two pulse channels, the triangle and the
+noise channel (the DMC is stage C); the mixer is the hardware's non-linear one as two lookup tables,
 scaled so that all five channels together stay under 64 000. The mix is a
 register written in the CPU cycle after a pulse changed, so the speaker logs
-a step of the sound only when the sound changes (a few thousand events a
-second of music, nothing while the APU is silent) and the simulation pays
+a step of the sound only when the sound changes (ten thousand events a
+second of music with noise, nothing while the APU is silent) and the simulation pays
 nothing per tick for it beyond the speaker's own few instructions.
 
 It plays at the right pitch only when the console runs at its own speed, so
@@ -721,7 +721,11 @@ circuit made at exactly real speed whatever the simulation did.
 `nes/model/apu.py` is the cycle-accurate model of that APU and
 `nes/model/apu_check.py` checks the circuit's output events against it tick
 for tick on the register traffic of a ROM; a pulse at timer `t` plays
-`1 789 773 / (16 (t + 1))` Hz.
+`1 789 773 / (16 (t + 1))` Hz, the triangle `1 789 773 / (32 (t + 1))` Hz
+(the mix then holds the triangle's last level when it is silent, a constant the
+speaker's high-pass removes). `docs/audio/nes-apu-demo.wav` is 8 s from
+`apu_rom.py --song`: a pulse melody, a quieter pulse a third above, a triangle
+bass line and noise drums.
 
 ### Bus, settings
 
