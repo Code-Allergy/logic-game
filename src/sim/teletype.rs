@@ -14,9 +14,12 @@
 //! | `ESC [ n J` | erase from the cursor to the end (0), from the start to the cursor (1), everything (2, 3) |
 //! | `ESC [ n K` | the same within the line |
 //! | `ESC [ … m` | 0 plain, 7 inverse, 27 not inverse; colours are ignored |
-//! | `ESC [ s`, `u`; `ESC 7`, `8` | save and restore the cursor |
+//! | `ESC [ s`, `u`; `ESC 7`, `8` | save and restore the cursor (and a wrap it had pending) |
 //! | `ESC c` | everything back to the start |
+//! | `ESC ( B` and the other character sets, `ESC # 8` | ignored |
+//! | `ESC ]` (OSC: a window title, …), `ESC P`, `ESC X`, `ESC ^`, `ESC _` | ignored, to BEL or `ESC \` |
 //! | other `ESC` sequences (`ESC [ ? 25 l`, …) | ignored |
+//! | a control byte inside a sequence | done at once (CR, LF, BS, …); ESC starts a new sequence, CAN and SUB cancel it |
 //! | bytes 0x80 and up | UTF-8: one `?` per character |
 //!
 //! A cell holds the character's ASCII code, with bit 7 set when it is
@@ -42,6 +45,15 @@ enum Parse {
         params: Vec<u16>,
         private: bool,
     },
+    /// After `ESC` and an intermediate byte (`ESC ( B`, a character set;
+    /// `ESC # 8`): read to the final byte, then ignored.
+    EscapeIntermediate,
+    /// A control string (`ESC ]` an OSC such as a window title, `ESC P`,
+    /// `ESC X`, `ESC ^`, `ESC _`), read to its end and ignored: BEL, or
+    /// ST (`ESC \`); `esc` is set just after an `ESC` inside it.
+    String {
+        esc: bool,
+    },
     /// Inside a UTF-8 character: continuation bytes still to skip.
     Utf8(u8),
 }
@@ -56,7 +68,8 @@ pub struct Teletype {
     /// The cursor stands past the last column: the next character wraps.
     wrap: bool,
     inverse: bool,
-    saved: (u16, u16),
+    /// The cursor `ESC 7` and `CSI s` saved: column, row, pending wrap.
+    saved: (u16, u16, bool),
     parse: Parse,
     /// Bytes fed so far (for a test, or a status line).
     pub fed: u64,
@@ -73,7 +86,7 @@ impl Teletype {
             y: 0,
             wrap: false,
             inverse: false,
-            saved: (0, 0),
+            saved: (0, 0, false),
             parse: Parse::Text,
             fed: 0,
         }
@@ -142,6 +155,19 @@ impl Teletype {
                     self.text_byte(b);
                 }
             }
+            // A control byte inside a sequence is done at once, and the
+            // sequence goes on (as on a VT100); ESC starts a new one, and
+            // CAN or SUB cancel it.
+            state @ (Parse::Escape | Parse::EscapeIntermediate | Parse::Csi { .. }) if b < 0x20 => {
+                match b {
+                    ESC => self.parse = Parse::Escape,
+                    0x18 | 0x1A => {}
+                    _ => {
+                        self.text_byte(b);
+                        self.parse = state;
+                    }
+                }
+            }
             Parse::Escape => match b {
                 b'[' => {
                     self.parse = Parse::Csi {
@@ -149,10 +175,28 @@ impl Teletype {
                         private: false,
                     }
                 }
+                b']' | b'P' | b'X' | b'^' | b'_' => self.parse = Parse::String { esc: false },
+                0x20..=0x2F => self.parse = Parse::EscapeIntermediate,
                 b'c' => self.clear(),
-                b'7' => self.saved = (self.x, self.y),
-                b'8' => (self.x, self.y) = self.saved,
+                b'7' => self.save(),
+                b'8' => self.restore(),
                 _ => {}
+            },
+            Parse::EscapeIntermediate => {
+                if (0x20..=0x2F).contains(&b) {
+                    self.parse = Parse::EscapeIntermediate;
+                }
+            }
+            Parse::String { esc } => match b {
+                0x07 | 0x18 | 0x1A => {}
+                b'\\' if esc => {}
+                ESC => self.parse = Parse::String { esc: true },
+                // ESC and anything else: the string ends, a sequence starts.
+                _ if esc => {
+                    self.parse = Parse::Escape;
+                    self.byte(b);
+                }
+                _ => self.parse = Parse::String { esc: false },
             },
             Parse::Csi {
                 mut params,
@@ -217,6 +261,16 @@ impl Teletype {
         }
     }
 
+    fn save(&mut self) {
+        self.saved = (self.x, self.y, self.wrap);
+    }
+
+    fn restore(&mut self) {
+        (self.x, self.y, self.wrap) = self.saved;
+        self.y = self.y.min(self.rows - 1);
+        self.x = self.x.min(self.cols - 1);
+    }
+
     fn utf8(&mut self, continuation: u8) {
         self.put(b'?');
         self.parse = Parse::Utf8(continuation);
@@ -257,6 +311,11 @@ impl Teletype {
                 .filter(|&v| v != 0)
                 .unwrap_or(default)
         };
+        if op == b's' {
+            // Before anything moves: the save keeps a pending wrap.
+            self.save();
+            return;
+        }
         self.wrap = false;
         let (cols, rows) = (self.cols, self.rows);
         match op {
@@ -302,8 +361,7 @@ impl Teletype {
                     }
                 }
             }
-            b's' => self.saved = (self.x, self.y),
-            b'u' => (self.x, self.y) = self.saved,
+            b'u' => self.restore(),
             _ => {}
         }
     }
@@ -422,6 +480,42 @@ mod tests {
             pieces.feed(&[*b]);
         }
         assert_eq!(whole, pieces);
+    }
+
+    #[test]
+    fn restoring_the_cursor_restores_a_pending_wrap() {
+        // 20 columns: 20 characters leave a wrap pending at the last one.
+        let row = b"abcdefghijklmnopqrst";
+        for (save, restore) in [(&b"\x1b7"[..], &b"\x1b8"[..]), (b"\x1b[s", b"\x1b[u")] {
+            let mut t = Teletype::new(20, 5);
+            t.feed(row);
+            t.feed(save);
+            t.feed(b"\x1b[3;1Hmid");
+            t.feed(restore);
+            t.feed(b"X");
+            assert_eq!(t.row(0), "abcdefghijklmnopqrst", "{save:?}");
+            assert_eq!(t.row(1), "X", "{save:?}: wrapped, as before the save");
+        }
+    }
+
+    #[test]
+    fn control_bytes_inside_a_sequence_are_done() {
+        // CR inside a CSI moves the cursor, and the CSI still ends.
+        let t = tty(b"abc\x1b[\r2Cx");
+        assert_eq!(t.text(), "abx");
+        // ESC inside one starts another; CAN cancels it.
+        assert_eq!(tty(b"a\x1b[3\x1b[1Db").text(), "b");
+        assert_eq!(tty(b"a\x1b[3\x18Cb").text(), "aCb");
+    }
+
+    #[test]
+    fn charsets_and_control_strings_are_consumed() {
+        assert_eq!(tty(b"\x1b(Ba\x1b)0b\x1b#8c").text(), "abc");
+        // A title (OSC) ended by BEL, and by ST.
+        assert_eq!(tty(b"\x1b]0;my title\x07ok").text(), "ok");
+        assert_eq!(tty(b"\x1b]2;title\x1b\\ok\x1bPq#0\x1b\\!").text(), "ok!");
+        // An ESC in a string that is not ST ends it and starts a sequence.
+        assert_eq!(tty(b"\x1b]0;t\x1b[2Cx").text(), "  x");
     }
 
     #[test]
