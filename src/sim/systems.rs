@@ -1406,7 +1406,7 @@ fn memory_file_ui(
         });
         ui.label(
             egui::RichText::new(format!("{order}. Or drop a file on the window."))
-                .size(12.0)
+                .size(13.0)
                 .color(egui_color(palette.text_secondary)),
         );
     });

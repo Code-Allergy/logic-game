@@ -417,7 +417,7 @@ fn cartridge_ui(
     };
     ui.label(
         egui::RichText::new(note)
-            .size(12.0)
+            .size(13.0)
             .color(egui_color(palette.text_secondary)),
     );
 }
@@ -987,7 +987,7 @@ pub fn editor_ui_system(
 
             egui::CollapsingHeader::new(egui::RichText::new("Challenges").font(heavy(15.0)))
                 .show(ui, |ui| {
-                    ui.label(egui::RichText::new("Build it yourself: each opens the ports ready to wire, and Check tests your circuit.").size(12.0));
+                    ui.label(egui::RichText::new("Build it yourself: each opens the ports ready to wire, and Check tests your circuit.").size(13.0));
                     open_challenge = super::challenge::library_list(
                         ui,
                         &palette,

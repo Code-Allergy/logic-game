@@ -43,7 +43,8 @@ pub struct Palette {
     pub text_faint: Color,
     /// A 1-bit signal that is on (marigold).
     pub on: Color,
-    /// Marigold for text on light surfaces (warnings, "on" values).
+    /// Marigold for text on light surfaces (warnings, "on" values): in
+    /// the day theme a deep amber, which reads on white.
     pub on_text: Color,
     /// Text on a marigold button.
     pub on_ink: Color,
@@ -102,7 +103,7 @@ impl Palette {
         text_secondary: hex(0x5A6782),
         text_faint: hex(0x768199),
         on: hex(0xFFB627),
-        on_text: hex(0xC98A00),
+        on_text: hex(0x946600),
         on_ink: hex(0x263046),
         off: hex(0xA3AEC0),
         pin_off: hex(0xFFFFFF),
@@ -114,7 +115,7 @@ impl Palette {
         state_text: hex(0x4B33C9),
         io: hex(0x3A96F0),
         io_tint: hex(0xE3F1FF),
-        io_text: hex(0x2A7CD0),
+        io_text: hex(0x2470C0),
         fault: hex(0xE5484D),
         fault_text: hex(0xC9353A),
         screen: hex(0x263046),
@@ -402,6 +403,14 @@ mod tests {
             assert!(contrast(p.text, p.io_tint) >= 4.5);
             assert!(contrast(p.bus_text, p.tile) >= 4.5);
             assert!(contrast(p.on_ink, p.on) >= 4.5);
+            // Coloured notes on cards: warnings, information, failures.
+            for note in [p.on_text, p.io_text, p.fault_text] {
+                assert!(
+                    contrast(note, p.tile) >= 4.5,
+                    "{:.2}",
+                    contrast(note, p.tile)
+                );
+            }
         }
     }
 }
