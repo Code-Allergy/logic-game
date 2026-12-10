@@ -1424,7 +1424,7 @@ fn memory_file_ui(
         });
         ui.label(
             egui::RichText::new(format!("{order}. Or drop a file on the window."))
-                .size(12.0)
+                .size(13.0)
                 .color(egui_color(palette.text_secondary)),
         );
     });
@@ -2059,7 +2059,7 @@ pub fn ui_for_selected_gate(
 pub fn save_on_exit_system(
     mut exit_events: MessageReader<AppExit>,
     reader: CircuitReader,
-    revision: Res<WorkspaceRevision>,
+    mut revision: ResMut<WorkspaceRevision>,
 ) {
     if exit_events.read().next().is_none() {
         return;
@@ -2079,11 +2079,17 @@ pub fn save_on_exit_system(
         return;
     };
     match store.save_open(&plan.name, &plan.name, workspace, OnConflict::Rename) {
-        Ok(saved) => info!(
-            "Saved workspace \"{}\" on exit in {}",
-            saved.name,
-            store.location()
-        ),
+        Ok(saved) => {
+            // Saved: the autosave's record can go
+            // (`editor::autosave::clear_on_exit_system`); on failure it
+            // stays for the next start.
+            revision.mark_saved();
+            info!(
+                "Saved workspace \"{}\" on exit in {}",
+                saved.name,
+                store.location()
+            );
+        }
         Err(err) => error!("{err}"),
     }
 }

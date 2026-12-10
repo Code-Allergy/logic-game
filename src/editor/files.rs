@@ -254,6 +254,15 @@ pub fn storage_feedback_system(
         return;
     }
     for failure in std::mem::take(&mut status.failures) {
+        // The autosave's own record: worth a log, not a message (the work
+        // itself is saved, or still unsaved and asks before it is lost).
+        if failure.key.starts_with('.') {
+            warn!(
+                "Cannot write {} to browser storage: {}",
+                failure.key, failure.message
+            );
+            continue;
+        }
         if !failure.delete && failure.key == name_key(&active.name) && !active.read_only {
             revision.mark_never_saved();
         }

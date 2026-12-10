@@ -1,4 +1,6 @@
-//! The player's settings: the UI scale, the theme and the sound.
+//! The player's settings: the UI scale, the theme, the signal colours,
+//! reduced motion, the sound, the window (fullscreen and vsync) and the
+//! recent workspaces.
 //!
 //! On native builds they are a small JSON file next to the demo progress,
 //! `.settings.json` in the workspaces folder of the player's data folder
@@ -9,7 +11,10 @@
 //! { "format": "gatequest-settings", "version": 1,
 //!   "ui_scale": "auto", "theme": "night",
 //!   "audio": { "master": 80, "interface": 100, "circuit": 80, "ambient": 60,
-//!              "muted": [], "reduce_sound": false, "clock_ticks": true } }
+//!              "muted": [], "reduce_sound": false, "clock_ticks": true },
+//!   "video": { "fullscreen": false, "vsync": true },
+//!   "recent": ["Adder", "CPU (copy)"],
+//!   "signal_colours": "standard", "reduce_motion": false }
 //! ```
 //!
 //! `ui_scale` is `"auto"` or a percentage (`90`, `100`, `115`, `130`).
@@ -17,7 +22,13 @@
 //! buses, the "Reduce sound" switch and the "Clock ticks" switch
 //! ([`AudioSettings`]); a file
 //! without it (written before the game had sound), or with only some of
-//! its values, takes the defaults for what is missing.
+//! its values, takes the defaults for what is missing. `recent` lists the
+//! workspaces opened or saved most recently, newest first (left out when
+//! empty). `signal_colours` is `"standard"` or `"colour-blind"`
+//! ([`SignalColors`]); `reduce_motion` turns off UI animations and slows
+//! the canvas's signal changes to [`REDUCED_MOTION_HZ`].
+//! `video` is the window ([`VideoSettings`]: native builds only; the web
+//! build keeps and ignores it): missing values take the defaults too.
 //! The web build keeps the same JSON in the page's localStorage, under
 //! [`SETTINGS_KEY`] (see [`crate::storage::kv`]).
 //!
@@ -34,7 +45,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio::{AudioSettings, Bus};
 use crate::storage::kv::{self, Place};
-use crate::theme::{Theme, ThemeMode};
+use crate::theme::{SignalColors, Theme, ThemeMode};
 
 /// The settings file, inside [`settings_dir`].
 pub const SETTINGS_FILE: &str = ".settings.json";
@@ -144,6 +155,88 @@ pub fn effective_ui_scale(scale: UiScale, window: Vec2) -> f32 {
     f32::from(scale.requested_percent(window).min(max_ui_percent(window))) / 100.0
 }
 
+/// The most times a second the canvas shows signal changes with "Reduce
+/// motion" on (WCAG 2.3.1: nothing flashes more than three times a
+/// second).
+pub const REDUCED_MOTION_HZ: f64 = 3.0;
+
+/// The most recent workspaces remembered.
+pub const MAX_RECENT: usize = 8;
+
+/// The recent list as read from a file: names only, no blank names, no
+/// repeats, at most [`MAX_RECENT`] (anything else is left out).
+fn clean_recent(value: &serde_json::Value) -> Vec<String> {
+    let names = value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string));
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        let key = crate::editor::workspace::name_key(&name);
+        if !name.trim().is_empty()
+            && !out
+                .iter()
+                .any(|n| crate::editor::workspace::name_key(n) == key)
+        {
+            out.push(name);
+        }
+    }
+    out.truncate(MAX_RECENT);
+    out
+}
+
+/// The window: fullscreen (borderless, on the window's monitor) or
+/// windowed, and vsync. Native builds only: in a browser the page decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoSettings {
+    pub fullscreen: bool,
+    pub vsync: bool,
+}
+
+impl Default for VideoSettings {
+    fn default() -> Self {
+        Self {
+            fullscreen: false,
+            vsync: true,
+        }
+    }
+}
+
+impl VideoSettings {
+    /// The window mode these settings ask for.
+    pub fn window_mode(self) -> bevy::window::WindowMode {
+        use bevy::window::{MonitorSelection, WindowMode};
+        if self.fullscreen {
+            WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+        } else {
+            WindowMode::Windowed
+        }
+    }
+
+    /// The present mode these settings ask for (falling back to what the
+    /// platform supports).
+    pub fn present_mode(self) -> bevy::window::PresentMode {
+        if self.vsync {
+            bevy::window::PresentMode::AutoVsync
+        } else {
+            bevy::window::PresentMode::AutoNoVsync
+        }
+    }
+
+    fn from_value(value: &serde_json::Value) -> Self {
+        let mut video = Self::default();
+        if let Some(on) = value.get("fullscreen").and_then(serde_json::Value::as_bool) {
+            video.fullscreen = on;
+        }
+        if let Some(on) = value.get("vsync").and_then(serde_json::Value::as_bool) {
+            video.vsync = on;
+        }
+        video
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct SettingsFile {
     format: String,
@@ -154,6 +247,14 @@ struct SettingsFile {
     theme: Option<String>,
     #[serde(default)]
     audio: serde_json::Value,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    recent: serde_json::Value,
+    #[serde(default)]
+    signal_colours: Option<String>,
+    #[serde(default)]
+    reduce_motion: serde_json::Value,
+    #[serde(default)]
+    video: serde_json::Value,
 }
 
 /// A bus volume as the file keeps it: a whole percentage.
@@ -226,6 +327,17 @@ pub struct Settings {
     /// The bus volumes, mutes and "Reduce sound" (volumes are kept to the
     /// whole percent).
     pub audio: AudioSettings,
+    /// The player's workspaces opened or saved most recently, newest
+    /// first (at most [`MAX_RECENT`]).
+    pub recent: Vec<String>,
+    /// The colours of signal values ([`SignalColors`]).
+    pub signals: SignalColors,
+    /// "Reduce motion": no UI animations, and the canvas shows signal
+    /// changes at most [`REDUCED_MOTION_HZ`] times a second while the
+    /// simulation runs (no fast flashing).
+    pub reduce_motion: bool,
+    /// Fullscreen and vsync (native builds).
+    pub video: VideoSettings,
     /// Where the settings are saved after every change (a file, or a
     /// localStorage key on the web); `None` keeps them in memory (tests,
     /// tools).
@@ -303,6 +415,13 @@ impl Settings {
                 _ => ThemeMode::Day,
             },
             audio: audio_from_value(&file.audio),
+            recent: clean_recent(&file.recent),
+            signals: match file.signal_colours.as_deref() {
+                Some("colour-blind") => SignalColors::ColourBlindSafe,
+                _ => SignalColors::Standard,
+            },
+            reduce_motion: file.reduce_motion.as_bool().unwrap_or(false),
+            video: VideoSettings::from_value(&file.video),
             place: None,
         })
     }
@@ -319,8 +438,62 @@ impl Settings {
             ui_scale: self.ui_scale.to_value(),
             theme: Some(theme.into()),
             audio: audio_to_value(&self.audio),
+            recent: if self.recent.is_empty() {
+                serde_json::Value::Null
+            } else {
+                self.recent.clone().into()
+            },
+            signal_colours: Some(
+                match self.signals {
+                    SignalColors::Standard => "standard",
+                    SignalColors::ColourBlindSafe => "colour-blind",
+                }
+                .into(),
+            ),
+            reduce_motion: self.reduce_motion.into(),
+            video: serde_json::to_value(self.video).unwrap_or_default(),
         };
         serde_json::to_string_pretty(&file).unwrap_or_default()
+    }
+
+    /// Put `name` first in the recent workspaces (once, by
+    /// [`name_key`](crate::editor::workspace::name_key)). Changes nothing
+    /// when it is first already.
+    pub fn note_recent(&mut self, name: &str) {
+        use crate::editor::workspace::name_key;
+        let key = name_key(name);
+        if self.recent.first().is_some_and(|n| name_key(n) == key) {
+            return;
+        }
+        self.recent.retain(|n| name_key(n) != key);
+        self.recent.insert(0, name.to_string());
+        self.recent.truncate(MAX_RECENT);
+    }
+
+    /// Take `name` out of the recent workspaces (it was deleted).
+    pub fn forget_recent(&mut self, name: &str) {
+        use crate::editor::workspace::name_key;
+        let key = name_key(name);
+        if self.recent.iter().any(|n| name_key(n) == key) {
+            self.recent.retain(|n| name_key(n) != key);
+        }
+    }
+
+    /// `from` was renamed `to`: it keeps its place in the list.
+    pub fn rename_recent(&mut self, from: &str, to: &str) {
+        use crate::editor::workspace::name_key;
+        let key = name_key(from);
+        if let Some(i) = self.recent.iter().position(|n| name_key(n) == key) {
+            self.recent[i] = to.to_string();
+            let to_key = name_key(to);
+            let mut seen = false;
+            self.recent.retain(|n| {
+                let same = name_key(n) == to_key;
+                let keep = !same || !seen;
+                seen |= same;
+                keep
+            });
+        }
     }
 
     /// The file the settings are saved to, if any.
@@ -355,16 +528,56 @@ impl Settings {
     }
 }
 
-/// Keep the theme in the settings, and save the settings when they change.
-pub fn persist_settings_system(theme: Res<Theme>, mut settings: ResMut<Settings>) {
+/// Keep the theme in the settings (day or night is switched on the
+/// theme, the signal colours in the settings), and save the settings when
+/// they change.
+pub fn persist_settings_system(mut theme: ResMut<Theme>, mut settings: ResMut<Settings>) {
     if theme.is_changed() && settings.theme != theme.mode {
         settings.theme = theme.mode;
+    }
+    if settings.is_changed() && theme.signals != settings.signals {
+        theme.set_signals(settings.signals);
     }
     if settings.is_changed()
         && !settings.is_added()
         && let Err(e) = settings.save()
     {
         warn!("Cannot save the settings: {e}");
+    }
+}
+
+/// Put the window in the mode and present mode the video settings ask
+/// for, at start-up and whenever they change (native builds; in a browser
+/// the canvas follows the page).
+pub fn apply_video_settings_system(
+    settings: Res<Settings>,
+    mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
+) {
+    if cfg!(target_arch = "wasm32") || !settings.is_changed() {
+        return;
+    }
+    let video = settings.video;
+    for mut window in &mut windows {
+        let mode = video.window_mode();
+        if window.mode != mode {
+            window.mode = mode;
+        }
+        let present = video.present_mode();
+        if window.present_mode != present {
+            window.present_mode = present;
+        }
+    }
+}
+
+/// `F11` (and `Alt+Enter`) switch fullscreen, kept in the settings
+/// (native builds).
+pub fn fullscreen_key_system(keys: Res<ButtonInput<KeyCode>>, mut settings: ResMut<Settings>) {
+    if cfg!(target_arch = "wasm32") {
+        return;
+    }
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    if keys.just_pressed(KeyCode::F11) || (alt && keys.just_pressed(KeyCode::Enter)) {
+        settings.video.fullscreen = !settings.video.fullscreen;
     }
 }
 
@@ -378,9 +591,17 @@ impl Plugin for SettingsPlugin {
         if !app.world().contains_resource::<Settings>() {
             app.insert_resource(Settings::for_player());
         }
-        let mode = app.world().resource::<Settings>().theme;
-        app.insert_resource(Theme::of(mode))
-            .add_systems(Update, persist_settings_system);
+        let settings = app.world().resource::<Settings>();
+        app.insert_resource(Theme::with(settings.theme, settings.signals))
+            .add_systems(
+                Update,
+                (
+                    fullscreen_key_system.run_if(resource_exists::<ButtonInput<KeyCode>>),
+                    apply_video_settings_system,
+                    persist_settings_system,
+                )
+                    .chain(),
+            );
     }
 }
 
@@ -396,6 +617,10 @@ mod tests {
                     ui_scale,
                     theme,
                     audio: AudioSettings::default(),
+                    recent: vec!["Adder".into(), "CPU (copy)".into()],
+                    signals: SignalColors::ColourBlindSafe,
+                    reduce_motion: true,
+                    video: VideoSettings::default(),
                     place: None,
                 };
                 assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
@@ -488,6 +713,187 @@ mod tests {
         // Not an object at all.
         let text = r#"{"format":"gatequest-settings","version":1,"audio":[1,2]}"#;
         assert_eq!(Settings::from_json(text).unwrap().audio, default);
+    }
+
+    #[test]
+    fn accessibility_settings_persist_and_default_off() {
+        let s = Settings::default();
+        assert_eq!(s.signals, SignalColors::Standard);
+        assert!(!s.reduce_motion);
+        let text = s.to_json();
+        assert!(text.contains("\"signal_colours\": \"standard\""), "{text}");
+        assert!(text.contains("\"reduce_motion\": false"), "{text}");
+        let dir = std::env::temp_dir().join(format!("gq-settings-{}", uuid::Uuid::new_v4()));
+        let mut s = Settings::load_in(&dir);
+        s.signals = SignalColors::ColourBlindSafe;
+        s.reduce_motion = true;
+        s.save().unwrap();
+        let back = Settings::load_in(&dir);
+        assert_eq!(back.signals, SignalColors::ColourBlindSafe);
+        assert!(back.reduce_motion);
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Unknown values: the defaults, the rest kept.
+        let text = r#"{"format":"gatequest-settings","version":1,"theme":"night",
+            "signal_colours":"sepia","reduce_motion":"yes"}"#;
+        let s = Settings::from_json(text).unwrap();
+        assert_eq!(
+            (s.signals, s.reduce_motion),
+            (SignalColors::Standard, false)
+        );
+        assert_eq!(s.theme, ThemeMode::Night);
+    }
+
+    /// The plugin starts the theme with the saved signal colours, a
+    /// change of them in the settings reaches the theme, and the theme's
+    /// day or night reaches the settings.
+    #[test]
+    fn the_theme_follows_the_settings() {
+        let mut settings = Settings::in_memory();
+        settings.theme = ThemeMode::Night;
+        settings.signals = SignalColors::ColourBlindSafe;
+        let mut app = App::new();
+        app.insert_resource(settings).add_plugins(SettingsPlugin);
+        app.update();
+        let theme = *app.world().resource::<Theme>();
+        assert_eq!(
+            theme,
+            Theme::with(ThemeMode::Night, SignalColors::ColourBlindSafe)
+        );
+        app.world_mut().resource_mut::<Settings>().signals = SignalColors::Standard;
+        app.update();
+        assert_eq!(*app.world().resource::<Theme>(), Theme::night());
+        app.world_mut().resource_mut::<Theme>().toggle();
+        app.update();
+        assert_eq!(app.world().resource::<Settings>().theme, ThemeMode::Day);
+        assert_eq!(
+            app.world().resource::<Theme>().signals,
+            SignalColors::Standard
+        );
+    }
+
+    #[test]
+    fn recent_workspaces_are_kept_newest_first_and_persist() {
+        let mut s = Settings::in_memory();
+        s.note_recent("Adder");
+        s.note_recent("CPU");
+        s.note_recent("adder");
+        assert_eq!(s.recent, ["adder", "CPU"], "once, newest first");
+        for i in 0..20 {
+            s.note_recent(&format!("w{i}"));
+        }
+        assert_eq!(s.recent.len(), MAX_RECENT);
+        assert_eq!(s.recent[0], "w19");
+        s.rename_recent("w18", "Renamed");
+        assert_eq!(s.recent[1], "Renamed", "a rename keeps its place");
+        s.rename_recent("w17", "renamed");
+        assert_eq!(
+            s.recent
+                .iter()
+                .filter(|n| n.eq_ignore_ascii_case("renamed"))
+                .count(),
+            1
+        );
+        s.forget_recent("W19");
+        assert_eq!(s.recent[0], "Renamed");
+        let before = s.recent.clone();
+        s.note_recent("Renamed");
+        assert_eq!(s.recent, before, "first already: unchanged");
+
+        // Through the file.
+        let dir = std::env::temp_dir().join(format!("gq-settings-{}", uuid::Uuid::new_v4()));
+        let mut saved = Settings::load_in(&dir);
+        saved.recent = s.recent.clone();
+        saved.save().unwrap();
+        assert_eq!(Settings::load_in(&dir).recent, s.recent);
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Odd lists from a file are cleaned up.
+        let text = r#"{"format":"gatequest-settings","version":1,
+            "recent":["a","A"," ","b","c","d","e","f","g","h","i"]}"#;
+        assert_eq!(
+            Settings::from_json(text).unwrap().recent,
+            ["a", "b", "c", "d", "e", "f", "g", "h"]
+        );
+        // Not a list: none, and the rest of the file is kept.
+        let text = r#"{"format":"gatequest-settings","version":1,"theme":"night","recent":7}"#;
+        let s = Settings::from_json(text).unwrap();
+        assert!(s.recent.is_empty());
+        assert_eq!(s.theme, ThemeMode::Night);
+        let text = r#"{"format":"gatequest-settings","version":1,"recent":["a",3,null,"b"]}"#;
+        assert_eq!(Settings::from_json(text).unwrap().recent, ["a", "b"]);
+        assert!(!Settings::default().to_json().contains("recent"));
+    }
+
+    #[test]
+    fn video_settings_round_trip_and_default() {
+        let mut s = Settings::in_memory();
+        assert_eq!(
+            s.video,
+            VideoSettings {
+                fullscreen: false,
+                vsync: true
+            }
+        );
+        s.video = VideoSettings {
+            fullscreen: true,
+            vsync: false,
+        };
+        let text = s.to_json();
+        assert!(text.contains("\"fullscreen\": true"), "{text}");
+        assert_eq!(Settings::from_json(&text).unwrap(), s);
+        // Missing or odd values keep their defaults; the rest is kept.
+        let text = r#"{"format":"gatequest-settings","version":1,"theme":"night",
+            "video":{"fullscreen":true,"vsync":"off"}}"#;
+        let s = Settings::from_json(text).unwrap();
+        assert_eq!(s.theme, ThemeMode::Night);
+        assert_eq!(
+            s.video,
+            VideoSettings {
+                fullscreen: true,
+                vsync: true
+            }
+        );
+        assert_eq!(
+            s.video.window_mode(),
+            bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Current)
+        );
+        let text = r#"{"format":"gatequest-settings","version":1,"video":7}"#;
+        assert_eq!(
+            Settings::from_json(text).unwrap().video,
+            VideoSettings::default()
+        );
+    }
+
+    /// The window follows the settings, and `F11` switches fullscreen.
+    #[test]
+    fn the_window_follows_the_video_settings() {
+        use bevy::window::{PresentMode, PrimaryWindow, WindowMode};
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .insert_resource(Settings::in_memory())
+            .add_plugins(SettingsPlugin);
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        app.update();
+        let get = |app: &App| {
+            let w = app.world().get::<Window>(window).unwrap();
+            (w.mode, w.present_mode)
+        };
+        assert_eq!(get(&app), (WindowMode::Windowed, PresentMode::AutoVsync));
+        app.world_mut().resource_mut::<Settings>().video.vsync = false;
+        app.update();
+        assert_eq!(get(&app).1, PresentMode::AutoNoVsync);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::F11);
+        app.update();
+        assert!(app.world().resource::<Settings>().video.fullscreen);
+        assert_eq!(
+            get(&app).0,
+            WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Current)
+        );
     }
 
     #[test]
