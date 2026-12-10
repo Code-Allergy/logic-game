@@ -31,8 +31,10 @@ use crate::ui_style::{caption, card, chunky_button, egui_color, heavy};
 pub struct Row {
     pub name: String,
     pub info: WorkspaceInfo,
-    /// `None` natively; built-in or saved in the web build.
+    /// Saved, built in, or a saved copy of a built-in one.
     pub origin: Option<Origin>,
+    /// Kept as a folder on disk (else in browser storage).
+    pub in_folder: bool,
 }
 
 /// The browser's state.
@@ -72,7 +74,8 @@ pub fn read_rows(store: &WorkspaceStore) -> Result<Vec<Row>, String> {
         .into_iter()
         .map(|name| Row {
             info: store.info(&name),
-            origin: store.dir().is_none().then(|| store.origin(&name)).flatten(),
+            origin: store.origin(&name),
+            in_folder: store.dir().is_some(),
             name,
         })
         .collect())
@@ -547,7 +550,7 @@ fn row_ui(
                     if !builtin
                         && ui
                             .button("Delete")
-                            .on_hover_text(if row.origin.is_none() {
+                            .on_hover_text(if row.in_folder {
                                 "Delete this workspace (its folder is moved to the trash folder)"
                             } else {
                                 "Delete this workspace from this browser"
@@ -657,6 +660,7 @@ mod tests {
             name: name.into(),
             info: WorkspaceInfo::default(),
             origin: None,
+            in_folder: true,
         }
     }
 
@@ -799,7 +803,8 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "A");
         assert!(rows[0].info.bytes.is_some() && rows[0].info.modified.is_some());
-        assert_eq!(rows[0].origin, None);
+        assert_eq!(rows[0].origin, Some(Origin::Saved));
+        assert!(rows[0].in_folder);
         std::fs::remove_dir_all(dir).ok();
     }
 }

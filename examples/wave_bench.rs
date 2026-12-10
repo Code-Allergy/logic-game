@@ -2,9 +2,14 @@
 //! watched by the waveform recorder (`logi_sim::engine::wave`).
 //!
 //! ```sh
-//! cargo run --release --example wave_bench -- nes/workspace [seconds]
-//! cargo run --release --features jit --example wave_bench -- nes/workspace
+//! cargo run --release --example wave_bench -- .gatequest/workspaces/nes [seconds]
+//! cargo run --release --features jit --example wave_bench -- .gatequest/workspaces/nes
 //! ```
+//!
+//! A console needs a game in its cartridge (the committed `nes/workspace`
+//! ships empty and is refused): `python3 nes/gen/cartridge.py install`,
+//! then `insert .gatequest/workspaces/nes <rom.nes>` (nestest:
+//! `sh nes/tests/fetch_roms.sh other`, `nes/roms/other/nestest.nes`).
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -24,6 +29,7 @@ fn main() -> Result<(), String> {
         .next()
         .map_or(Ok(3.0), |s| s.parse().map_err(|_| "seconds"))?;
     let ws = suite::read_workspace(Path::new(&folder))?;
+    gate_quest::editor::romload::refuse_empty_cartridge(&ws)?;
     let design = design_of(&ws)?;
     // Output nets of root nodes, in node order: stand-ins for what a player watches.
     let root = design.root_def();

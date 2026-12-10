@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::harte::{Actual, Case, Cycle};
 use super::{Kind, hex};
-use crate::mcp::compiled::{Insight, Match};
+use crate::workbench::compiled::{Insight, Match};
 
 /// What the compiler did with the circuit (the NES plan, 0.1).
 #[derive(Debug, Clone, PartialEq)]

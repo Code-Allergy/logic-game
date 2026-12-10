@@ -365,6 +365,10 @@ fn main() -> Result<(), String> {
     let a = args()?;
     let t0 = Instant::now();
     let w = workspace::load(Path::new(&a.folder))?;
+    // `--demo` writes its own program into the PRG ROM.
+    if !a.demo {
+        w.refuse_empty_cartridge()?;
+    }
     let compiled = compile(&w.design, &Options::default()).map_err(|e| format!("{e:?}"))?;
     let program = Arc::new(if a.demo {
         demo(&compiled, 0x1E)

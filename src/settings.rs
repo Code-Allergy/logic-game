@@ -1,5 +1,6 @@
 //! The player's settings: the UI scale, the theme, the signal colours,
-//! reduced motion, the sound and the recent workspaces.
+//! reduced motion, the sound, the window (fullscreen and vsync) and the
+//! recent workspaces.
 //!
 //! On native builds they are a small JSON file next to the demo progress,
 //! `.settings.json` in the workspaces folder of the player's data folder
@@ -11,6 +12,7 @@
 //!   "ui_scale": "auto", "theme": "night",
 //!   "audio": { "master": 80, "interface": 100, "circuit": 80, "ambient": 60,
 //!              "muted": [], "reduce_sound": false, "clock_ticks": true },
+//!   "video": { "fullscreen": false, "vsync": true },
 //!   "recent": ["Adder", "CPU (copy)"],
 //!   "signal_colours": "standard", "reduce_motion": false }
 //! ```
@@ -25,6 +27,8 @@
 //! empty). `signal_colours` is `"standard"` or `"colour-blind"`
 //! ([`SignalColors`]); `reduce_motion` turns off UI animations and slows
 //! the canvas's signal changes to [`REDUCED_MOTION_HZ`].
+//! `video` is the window ([`VideoSettings`]: native builds only; the web
+//! build keeps and ignores it): missing values take the defaults too.
 //! The web build keeps the same JSON in the page's localStorage, under
 //! [`SETTINGS_KEY`] (see [`crate::storage::kv`]).
 //!
@@ -182,6 +186,57 @@ fn clean_recent(value: &serde_json::Value) -> Vec<String> {
     out
 }
 
+/// The window: fullscreen (borderless, on the window's monitor) or
+/// windowed, and vsync. Native builds only: in a browser the page decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoSettings {
+    pub fullscreen: bool,
+    pub vsync: bool,
+}
+
+impl Default for VideoSettings {
+    fn default() -> Self {
+        Self {
+            fullscreen: false,
+            vsync: true,
+        }
+    }
+}
+
+impl VideoSettings {
+    /// The window mode these settings ask for.
+    pub fn window_mode(self) -> bevy::window::WindowMode {
+        use bevy::window::{MonitorSelection, WindowMode};
+        if self.fullscreen {
+            WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+        } else {
+            WindowMode::Windowed
+        }
+    }
+
+    /// The present mode these settings ask for (falling back to what the
+    /// platform supports).
+    pub fn present_mode(self) -> bevy::window::PresentMode {
+        if self.vsync {
+            bevy::window::PresentMode::AutoVsync
+        } else {
+            bevy::window::PresentMode::AutoNoVsync
+        }
+    }
+
+    fn from_value(value: &serde_json::Value) -> Self {
+        let mut video = Self::default();
+        if let Some(on) = value.get("fullscreen").and_then(serde_json::Value::as_bool) {
+            video.fullscreen = on;
+        }
+        if let Some(on) = value.get("vsync").and_then(serde_json::Value::as_bool) {
+            video.vsync = on;
+        }
+        video
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct SettingsFile {
     format: String,
@@ -198,6 +253,8 @@ struct SettingsFile {
     signal_colours: Option<String>,
     #[serde(default)]
     reduce_motion: serde_json::Value,
+    #[serde(default)]
+    video: serde_json::Value,
 }
 
 /// A bus volume as the file keeps it: a whole percentage.
@@ -279,6 +336,8 @@ pub struct Settings {
     /// changes at most [`REDUCED_MOTION_HZ`] times a second while the
     /// simulation runs (no fast flashing).
     pub reduce_motion: bool,
+    /// Fullscreen and vsync (native builds).
+    pub video: VideoSettings,
     /// Where the settings are saved after every change (a file, or a
     /// localStorage key on the web); `None` keeps them in memory (tests,
     /// tools).
@@ -362,6 +421,7 @@ impl Settings {
                 _ => SignalColors::Standard,
             },
             reduce_motion: file.reduce_motion.as_bool().unwrap_or(false),
+            video: VideoSettings::from_value(&file.video),
             place: None,
         })
     }
@@ -391,6 +451,7 @@ impl Settings {
                 .into(),
             ),
             reduce_motion: self.reduce_motion.into(),
+            video: serde_json::to_value(self.video).unwrap_or_default(),
         };
         serde_json::to_string_pretty(&file).unwrap_or_default()
     }
@@ -485,6 +546,41 @@ pub fn persist_settings_system(mut theme: ResMut<Theme>, mut settings: ResMut<Se
     }
 }
 
+/// Put the window in the mode and present mode the video settings ask
+/// for, at start-up and whenever they change (native builds; in a browser
+/// the canvas follows the page).
+pub fn apply_video_settings_system(
+    settings: Res<Settings>,
+    mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
+) {
+    if cfg!(target_arch = "wasm32") || !settings.is_changed() {
+        return;
+    }
+    let video = settings.video;
+    for mut window in &mut windows {
+        let mode = video.window_mode();
+        if window.mode != mode {
+            window.mode = mode;
+        }
+        let present = video.present_mode();
+        if window.present_mode != present {
+            window.present_mode = present;
+        }
+    }
+}
+
+/// `F11` (and `Alt+Enter`) switch fullscreen, kept in the settings
+/// (native builds).
+pub fn fullscreen_key_system(keys: Res<ButtonInput<KeyCode>>, mut settings: ResMut<Settings>) {
+    if cfg!(target_arch = "wasm32") {
+        return;
+    }
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    if keys.just_pressed(KeyCode::F11) || (alt && keys.just_pressed(KeyCode::Enter)) {
+        settings.video.fullscreen = !settings.video.fullscreen;
+    }
+}
+
 /// Loads the player's settings (unless a [`Settings`] resource is already
 /// there, e.g. in-memory settings for a tool), applies the saved theme,
 /// and saves the settings on change.
@@ -497,7 +593,15 @@ impl Plugin for SettingsPlugin {
         }
         let settings = app.world().resource::<Settings>();
         app.insert_resource(Theme::with(settings.theme, settings.signals))
-            .add_systems(Update, persist_settings_system);
+            .add_systems(
+                Update,
+                (
+                    fullscreen_key_system.run_if(resource_exists::<ButtonInput<KeyCode>>),
+                    apply_video_settings_system,
+                    persist_settings_system,
+                )
+                    .chain(),
+            );
     }
 }
 
@@ -516,6 +620,7 @@ mod tests {
                     recent: vec!["Adder".into(), "CPU (copy)".into()],
                     signals: SignalColors::ColourBlindSafe,
                     reduce_motion: true,
+                    video: VideoSettings::default(),
                     place: None,
                 };
                 assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
@@ -716,6 +821,79 @@ mod tests {
         let text = r#"{"format":"gatequest-settings","version":1,"recent":["a",3,null,"b"]}"#;
         assert_eq!(Settings::from_json(text).unwrap().recent, ["a", "b"]);
         assert!(!Settings::default().to_json().contains("recent"));
+    }
+
+    #[test]
+    fn video_settings_round_trip_and_default() {
+        let mut s = Settings::in_memory();
+        assert_eq!(
+            s.video,
+            VideoSettings {
+                fullscreen: false,
+                vsync: true
+            }
+        );
+        s.video = VideoSettings {
+            fullscreen: true,
+            vsync: false,
+        };
+        let text = s.to_json();
+        assert!(text.contains("\"fullscreen\": true"), "{text}");
+        assert_eq!(Settings::from_json(&text).unwrap(), s);
+        // Missing or odd values keep their defaults; the rest is kept.
+        let text = r#"{"format":"gatequest-settings","version":1,"theme":"night",
+            "video":{"fullscreen":true,"vsync":"off"}}"#;
+        let s = Settings::from_json(text).unwrap();
+        assert_eq!(s.theme, ThemeMode::Night);
+        assert_eq!(
+            s.video,
+            VideoSettings {
+                fullscreen: true,
+                vsync: true
+            }
+        );
+        assert_eq!(
+            s.video.window_mode(),
+            bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Current)
+        );
+        let text = r#"{"format":"gatequest-settings","version":1,"video":7}"#;
+        assert_eq!(
+            Settings::from_json(text).unwrap().video,
+            VideoSettings::default()
+        );
+    }
+
+    /// The window follows the settings, and `F11` switches fullscreen.
+    #[test]
+    fn the_window_follows_the_video_settings() {
+        use bevy::window::{PresentMode, PrimaryWindow, WindowMode};
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .insert_resource(Settings::in_memory())
+            .add_plugins(SettingsPlugin);
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        app.update();
+        let get = |app: &App| {
+            let w = app.world().get::<Window>(window).unwrap();
+            (w.mode, w.present_mode)
+        };
+        assert_eq!(get(&app), (WindowMode::Windowed, PresentMode::AutoVsync));
+        app.world_mut().resource_mut::<Settings>().video.vsync = false;
+        app.update();
+        assert_eq!(get(&app).1, PresentMode::AutoNoVsync);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::F11);
+        app.update();
+        assert!(app.world().resource::<Settings>().video.fullscreen);
+        assert_eq!(
+            get(&app).0,
+            WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Current)
+        );
     }
 
     #[test]

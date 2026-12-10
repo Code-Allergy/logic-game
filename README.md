@@ -172,6 +172,15 @@ permissions it has.
   UI size is chosen from the window's size in logical pixels.
 - The web build saves in the browser instead (see "Saving in the web
   build" below).
+- A desktop release lists the built-in console workspaces (`nes`, the
+  NES with an empty cartridge slot, `gb`, the Game Boy, and `riscv`,
+  the RISC-V computer) beside yours, read-only:
+  they ship in `assets/workspaces` (staged from `<name>/workspace` by
+  `scripts/stage-release.sh`; see `THIRD-PARTY.txt` for what is in
+  them). Saving one makes your copy in the workspaces folder, which
+  takes its place in the list; remove that folder to get the built-in
+  one back. To try this layout from a checkout:
+  `scripts/stage-release.sh /tmp/gq && BEVY_ASSET_ROOT=/tmp/gq cargo run`.
 
 ### Saving in the web build
 
