@@ -574,6 +574,13 @@ struct Ids {
     /// What a settle calls (see [`JitBody`]).
     settle: Vec<backend::FnId>,
     commit: Option<Vec<backend::FnId>>,
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(
+            dead_code,
+            reason = "the wasm backend builds no key entry (`Ids::body`)"
+        )
+    )]
     key: Option<backend::FnId>,
     chunks: usize,
 }
