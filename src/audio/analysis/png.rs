@@ -191,7 +191,11 @@ pub fn encode_indexed(width: u32, height: u32, palette: &[[u8; 3]], pixels: &[u8
 /// byte each, row 0 at the top (a screen part's texels,
 /// `sim::screen::rasterize`).
 pub fn encode_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
-    assert_eq!(rgba.len(), (width * height * 4) as usize, "four bytes a pixel");
+    assert_eq!(
+        rgba.len(),
+        (width * height * 4) as usize,
+        "four bytes a pixel"
+    );
     let mut out = SIGNATURE.to_vec();
     let mut header = Vec::with_capacity(13);
     header.extend_from_slice(&width.to_be_bytes());
@@ -422,7 +426,11 @@ mod tests {
             let row = &raw[y * (stride + 1)..(y + 1) * (stride + 1)];
             assert_eq!(row[0], 2, "the Up filter");
             for x in 0..stride {
-                let above = if y == 0 { 0 } else { decoded[(y - 1) * stride + x] };
+                let above = if y == 0 {
+                    0
+                } else {
+                    decoded[(y - 1) * stride + x]
+                };
                 decoded.push(row[1 + x].wrapping_add(above));
             }
         }

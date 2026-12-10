@@ -35,11 +35,11 @@ use serde_json::Value;
 
 use super::report::ProgramResult;
 use super::{Config, Kind, Machine, Probe, RunOptions, hex, options_of};
+use crate::sim::WorkspaceDocument;
+use crate::sim::challenges::expr::Expr;
 use crate::workbench::batch::Place;
 use crate::workbench::rig::{Signal, Source};
 use crate::workbench::run;
-use crate::sim::WorkspaceDocument;
-use crate::sim::challenges::expr::Expr;
 
 /// The end of a program suite: passed or not, a line, more lines.
 struct Verdict {

@@ -218,7 +218,11 @@ impl Session {
     /// Open `workspace` under `name`, as a host that read it itself does
     /// (the command line, from a path). Replaces what is open, unsaved or
     /// not.
-    pub fn open_document(&mut self, name: String, workspace: WorkspaceDocument) -> Result<(), String> {
+    pub fn open_document(
+        &mut self,
+        name: String,
+        workspace: WorkspaceDocument,
+    ) -> Result<(), String> {
         self.replace(name, workspace, false)
     }
 

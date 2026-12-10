@@ -222,7 +222,11 @@ mod tests {
         let inserted = console.insert(&mut ws, &rom, "test.nes").expect("inserts");
         assert_eq!(inserted.hold, Some(("vertical".to_string(), 1)));
         let after = Console::of(&ws).expect("still a console");
-        assert!(after.describe(&ws).contains("32 KiB PRG"), "{}", after.describe(&ws));
+        assert!(
+            after.describe(&ws).contains("32 KiB PRG"),
+            "{}",
+            after.describe(&ws)
+        );
         let gb_rom = vec![0u8; 0x8000];
         assert!(console.insert(&mut ws, &gb_rom, "x.gb").is_err());
     }

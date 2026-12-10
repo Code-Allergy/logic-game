@@ -31,11 +31,11 @@ use uuid::Uuid;
 
 use super::{chips, memfile, testing};
 use crate::sim::chip::plan_chip;
+use crate::sim::document::Vec2;
 use crate::sim::layout::{self, LayoutNode};
 use crate::sim::source::{
     self, Context, Dir, Element, Externals, NodeBody, NodeEntry, NodeTable, SourceError,
 };
-use crate::sim::document::Vec2;
 use crate::sim::{CircuitDocument, CircuitLibrary, DocNode, GateKind, WorkspaceDocument};
 
 /// A circuit with more parts than this gets the advice to split it into

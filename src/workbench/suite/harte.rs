@@ -31,9 +31,9 @@ use serde_json::Value;
 
 use super::report::{Body, Failure, FileResult, Story};
 use super::{Config, Machine, Probe, RunOptions, Timing, glob, number, options_of};
+use crate::sim::WorkspaceDocument;
 use crate::workbench::batch::Place;
 use crate::workbench::rig::{Signal, StateTarget};
-use crate::sim::WorkspaceDocument;
 
 /// One bus cycle: address, data, and whether it is a read. An `idle`
 /// cycle has no bus access: it is run and counted, and its address and

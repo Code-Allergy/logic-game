@@ -95,13 +95,17 @@ pub struct Sample {
 
 fn span(v: &Value, what: &str) -> Result<Span, String> {
     let Value::Object(m) = v else {
-        return Err(format!("\"{what}\" is {{\"ticks\": N}} or {{\"frames\": N}}"));
+        return Err(format!(
+            "\"{what}\" is {{\"ticks\": N}} or {{\"frames\": N}}"
+        ));
     };
     let n = |k: &str| m.get(k).and_then(Value::as_u64);
     match (n("ticks"), n("frames"), m.len()) {
         (Some(t), None, 1) => Ok(Span::Ticks(t)),
         (None, Some(f), 1) => Ok(Span::Frames(f)),
-        _ => Err(format!("\"{what}\" is {{\"ticks\": N}} or {{\"frames\": N}}")),
+        _ => Err(format!(
+            "\"{what}\" is {{\"ticks\": N}} or {{\"frames\": N}}"
+        )),
     }
 }
 
@@ -136,8 +140,21 @@ pub fn parse_scene(value: &Value, base: &Path, file: &Path) -> Result<Scene, Str
     };
     for key in m.keys() {
         let known = [
-            "format", "version", "name", "about", "workspace", "circuit", "rom", "inputs",
-            "press", "warmup", "measure", "runtime", "off", "tags", "optional",
+            "format",
+            "version",
+            "name",
+            "about",
+            "workspace",
+            "circuit",
+            "rom",
+            "inputs",
+            "press",
+            "warmup",
+            "measure",
+            "runtime",
+            "off",
+            "tags",
+            "optional",
         ];
         if !key.starts_with('_') && !known.contains(&key.as_str()) {
             return Err(format!("unknown key \"{key}\""));
@@ -169,10 +186,7 @@ pub fn parse_scene(value: &Value, base: &Path, file: &Path) -> Result<Scene, Str
         };
         let press = match m.get("press") {
             None => Vec::new(),
-            Some(Value::Array(list)) => list
-                .iter()
-                .map(press_of)
-                .collect::<Result<Vec<_>, _>>()?,
+            Some(Value::Array(list)) => list.iter().map(press_of).collect::<Result<Vec<_>, _>>()?,
             Some(_) => return Err("\"press\" is a list".into()),
         };
         let runtimes = match str_of("runtime")?.as_deref() {
@@ -209,7 +223,10 @@ pub fn parse_scene(value: &Value, base: &Path, file: &Path) -> Result<Scene, Str
             inputs,
             press,
             warmup: m.get("warmup").map(|v| span(v, "warmup")).transpose()?,
-            measure: span(m.get("measure").ok_or("a scene needs \"measure\"")?, "measure")?,
+            measure: span(
+                m.get("measure").ok_or("a scene needs \"measure\"")?,
+                "measure",
+            )?,
             runtimes,
             off,
             tags: m
@@ -280,7 +297,9 @@ pub fn parse_file(value: &Value, path: &Path) -> Result<Vec<Scene>, String> {
         None => Ok(vec![parse_scene(value, base, path)?]),
         Some(Value::Array(list)) => {
             for key in m.keys() {
-                if !key.starts_with('_') && !["format", "version", "scenes", "about"].contains(&key.as_str()) {
+                if !key.starts_with('_')
+                    && !["format", "version", "scenes", "about"].contains(&key.as_str())
+                {
                     return Err(format!("unknown key \"{key}\" in a catalog file"));
                 }
             }
@@ -465,7 +484,10 @@ mod tests {
         }))
         .expect("parses");
         let s = &s[0];
-        assert_eq!(s.workspace, Source::Path(PathBuf::from("perf/scenes/../../nes/workspace")));
+        assert_eq!(
+            s.workspace,
+            Source::Path(PathBuf::from("perf/scenes/../../nes/workspace"))
+        );
         assert_eq!(s.rom, Some(PathBuf::from("perf/scenes/rom.nes")));
         assert_eq!(s.inputs, vec![("reset".into(), 0), ("sel".into(), 3)]);
         assert_eq!(s.press[0].at, Span::Frames(3));
@@ -494,10 +516,12 @@ mod tests {
 
     #[test]
     fn a_catalog_holds_several_scenes() {
-        let s = parse(json!({"format": "gatequest-scene", "version": 1, "scenes": [
-            {"name": "a", "workspace": "demo:counter", "measure": {"ticks": 10}},
-            {"name": "b", "workspace": "demo:counter", "measure": {"ticks": 20}}
-        ]}))
+        let s = parse(
+            json!({"format": "gatequest-scene", "version": 1, "scenes": [
+                {"name": "a", "workspace": "demo:counter", "measure": {"ticks": 10}},
+                {"name": "b", "workspace": "demo:counter", "measure": {"ticks": 20}}
+            ]}),
+        )
         .expect("parses");
         assert_eq!(s.len(), 2);
         assert_eq!(s[1].measure, Span::Ticks(20));
@@ -505,25 +529,36 @@ mod tests {
 
     #[test]
     fn a_demo_scene_samples() {
-        let s = &parse(json!({"format": "gatequest-scene", "version": 1, "name": "c",
+        let s = &parse(
+            json!({"format": "gatequest-scene", "version": 1, "name": "c",
                               "workspace": "demo:counter", "warmup": {"ticks": 10},
-                              "measure": {"ticks": 1000}}))
+                              "measure": {"ticks": 1000}}),
+        )
         .expect("parses")[0];
         let ws = s.workspace().expect("the demo");
         let sample = s.sample(&ws, Runtime::Interp).expect("runs");
         assert_eq!(sample.ticks, 1000);
         assert!(sample.real_time.is_none());
-        let frames = &parse(json!({"format": "gatequest-scene", "version": 1, "name": "f",
-                                   "workspace": "demo:counter", "measure": {"frames": 1}}))
+        let frames = &parse(
+            json!({"format": "gatequest-scene", "version": 1, "name": "f",
+                                   "workspace": "demo:counter", "measure": {"frames": 1}}),
+        )
         .expect("parses")[0];
-        assert!(frames.sample(&ws, Runtime::Interp).unwrap_err().contains("frames"));
+        assert!(
+            frames
+                .sample(&ws, Runtime::Interp)
+                .unwrap_err()
+                .contains("frames")
+        );
     }
 
     #[test]
     fn missing_files_skip_optional_scenes_only() {
-        let mut s = parse(json!({"format": "gatequest-scene", "version": 1, "name": "o",
+        let mut s = parse(
+            json!({"format": "gatequest-scene", "version": 1, "name": "o",
                                  "workspace": "no/such/place", "measure": {"ticks": 1},
-                                 "optional": true}))
+                                 "optional": true}),
+        )
         .expect("parses")
         .remove(0);
         assert!(skip_reason(&s, Runtime::Interp).is_some());
