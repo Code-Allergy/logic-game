@@ -20,16 +20,20 @@ Read from the code and from headless screenshots (`examples/screenshot.rs`,
    `src/sim/plugin.rs`), read-only and running: a level-7 circuit of a
    register, a ripple adder, muxes and an edge detector. It is the first
    circuit a newcomer sees, and it is the hardest one on the first seven
-   stops. The parts bar says "read-only demo"; a newcomer cannot place a
-   part on it, and nothing tells them how to get a canvas they can edit.
+   stops. The only sign that it cannot be edited is "read-only" in the
+   file card's subtitle (the parts bar's "read-only demo" note is hidden
+   at 1280x800, where the bar is compact), and the parts bar looks live.
+   Nothing tells a newcomer how to get a canvas they can edit.
 3. **How to build is hidden.** Placing a part (drag from the parts bar or
    press 1–9) and wiring (drag from a pin to a pin, or `W`) are described
    only in the "Keys and mouse" section of the settings panel, folded.
    Toggling an input is a left click on it; a newcomer has no reason to
    try.
-4. **The challenges exist but are three clicks deep**: Demo map → a stop
-   → scroll to the Challenges section of the level panel → "Build it"
-   (or double-click the card). The road starts on stop 1, whose first
+4. **The challenges exist but are off the main path**: Demo map → a stop
+   → the Challenges section under the demos → "Build it" (the card's
+   tooltip says double-click). The map opens on stop 1 with "0/16 demos ·
+   0/11 challenges" and "Next stop: 1 · Gates", which points at demos,
+   not at building. The road starts on stop 1, whose first
    challenge is "AND from NAND": a good second puzzle, a hard first one
    for someone who has never placed a gate.
 5. **A check that passes leads nowhere.** The card says the challenge is
@@ -40,7 +44,11 @@ Read from the code and from headless screenshots (`examples/screenshot.rs`,
 6. **The challenge does not point at its demo.** Every challenge has a
    matching demo on the same stop (half adder → `half_adder`), but the
    card does not link it.
-7. **The path stops at the counter.** There is no challenge that shows a
+7. **The challenge card hides the starter.** At 1280x800 the card sits
+   over the left of the canvas and the starter is fitted at 150%: in
+   "AND from NAND" the card covers input A entirely. The fit should leave
+   the card's area free.
+8. **The path stops at the counter.** There is no challenge that shows a
    number on something that looks like a display, which is the moment a
    circuit feels like a machine (the gallery's `seven_segment`, `stopwatch`
    and `bcd_counter` do it, unlinked).
@@ -219,6 +227,9 @@ goes to **version 3**, adding two fields; versions 1 and 2 still load:
   card in the corner adds "Next challenge: <title>" with a button. A stop
   whose challenges are all done gets the existing marigold tick on its
   pill. Locked cards are dimmed with a lock icon.
+- **Fit around the card**: while a challenge or lesson card is shown,
+  framing the circuit (on open and with `F`) keeps clear of the card, so
+  no starter port is hidden under it.
 - **Workshop help** stays where it is: the lesson teaches the three
   gestures that matter (drag a part, drag a wire, click an input).
 
@@ -281,8 +292,9 @@ each.
 6. **The lesson**: `guide` in the manifest, the evaluator (tests run the
    whole lesson on documents built step by step), port matching by kind,
    the lesson card and highlights.
-7. **Title and first launch**: Start opens the lesson for a new player,
+7. **Fit around the card** (the hidden-port fix), with a layout test.
+8. **Title and first launch**: Start opens the lesson for a new player,
    Continue for a returning one; app-level test that a fresh record
    routes to the lesson and a v2 record does not.
-8. **Docs and screenshots**: save-format, this file updated to "built",
+9. **Docs and screenshots**: save-format, this file updated to "built",
    screenshots of each step for review.
