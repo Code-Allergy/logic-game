@@ -825,6 +825,36 @@ fn a_formula_expectation_has_the_width_of_the_output_not_of_an_input_of_its_name
     assert!(report.failure.is_none(), "{:?}", report.failure);
 }
 
+/// A test that checks nothing passes on any circuit: a table with no
+/// outputs is refused, as a formula or a sequence that expects nothing is.
+#[test]
+fn a_table_that_checks_no_outputs_is_refused() {
+    use crate::sim::challenges::{Port, load_test};
+    let (inputs, outputs) = (
+        [Port {
+            name: "A".into(),
+            w: 1,
+        }],
+        [Port {
+            name: "Y".into(),
+            w: 1,
+        }],
+    );
+    let e = load_test(
+        serde_json::json!({"table": {"inputs": ["A"], "outputs": [], "rows": [[0], [1]]}}),
+        &inputs,
+        &outputs,
+    )
+    .unwrap_err();
+    assert_eq!(e, "the table checks no outputs");
+    load_test(
+        serde_json::json!({"table": {"inputs": ["A"], "outputs": ["Y"], "rows": [[0, 1], [1, 0]]}}),
+        &inputs,
+        &outputs,
+    )
+    .expect("a table that checks an output");
+}
+
 #[test]
 fn primitive_type_names_cover_every_part() {
     for (_, kinds) in GateKind::palette(1) {

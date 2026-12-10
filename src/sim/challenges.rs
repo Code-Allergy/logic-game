@@ -631,6 +631,10 @@ fn load_spec(spec: TestSpec, inputs: &[Port], outputs: &[Port]) -> Result<Challe
             for n in &outs {
                 find(n, outputs, "output")?;
             }
+            // A table that checks no output passes on any circuit.
+            if outs.is_empty() {
+                return Err(place("the table checks no outputs".into()));
+            }
             let rows = rows
                 .iter()
                 .enumerate()
