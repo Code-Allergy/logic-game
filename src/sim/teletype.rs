@@ -39,11 +39,14 @@ enum Parse {
     Text,
     /// After `ESC`.
     Escape,
-    /// After `ESC [`: the parameters so far, and whether a `?` (or another
-    /// private marker) came first.
+    /// After `ESC [`: the parameters so far, whether a `?` (or another
+    /// private marker) came first, and whether the digits now are of a
+    /// sub-parameter (after a `:`, as in `ESC [ 38:2:255:0:0 m`), which is
+    /// read and dropped.
     Csi {
         params: Vec<u16>,
         private: bool,
+        sub: bool,
     },
     /// After `ESC` and an intermediate byte (`ESC ( B`, a character set;
     /// `ESC # 8`): read to the final byte, then ignored.
@@ -173,6 +176,7 @@ impl Teletype {
                     self.parse = Parse::Csi {
                         params: Vec::new(),
                         private: false,
+                        sub: false,
                     }
                 }
                 b']' | b'P' | b'X' | b'^' | b'_' => self.parse = Parse::String { esc: false },
@@ -201,14 +205,21 @@ impl Teletype {
             Parse::Csi {
                 mut params,
                 mut private,
+                mut sub,
             } => match b {
                 b'0'..=b'9' => {
-                    if params.is_empty() {
-                        params.push(0);
+                    if !sub {
+                        if params.is_empty() {
+                            params.push(0);
+                        }
+                        let p = params.last_mut().expect("one at least");
+                        *p = p.saturating_mul(10).saturating_add(u16::from(b - b'0'));
                     }
-                    let p = params.last_mut().expect("one at least");
-                    *p = p.saturating_mul(10).saturating_add(u16::from(b - b'0'));
-                    self.parse = Parse::Csi { params, private };
+                    self.parse = Parse::Csi {
+                        params,
+                        private,
+                        sub,
+                    };
                 }
                 b';' => {
                     if params.is_empty() {
@@ -217,11 +228,28 @@ impl Teletype {
                     if params.len() < MAX_PARAMS {
                         params.push(0);
                     }
-                    self.parse = Parse::Csi { params, private };
+                    sub = false;
+                    self.parse = Parse::Csi {
+                        params,
+                        private,
+                        sub,
+                    };
+                }
+                b':' => {
+                    sub = true;
+                    self.parse = Parse::Csi {
+                        params,
+                        private,
+                        sub,
+                    };
                 }
                 b'?' | b'>' | b'=' | b'<' => {
                     private = true;
-                    self.parse = Parse::Csi { params, private };
+                    self.parse = Parse::Csi {
+                        params,
+                        private,
+                        sub,
+                    };
                 }
                 0x40..=0x7E => {
                     if !private {
@@ -229,8 +257,14 @@ impl Teletype {
                     }
                 }
                 // Intermediate bytes: keep reading to the final one.
-                0x20..=0x2F => self.parse = Parse::Csi { params, private },
-                // Anything else ends it.
+                0x20..=0x2F => {
+                    self.parse = Parse::Csi {
+                        params,
+                        private,
+                        sub,
+                    }
+                }
+                // Anything else (DEL, a byte from 0x80) ends it.
                 _ => {}
             },
         }
@@ -504,6 +538,15 @@ mod tests {
             assert_eq!(t.row(0), "abcdefghijklmnopqrst", "{save:?}");
             assert_eq!(t.row(1), "X", "{save:?}: wrapped, as before the save");
         }
+    }
+
+    #[test]
+    fn sub_parameters_are_read_to_the_final_byte() {
+        // A colour by RGB (ignored), then plain again.
+        assert_eq!(tty(b"\x1b[38:2:255:0:0mred\x1b[0m").text(), "red");
+        // The parameter before the `:` still counts: 7 is inverse.
+        let t = tty(b"\x1b[7;4:3mx");
+        assert_eq!(t.cells()[0], b'x' | 0x80);
     }
 
     #[test]
