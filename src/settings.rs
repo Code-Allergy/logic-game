@@ -18,6 +18,9 @@
 //! ```
 //!
 //! `ui_scale` is `"auto"` or a percentage (`90`, `100`, `115`, `130`).
+//! `theme` is one of `"day"`, `"night"` (Workshop), `"toybox"`,
+//! `"critters"`, `"bench"`, `"paper"`, `"clay"` ([`ThemeId::key`]); an
+//! unknown one is Workshop day.
 //! `audio` holds each bus's volume in percent, the names of the muted
 //! buses, the "Reduce sound" switch and the "Clock ticks" switch
 //! ([`AudioSettings`]); a file
@@ -45,7 +48,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio::{AudioSettings, Bus};
 use crate::storage::kv::{self, Place};
-use crate::theme::{SignalColors, Theme, ThemeMode};
+use crate::theme::{SignalColors, Theme, ThemeId};
 
 /// The settings file, inside [`settings_dir`].
 pub const SETTINGS_FILE: &str = ".settings.json";
@@ -323,7 +326,7 @@ fn audio_from_value(value: &serde_json::Value) -> AudioSettings {
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub struct Settings {
     pub ui_scale: UiScale,
-    pub theme: ThemeMode,
+    pub theme: ThemeId,
     /// The bus volumes, mutes and "Reduce sound" (volumes are kept to the
     /// whole percent).
     pub audio: AudioSettings,
@@ -410,10 +413,11 @@ impl Settings {
         }
         Ok(Self {
             ui_scale: UiScale::from_value(&file.ui_scale).unwrap_or_default(),
-            theme: match file.theme.as_deref() {
-                Some("night") => ThemeMode::Night,
-                _ => ThemeMode::Day,
-            },
+            theme: file
+                .theme
+                .as_deref()
+                .and_then(ThemeId::from_key)
+                .unwrap_or_default(),
             audio: audio_from_value(&file.audio),
             recent: clean_recent(&file.recent),
             signals: match file.signal_colours.as_deref() {
@@ -428,10 +432,7 @@ impl Settings {
 
     /// The file's text.
     pub fn to_json(&self) -> String {
-        let theme = match self.theme {
-            ThemeMode::Day => "day",
-            ThemeMode::Night => "night",
-        };
+        let theme = self.theme.key();
         let file = SettingsFile {
             format: SETTINGS_FORMAT.into(),
             version: SETTINGS_VERSION,
@@ -528,15 +529,15 @@ impl Settings {
     }
 }
 
-/// Keep the theme in the settings (day or night is switched on the
-/// theme, the signal colours in the settings), and save the settings when
-/// they change.
+/// Keep the theme and the settings together (`T` and the day/night
+/// buttons switch the theme, the Display section the settings), and save
+/// the settings when they change.
 pub fn persist_settings_system(mut theme: ResMut<Theme>, mut settings: ResMut<Settings>) {
-    if theme.is_changed() && settings.theme != theme.mode {
-        settings.theme = theme.mode;
+    if theme.is_changed() && settings.theme != theme.id {
+        settings.theme = theme.id;
     }
-    if settings.is_changed() && theme.signals != settings.signals {
-        theme.set_signals(settings.signals);
+    if settings.is_changed() && (theme.signals, theme.id) != (settings.signals, settings.theme) {
+        *theme = Theme::themed(settings.theme, settings.signals);
     }
     if settings.is_changed()
         && !settings.is_added()
@@ -592,7 +593,7 @@ impl Plugin for SettingsPlugin {
             app.insert_resource(Settings::for_player());
         }
         let settings = app.world().resource::<Settings>();
-        app.insert_resource(Theme::with(settings.theme, settings.signals))
+        app.insert_resource(Theme::themed(settings.theme, settings.signals))
             .add_systems(
                 Update,
                 (
@@ -612,7 +613,7 @@ mod tests {
     #[test]
     fn settings_round_trip_through_json() {
         for ui_scale in UiScale::choices() {
-            for theme in [ThemeMode::Day, ThemeMode::Night] {
+            for theme in ThemeId::ALL {
                 let s = Settings {
                     ui_scale,
                     theme,
@@ -670,7 +671,7 @@ mod tests {
 }"#;
         let s = Settings::from_json(old).unwrap();
         assert_eq!(s.ui_scale, UiScale::Percent(115));
-        assert_eq!(s.theme, ThemeMode::Night);
+        assert_eq!(s.theme, ThemeId::Night);
         assert_eq!(s.audio, AudioSettings::default());
         assert_eq!(s.audio.volume, [0.8, 1.0, 0.8, 0.6, 0.6, 0.6]);
         assert!(!s.audio.reduce && s.audio.muted == [false; Bus::COUNT]);
@@ -695,7 +696,7 @@ mod tests {
             "audio":{"master":250,"circuit":"loud","ambient":-3,"muted":["circuit","tuba"],
                      "reduce_sound":"yes"}}"#;
         let s = Settings::from_json(text).unwrap();
-        assert_eq!(s.theme, ThemeMode::Night, "the rest of the file is kept");
+        assert_eq!(s.theme, ThemeId::Night, "the rest of the file is kept");
         let default = AudioSettings::default();
         assert_eq!(s.audio.volume(Bus::Master), 1.0, "clamped");
         assert_eq!(
@@ -740,7 +741,7 @@ mod tests {
             (s.signals, s.reduce_motion),
             (SignalColors::Standard, false)
         );
-        assert_eq!(s.theme, ThemeMode::Night);
+        assert_eq!(s.theme, ThemeId::Night);
     }
 
     /// The plugin starts the theme with the saved signal colours, a
@@ -749,7 +750,7 @@ mod tests {
     #[test]
     fn the_theme_follows_the_settings() {
         let mut settings = Settings::in_memory();
-        settings.theme = ThemeMode::Night;
+        settings.theme = ThemeId::Night;
         settings.signals = SignalColors::ColourBlindSafe;
         let mut app = App::new();
         app.insert_resource(settings).add_plugins(SettingsPlugin);
@@ -757,14 +758,14 @@ mod tests {
         let theme = *app.world().resource::<Theme>();
         assert_eq!(
             theme,
-            Theme::with(ThemeMode::Night, SignalColors::ColourBlindSafe)
+            Theme::themed(ThemeId::Night, SignalColors::ColourBlindSafe)
         );
         app.world_mut().resource_mut::<Settings>().signals = SignalColors::Standard;
         app.update();
         assert_eq!(*app.world().resource::<Theme>(), Theme::night());
         app.world_mut().resource_mut::<Theme>().toggle();
         app.update();
-        assert_eq!(app.world().resource::<Settings>().theme, ThemeMode::Day);
+        assert_eq!(app.world().resource::<Settings>().theme, ThemeId::Day);
         assert_eq!(
             app.world().resource::<Theme>().signals,
             SignalColors::Standard
@@ -817,7 +818,7 @@ mod tests {
         let text = r#"{"format":"gatequest-settings","version":1,"theme":"night","recent":7}"#;
         let s = Settings::from_json(text).unwrap();
         assert!(s.recent.is_empty());
-        assert_eq!(s.theme, ThemeMode::Night);
+        assert_eq!(s.theme, ThemeId::Night);
         let text = r#"{"format":"gatequest-settings","version":1,"recent":["a",3,null,"b"]}"#;
         assert_eq!(Settings::from_json(text).unwrap().recent, ["a", "b"]);
         assert!(!Settings::default().to_json().contains("recent"));
@@ -844,7 +845,7 @@ mod tests {
         let text = r#"{"format":"gatequest-settings","version":1,"theme":"night",
             "video":{"fullscreen":true,"vsync":"off"}}"#;
         let s = Settings::from_json(text).unwrap();
-        assert_eq!(s.theme, ThemeMode::Night);
+        assert_eq!(s.theme, ThemeId::Night);
         assert_eq!(
             s.video,
             VideoSettings {
@@ -910,9 +911,9 @@ mod tests {
     fn settings_save_and_load_from_a_folder() {
         let dir = std::env::temp_dir().join(format!("gq-settings-{}", uuid::Uuid::new_v4()));
         let mut s = Settings::load_in(&dir);
-        assert_eq!((s.ui_scale, s.theme), (UiScale::Auto, ThemeMode::Day));
+        assert_eq!((s.ui_scale, s.theme), (UiScale::Auto, ThemeId::Day));
         s.ui_scale = UiScale::Percent(115);
-        s.theme = ThemeMode::Night;
+        s.theme = ThemeId::Night;
         s.save().unwrap();
         let back = Settings::load_in(&dir);
         assert_eq!((back.ui_scale, back.theme), (s.ui_scale, s.theme));
@@ -927,17 +928,17 @@ mod tests {
         // The web build's localStorage; natively a map in the process.
         let key = format!("gq-settings-test-{}", uuid::Uuid::new_v4());
         let mut s = Settings::load_key(&key);
-        assert_eq!((s.ui_scale, s.theme), (UiScale::Auto, ThemeMode::Day));
+        assert_eq!((s.ui_scale, s.theme), (UiScale::Auto, ThemeId::Day));
         assert_eq!(s.file(), None);
         s.ui_scale = UiScale::Percent(90);
-        s.theme = ThemeMode::Night;
+        s.theme = ThemeId::Night;
         s.save().unwrap();
         let back = Settings::load_key(&key);
         assert_eq!((back.ui_scale, back.theme), (s.ui_scale, s.theme));
         assert_eq!(back.place(), Some(&Place::Key(key.clone())));
         // A damaged value gives the defaults.
         kv::set(&key, "not json").unwrap();
-        assert_eq!(Settings::load_key(&key).theme, ThemeMode::Day);
+        assert_eq!(Settings::load_key(&key).theme, ThemeId::Day);
     }
 
     #[test]

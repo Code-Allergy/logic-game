@@ -58,18 +58,18 @@ pub enum MainMenuButtonAction {
     /// The editor with the workspace browser open (the player's saved
     /// and recent workspaces).
     Workspaces,
-    /// Switch the day and night workshop (the one setting there is; `T`
-    /// does the same anywhere).
+    /// Step to the next theme (`T` does the same anywhere).
     Theme,
     Exit,
 }
 
 /// The theme button's label: the current theme.
-pub fn theme_button_label(theme: &Theme) -> &'static str {
-    if theme.is_night() {
-        "Theme: night"
-    } else {
-        "Theme: day"
+pub fn theme_button_label(theme: &Theme) -> String {
+    use crate::theme::ThemeId;
+    match theme.id {
+        ThemeId::Day => "Theme: day".to_string(),
+        ThemeId::Night => "Theme: night".to_string(),
+        other => format!("Theme: {}", other.title()),
     }
 }
 
@@ -213,7 +213,7 @@ fn spawn_main_menu(
                 .with_child(label("Demo map"));
             parent
                 .spawn(button(MainMenuButtonAction::Theme))
-                .with_child(label(theme_button_label(theme)));
+                .with_child(label(&theme_button_label(theme)));
             // A page cannot close its tab: the web build has no Exit.
             if QUIT_AVAILABLE {
                 parent
@@ -284,7 +284,7 @@ fn main_menu_activate(
             }
             next_state.set(GameState::Simulating);
         }
-        MainMenuButtonAction::Theme => theme.toggle(),
+        MainMenuButtonAction::Theme => theme.cycle(),
         MainMenuButtonAction::Exit => {
             exit.write(AppExit::Success);
         }

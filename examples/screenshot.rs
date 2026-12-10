@@ -58,7 +58,9 @@
 //!
 //! `--ui-scale auto|90|100|115|130` sets the UI scale setting (default
 //! `auto`, as for a new player; the settings stay in memory).
-//! `--colour-blind` uses the colour-blind-safe signal colours; `--dpi F`
+//! `--theme KEY` picks a theme (`toybox`, `critters`, `bench`, `paper`,
+//! `clay`, `day`, `night`); `--colour-blind` uses the colour-blind-safe
+//! signal colours; `--dpi F`
 //! makes the window's scale factor F (a HiDPI screen: the shot is F times
 //! `--size` in pixels).
 //!
@@ -256,6 +258,11 @@ fn main() {
             "--editable" => editable = true,
             "--confirm" => confirm = true,
             "--browser" => browser = true,
+            "--theme" => {
+                let key = args.next().unwrap_or_default();
+                settings.theme = gate_quest::theme::ThemeId::from_key(&key)
+                    .unwrap_or_else(|| panic!("--theme wants a theme key, got {key}"));
+            }
             "--colour-blind" => {
                 settings.signals = gate_quest::theme::SignalColors::ColourBlindSafe;
             }

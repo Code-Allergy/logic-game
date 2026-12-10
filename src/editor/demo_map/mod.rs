@@ -642,9 +642,9 @@ fn header(ui: &Ui, kit: &Kit, layout: &MapLayout, theme: &Theme, actions: &mut V
         actions.push(Action::Back);
     }
     let (icon, other, tip) = if theme.is_night() {
-        (HudIcon::Sun, ThemeMode::Day, "Day workshop (T)")
+        (HudIcon::Sun, ThemeMode::Day, "Workshop day")
     } else {
-        (HudIcon::Moon, ThemeMode::Night, "Night workshop (T)")
+        (HudIcon::Moon, ThemeMode::Night, "Workshop night")
     };
     let response = kit
         .button(ui, mode, "map_theme", "", false)

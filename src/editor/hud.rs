@@ -137,7 +137,9 @@ fn content_bounds<'a>(parts: impl Iterator<Item = (&'a Transform, &'a GateType)>
 
 fn family_colour(palette: &Palette, kind: &GateKind) -> Color32 {
     egui_color(match art::family(kind) {
-        Family::Logic => palette.ink,
+        // Text colour: it reads on the minimap's well in every theme
+        // (ink need not, e.g. at night).
+        Family::Logic => palette.text,
         Family::State => palette.state,
         Family::Io => palette.io,
     })

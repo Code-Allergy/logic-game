@@ -540,7 +540,7 @@ fn build_tile(
                 Text2d::new(""),
                 art.fonts.mono(font_size),
                 TextColor(Color::WHITE),
-                Tone(if readout { Paint::On } else { Paint::Text }),
+                Tone(if readout { Paint::Readout } else { Paint::Text }),
                 Transform::from_xyz(0.0, 0.0, 0.5),
                 TextBase(font_size),
                 DisplayedValue::default(),
@@ -1930,9 +1930,11 @@ pub fn colour_new_texts_system(
 /// stays put.
 pub fn apply_theme_to_canvas_system(
     theme: Res<Theme>,
-    art: Res<CanvasArt>,
+    mut art: ResMut<CanvasArt>,
     materials: Option<ResMut<Assets<ColorMaterial>>>,
+    fonts: Option<ResMut<Assets<Font>>>,
     mut texts: Query<(&Tone, &mut TextColor)>,
+    mut faces: Query<&mut TextFont>,
 ) {
     if !theme.is_changed() {
         return;
@@ -1940,6 +1942,16 @@ pub fn apply_theme_to_canvas_system(
     let palette = theme.palette;
     if let Some(mut materials) = materials {
         art.apply_palette(&palette, &mut materials);
+    }
+    // The theme's face for names: texts in the old one move over.
+    if let Some(mut fonts) = fonts
+        && let Some((old, new)) = art.use_name_face(theme.fonts().heavy, &mut fonts)
+    {
+        for mut font in &mut faces {
+            if font.font == old {
+                font.font = new.clone();
+            }
+        }
     }
     for (tone, mut colour) in &mut texts {
         let c = tone.0.color(&palette);
