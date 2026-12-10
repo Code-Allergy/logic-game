@@ -518,6 +518,14 @@ impl Rig {
     /// What a terminal shows now: its text, built from every byte it sent
     /// since the rig first looked (or since a reset).
     pub fn terminal_text(&mut self, terminal: &Terminal) -> Result<String, String> {
+        Ok(self.terminal_screen(terminal)?.text())
+    }
+
+    /// What a terminal shows now, as a teletype (its grid and cursor).
+    pub fn terminal_screen(
+        &mut self,
+        terminal: &Terminal,
+    ) -> Result<&crate::sim::teletype::Teletype, String> {
         let at = terminal.at();
         let index = self
             .sim
@@ -536,7 +544,7 @@ impl Rig {
         let mut bytes = Vec::new();
         screen.cursor.drain(mem, &mut bytes);
         screen.tty.feed(&bytes);
-        Ok(screen.tty.text())
+        Ok(&screen.tty)
     }
 
     /// Run the simulation with these runtime options from now on (the

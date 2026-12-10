@@ -16,11 +16,13 @@ fn terminal(cols: u16, rows: u16) -> GateKind {
     }
 }
 
-/// The text the terminal's picture shows.
+/// The text the (only) terminal's picture shows.
 fn shown(app: &mut App) -> String {
     let mut q = app.world_mut().query::<&ScreenPicture>();
-    let p = q.single(app.world()).expect("one picture");
-    p.tty.as_ref().expect("a terminal's picture").tty.text()
+    let mut ttys = q.iter(app.world()).filter_map(|p| p.tty.as_ref());
+    let tty = ttys.next().expect("a terminal's picture");
+    assert!(ttys.next().is_none(), "one terminal");
+    tty.tty.text()
 }
 
 /// An echo built from parts: the terminal's `rx` wired to its `tx`, and
@@ -401,4 +403,88 @@ fn the_keyboard_comes_back_on_a_click_elsewhere_a_pause_or_focus_lost() {
     app.world_mut().entity_mut(t).despawn();
     app.update();
     assert_eq!(captured(&app), None);
+}
+
+/// The riscv-os computer (`riscv-os/workspace`) with its echo program, in
+/// the app: a click on its terminal takes the keyboard, typed keys go
+/// through the UART's interrupt to the program, and the terminal shows
+/// its answer. The program's words come from the workspace's own stored
+/// test of it, so nothing has to be built.
+#[test]
+fn typing_into_the_riscv_os_echo_program() {
+    let text = include_str!("../../../riscv-os/workspace/manifest.json");
+    let mut ws = crate::editor::workspace::parse_workspace_text("riscv-os", text).unwrap();
+    let doc: serde_json::Value = serde_json::from_str(text).unwrap();
+    // Stored tests are keyed by circuit id; echo's lives on the root.
+    let words: Vec<u64> = doc["tests"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|tests| tests.as_array().unwrap())
+        .find(|t| t["name"] == "runs echo")
+        .and_then(|t| t["script"]["steps"][0]["load"]["data"].as_array())
+        .expect("the stored test of echo loads its program")
+        .iter()
+        .map(|w| w.as_u64().unwrap())
+        .collect();
+    let rom_port = ws
+        .definitions
+        .values_mut()
+        .find(|d| d.name == "rom_port")
+        .expect("the program ROM's chip");
+    let rom = std::sync::Arc::make_mut(rom_port)
+        .nodes
+        .iter_mut()
+        .find(|n| n.label.as_deref() == Some("rom"))
+        .unwrap();
+    let GateKind::Rom { contents, .. } = &mut rom.kind else {
+        panic!("not a ROM");
+    };
+    *contents = words;
+
+    let mut app = app();
+    app.add_plugins(bevy::input::InputPlugin)
+        .add_plugins(SimulationVisualsPlugin)
+        .init_resource::<HeldKeys>()
+        .init_resource::<KeyboardCapture>()
+        .init_resource::<CanvasCursor>()
+        .add_message::<CaptureChanged>()
+        .add_message::<bevy::window::Ime>()
+        .add_message::<KeyboardFocusLost>()
+        .add_systems(
+            PreUpdate,
+            (terminal_keys_system, key_binding_system)
+                .chain()
+                .after(bevy::input::InputSystems),
+        );
+    load(&mut app, ws);
+    app.world_mut()
+        .resource_mut::<SimBridge>()
+        .set_running(true);
+    current(&mut app);
+    let tty = gate(&mut app, "tty");
+    let wait_for = |app: &mut App, want: &str| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            app.world().resource::<SimBridge>().step(20_000);
+            app.update();
+            app.world().resource::<SimBridge>().request_screens();
+            app.update();
+            let got = shown(app);
+            if got.contains(want) {
+                return got;
+            }
+            assert!(Instant::now() < deadline, "shows {got:?}, not {want:?}");
+        }
+    };
+    wait_for(&mut app, "riscv-os echo\n>");
+    click(&mut app, Some(tty));
+    assert_eq!(captured(&app), Some(tty));
+    type_text(&mut app, "hello");
+    press(&mut app, KeyCode::Backspace, Key::Backspace, None);
+    type_text(&mut app, "p");
+    press(&mut app, KeyCode::Enter, Key::Enter, Some("\r"));
+    app.update();
+    let got = wait_for(&mut app, "you typed: hellp (5 chars");
+    assert!(got.ends_with('>'), "{got}");
 }

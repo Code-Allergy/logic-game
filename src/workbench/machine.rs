@@ -328,6 +328,27 @@ impl Machine {
         ))
     }
 
+    /// The text the circuit's terminal shows now (the only one of the
+    /// root, or `part`), and the terminal.
+    pub fn terminal_text(&mut self, part: Option<&str>) -> Result<(String, String), String> {
+        let t = self.rig.terminal(part)?;
+        Ok((t.text.clone(), self.rig.terminal_text(&t)?))
+    }
+
+    /// The terminal as it shows now, as a PNG image (with its cursor).
+    pub fn terminal_png(&mut self, part: Option<&str>) -> Result<(String, Vec<u8>), String> {
+        let t = self.rig.terminal(part)?;
+        let tty = self.rig.terminal_screen(&t)?;
+        let mut rgba = Vec::new();
+        tty.rasterize(true, &mut rgba);
+        let cell = u32::from(crate::sim::kind::TEXT_CELL);
+        let (w, h) = (u32::from(tty.cols()) * cell, u32::from(tty.rows()) * cell);
+        Ok((
+            t.text,
+            crate::audio::analysis::png::encode_rgba(w, h, &rgba),
+        ))
+    }
+
     /// Write [`Machine::screen_png`] to `out`.
     pub fn write_screen(&mut self, out: &Path) -> Result<String, String> {
         let (path, png) = self.screen_png()?;
