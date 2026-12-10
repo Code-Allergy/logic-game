@@ -1011,7 +1011,8 @@ pub fn editor_ui_system(
                     for name in saved {
                         // Only browser storage deletes (and resets
                         // built-in workspaces); on disk, the file manager.
-                        let origin = store.can_delete().then(|| store.origin(name)).flatten();
+                        let origin = store.origin(name);
+                        let deletable = store.can_delete();
                         let confirming = editor_state.confirm_delete.as_deref() == Some(name);
                         ui.horizontal(|ui| {
                             if ui.button(format!("Load {name}")).clicked() {
@@ -1039,7 +1040,7 @@ pub fn editor_ui_system(
                                 Some(Origin::Builtin) => {
                                     ui.label(caption(&palette, "built in"));
                                 }
-                                Some(Origin::Saved | Origin::SavedOverBuiltin) if confirming => {
+                                Some(Origin::Saved | Origin::SavedOverBuiltin) if deletable && confirming => {
                                     ui.label(if reset { "Reset to the built-in one?" } else { "Delete it?" });
                                     if ui.small_button("Yes").clicked() {
                                         delete_saved = Some(name.clone());
@@ -1048,7 +1049,7 @@ pub fn editor_ui_system(
                                         ask_delete = Some(None);
                                     }
                                 }
-                                Some(Origin::Saved | Origin::SavedOverBuiltin) => {
+                                Some(Origin::Saved | Origin::SavedOverBuiltin) if deletable => {
                                     let (label, hint) = if reset {
                                         ("Reset", "Delete your saved copy: the built-in workspace comes back")
                                     } else {
@@ -1058,7 +1059,7 @@ pub fn editor_ui_system(
                                         ask_delete = Some(Some(name.clone()));
                                     }
                                 }
-                                None => {}
+                                _ => {}
                             }
                         });
                     }

@@ -6,8 +6,11 @@
 # - assets/audio: the sound files, the only assets the game reads at run
 #   time (fonts, demos and the gallery are compiled in). They are in Git
 #   LFS: the checkout must have them (`lfs: true`), which is checked here.
-# - licenses/: the fonts' licences (SIL OFL; they are embedded in the
-#   executable) and a short notice.
+# - assets/workspaces: the built-in console workspaces (gb and riscv; the
+#   list is NATIVE_BUILTINS in src/editor/workspace.rs), which the game
+#   lists read-only beside the player's (builtin_workspaces_dir).
+# - licenses/: THIRD-PARTY.txt (what ships and under which licence) and
+#   the fonts' licences (SIL OFL; they are embedded in the executable).
 #
 # The executable itself is copied by the caller (its name and place differ
 # per platform; on macOS this folder is the bundle's Contents/Resources).
@@ -18,12 +21,19 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 
 "$root/scripts/check-audio-assets.sh" "$root/assets/audio"
 
-mkdir -p "$dest/assets" "$dest/licenses"
+mkdir -p "$dest/assets/workspaces" "$dest/licenses"
 cp -R "$root/assets/audio" "$dest/assets/"
+for name in gb riscv; do
+    manifest="$root/$name/workspace/manifest.json"
+    # A Git LFS pointer, or anything that is not a workspace, never ships.
+    start="$(head -c 200 "$manifest")"
+    if [[ "$start" != *'"gatequest-workspace"'* ]]; then
+        echo "stage-release: $manifest is not a workspace manifest" >&2
+        exit 1
+    fi
+    mkdir -p "$dest/assets/workspaces/$name"
+    cp "$manifest" "$dest/assets/workspaces/$name/manifest.json"
+done
+cp "$root/THIRD-PARTY.txt" "$dest/licenses/"
 cp "$root"/assets/fonts/OFL-*.txt "$dest/licenses/"
-cat > "$dest/licenses/README.txt" <<'TXT'
-GateQuest bundles these fonts, under the SIL Open Font License 1.1:
-- Nunito (OFL-Nunito.txt)
-- JetBrains Mono (OFL-JetBrainsMono.txt)
-TXT
 echo "Staged release files in $dest"
