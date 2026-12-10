@@ -135,6 +135,18 @@ fn a_one_bit_pin_at_an_awkward_period_does_not_alias() {
     assert!(db > -35.0, "the naive render is {db:.1} dB off the comb");
 }
 
+/// A recording begins with the level each speaker held (logi-sim's
+/// recorder writes it at tick 0): a pin that was high and falls once is
+/// heard to fall, not taken to have been low all along.
+#[test]
+fn a_recorded_pin_that_falls_once_is_heard_to_fall() {
+    let cfg = one_bit();
+    let pcm = render_events(&cfg, 44_100.0, &[(0, 1), (22_050, 0)], 44_100);
+    let loudest = |s: &[f32]| s.iter().fold(0.0f32, |a, s| a.max(s.abs()));
+    assert!(loudest(&pcm[..20_000]) < 0.2, "no onset step");
+    assert!(loudest(&pcm[22_000..22_100]) > 0.1, "the fall is heard");
+}
+
 #[test]
 fn a_pin_left_high_is_silence_and_a_dac_has_no_offset() {
     let cfg = one_bit();

@@ -1196,8 +1196,9 @@ mod tests {
         let r = rec.lock().unwrap().clone();
         assert!(r.done && !r.broken, "{r:?}");
         assert_eq!(r.end - r.start, 400);
-        // An edge every four ticks.
-        let ticks: Vec<u64> = r.events.iter().map(|e| e.1).collect();
+        // The level held at the start, then an edge every four ticks.
+        assert_eq!(r.events[0], (0, r.start, 0));
+        let ticks: Vec<u64> = r.events[1..].iter().map(|e| e.1).collect();
         assert!(ticks.len() >= 90, "{}", ticks.len());
         assert!(ticks.windows(2).all(|w| w[1] - w[0] == 4), "{ticks:?}");
     }

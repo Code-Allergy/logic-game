@@ -656,10 +656,14 @@ fn a_recording_keeps_the_events_of_its_span_and_says_when_it_is_done() {
     let r = rec.lock().unwrap().clone();
     assert_eq!((r.start, r.end, r.reached), (30, 130, 130));
     assert!(!r.broken && r.lost == 0);
-    // Edges every four ticks, at the ticks of the span only, in order.
-    let want: Vec<(u16, u64, u32)> = (8..33u64)
-        .map(|k| (0, k * 4, u32::from(k % 2 == 0)))
-        .filter(|e| e.1 >= 30 && e.1 < 130)
+    // The level the speaker held at the start (it fell at tick 28), then
+    // edges every four ticks, at the ticks of the span only, in order.
+    let want: Vec<(u16, u64, u32)> = std::iter::once((0, 30, 0))
+        .chain(
+            (8..33u64)
+                .map(|k| (0, k * 4, u32::from(k % 2 == 0)))
+                .filter(|e| e.1 >= 30 && e.1 < 130),
+        )
         .collect();
     assert_eq!(r.events, want);
     // A reset in the middle of a recording breaks it.
@@ -670,6 +674,45 @@ fn a_recording_keeps_the_events_of_its_span_and_says_when_it_is_done() {
     core.reset();
     let r = rec.lock().unwrap().clone();
     assert!(r.broken && r.done);
+}
+
+/// A speaker's events are its changes: a recording begins with the level
+/// it holds, so that one change during the recording is a change from
+/// where it was (a pin high at the start that falls once is not silence).
+#[test]
+fn a_recording_begins_with_the_level_each_speaker_holds() {
+    let mut d = Design::new("top");
+    let r = d.root;
+    let mut b = d.builder(r);
+    // High for 100 ticks, low for 100.
+    let clk = b.clock(200, 100, 0);
+    let spk = b.speaker(SpeakerMode::Level, 1, 8, &[Some(clk)]);
+    let mut core = EngineCore::new(Options::default());
+    core.set_stream_probes(vec![StreamProbe {
+        path: vec![],
+        node: spk,
+    }]);
+    core.load(&d, 1);
+    let start = Instant::now();
+    let clock = || start.elapsed();
+    // At 40 it is high and falls at 100 (the case that was silence); at
+    // 150 it is low and rises at 200.
+    for (at, held) in [(40u64, 1u32), (150, 0)] {
+        core.reset();
+        core.step(at);
+        core.run(Duration::from_millis(5), &clock);
+        assert_eq!(core.tick_count(), at);
+        let rec = SharedRecording::default();
+        core.set_stream_recorder(Some((rec.clone(), 120)));
+        core.set_rate(Rate::Unlimited);
+        while !rec.lock().unwrap().done {
+            core.run(Duration::from_millis(2), &clock);
+        }
+        core.set_rate(Rate::Paused);
+        let events = rec.lock().unwrap().events.clone();
+        let change = at.next_multiple_of(100);
+        assert_eq!(events, [(0, at, held), (0, change, 1 - held)]);
+    }
 }
 
 /// A design of a clock, with a speaker of `ring_bits` or without.
@@ -800,8 +843,10 @@ fn a_recording_stops_short_at_its_event_cap_instead_of_growing_without_end() {
     let r = rec.lock().unwrap().clone();
     assert!(r.truncated && !r.broken);
     assert_eq!(r.events.len(), 1000);
-    // An edge a tick: it ended at the tick of the first event it had no room for.
-    assert_eq!(r.end, r.start + 1000);
+    // The level held at the start, then an edge a tick: it ended at the
+    // tick of the first event it had no room for.
+    assert_eq!(r.events[0], (0, r.start, 0));
+    assert_eq!(r.end, r.start + 999);
     assert!(r.events.iter().all(|e| e.1 < r.end));
 }
 
@@ -935,7 +980,9 @@ fn a_recording_that_runs_out_of_room_ends_at_the_first_tick_that_did_not_fit() {
     );
     // Every event of both speakers before `end` is there, none after.
     assert!(r.events.iter().all(|e| e.1 < r.end));
-    let count = |s: u16| r.events.iter().filter(|e| e.0 == s).count() as u64;
+    // The first two are the levels the speakers held at the start.
+    assert_eq!(&r.events[..2], &[(0, r.start, 0), (1, r.start, 0)]);
+    let count = |s: u16| r.events[2..].iter().filter(|e| e.0 == s).count() as u64;
     let span = r.end - r.start;
     assert_eq!(count(0), span, "an edge a tick");
     assert_eq!(count(1), span.div_ceil(3), "an edge every third tick");

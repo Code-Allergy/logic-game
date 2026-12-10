@@ -1114,7 +1114,10 @@ impl SpeakerFrames {
 /// saves. `events` are `(tick, value)` in order; the clip ends at
 /// `end_tick`. Returns mono samples at 44.1 kHz. The speaker starts at
 /// the level of its first event, so a recording of a machine that is
-/// already running does not begin with a step.
+/// already running does not begin with a step: a recording's first event
+/// of each speaker is the level it held when the recording started
+/// (`logi_sim::stream::StreamState::set_recorder`), so its first change
+/// is heard.
 pub fn render_events(
     cfg: &StreamConfig,
     clock_hz: f64,

@@ -321,8 +321,10 @@ impl EngineCore {
     pub fn set_stream_recorder(&mut self, recording: Option<(SharedRecording, u64)>) {
         let start = self.tick_count();
         let has_sim = self.sim.is_some();
-        self.streams
-            .set_recorder(recording.map(|(rec, ticks)| (rec, start, ticks)));
+        self.streams.set_recorder(
+            recording.map(|(rec, ticks)| (rec, start, ticks)),
+            self.sim.as_ref(),
+        );
         // No program, or no speaker in it: nothing will ever be recorded.
         if has_sim && !self.streams.probes().is_empty() {
             return;
