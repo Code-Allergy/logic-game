@@ -1,7 +1,8 @@
 //! Simulator throughput in a browser (wasm32): the interpreter against the
 //! wasm JIT (logi-sim feature `jit`) on the bundled NES workspace with
-//! nestest inserted into its (committed empty) cartridge, and on gallery
-//! designs, as the web build runs them (the JIT tiered:
+//! nestest inserted into its (committed empty) cartridge, the Game Boy and
+//! RISC-V workspaces (`gb`, `riscv`: what each has in its slot), and on
+//! gallery designs, as the web build runs them (the JIT tiered:
 //! generated, then instantiated asynchronously and installed).
 //!
 //! Build it and open `examples/web_sim_bench/index.html` through a local
@@ -65,12 +66,21 @@ fn workspace(name: &str) -> Result<gate_quest::sim::WorkspaceDocument, String> {
         gate_quest::editor::cartridge::insert_into_workspace(&mut ws, &nes_rom()?, "nestest.nes")?;
         return Ok(ws);
     }
+    let text = match name {
+        "gb" => Some(include_str!("../gb/workspace/manifest.json")),
+        "riscv" => Some(include_str!("../riscv/workspace/manifest.json")),
+        _ => None,
+    };
+    if let Some(text) = text {
+        return gate_quest::editor::workspace::parse_workspace_text(name, text)
+            .map_err(|e| format!("{e:?}"));
+    }
     let demos = DemoCatalog::embedded()?;
     let demo = demos.get(name).ok_or(format!("no demo {name}"))?;
     Ok((*demo.workspace).clone())
 }
 
-/// The program of `name` (`nes`, the bundled NES workspace, or a gallery
+/// The program of `name` (`nes`, `gb` or `riscv`, a bundled workspace, or a gallery
 /// id), compiled with `Options::debug` (the editor's) when `debug`.
 fn program(name: &str, debug: bool) -> Result<Arc<Program>, String> {
     let design = design_of(&workspace(name)?)?;
@@ -117,6 +127,7 @@ mod bench {
         static SIM: RefCell<Option<(Sim, Pending)>> = const { RefCell::new(None) };
         /// nestest, handed over by the page (`set_nes_rom`).
         pub(super) static NES_ROM: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+        static SUPERSTEP_CHUNK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     /// The iNES image to put in the `nes` workspace's cartridge.
@@ -125,7 +136,13 @@ mod bench {
         NES_ROM.set(Some(bytes));
     }
 
-    /// Build `name` (`nes` or a gallery id) on the interpreter (`jit`
+    /// `SimOptions::superstep_chunk` of the next loads (0: the default).
+    #[wasm_bindgen]
+    pub fn set_superstep_chunk(n: usize) {
+        SUPERSTEP_CHUNK.set(n);
+    }
+
+    /// Build `name` (`nes`, `gb`, `riscv` or a gallery id) on the interpreter (`jit`
     /// false: the web build's defaults) or tiered for the JIT; compile
     /// with `Options::debug` (the editor's) when `debug`.
     #[wasm_bindgen]
@@ -135,11 +152,14 @@ mod bench {
         }));
         let p = super::program(name, debug)?;
         let info = format!("{} instrs, {} slots", p.instrs.len(), p.slot_count);
-        let sim_options = if jit {
+        let mut sim_options = if jit {
             SimOptions::jit().tier_layout()
         } else {
             SimOptions::default()
         };
+        if SUPERSTEP_CHUNK.get() > 0 {
+            sim_options.superstep_chunk = SUPERSTEP_CHUNK.get();
+        }
         let sim = Sim::with_options(p, sim_options);
         let pending = if jit {
             let t = js_sys::Date::now();

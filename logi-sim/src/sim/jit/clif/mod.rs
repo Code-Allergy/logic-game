@@ -397,12 +397,23 @@ fn new_module(hint: usize) -> Result<Owned, JitError> {
             .set("probestack_strategy", "inline")
             .map_err(|e| err(&e))?;
     }
-    let isa = cranelift_native::builder()
-        .map_err(|e| err(&e))?
+    let t = super::tune::get();
+    let mut isa = cranelift_native::builder().map_err(|e| err(&e))?;
+    for (k, v) in t
+        .clif
+        .into_iter()
+        .flat_map(|s| s.split(','))
+        .filter_map(|kv| kv.split_once('='))
+    {
+        let (k, v) = (k.trim(), v.trim());
+        if flags.set(k, v).is_err() {
+            isa.set(k, v).map_err(|e| err(&format!("{k}={v}: {e}")))?;
+        }
+    }
+    let isa = isa
         .finish(settings::Flags::new(flags))
         .map_err(|e| err(&e))?;
     let mut builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
-    let t = super::tune::get();
     if t.arena || t.align > 1 {
         builder.memory_provider(Box::new(CodeMemory {
             arenas: Vec::new(),
