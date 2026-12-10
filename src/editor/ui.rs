@@ -1803,6 +1803,30 @@ mod tests {
         }
     }
 
+    /// The Window chips (fullscreen, vsync) stay inside the library
+    /// drawer, in both layouts, and drawing alone changes nothing.
+    #[test]
+    fn video_settings_fit_the_library_drawer() {
+        use crate::settings::VideoSettings;
+        let theme = Theme::day();
+        let ctx = crate::ui_style::test_ui::ctx(&theme);
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+            let layout = HudLayout::new(Vec2::new(w, h));
+            let room = layout.library_width - 2.0 * 14.0;
+            for (fullscreen, vsync) in [(false, true), (true, false)] {
+                let mut settings = Settings::in_memory();
+                settings.video = VideoSettings { fullscreen, vsync };
+                let rect = crate::ui_style::test_ui::measure(&ctx, |ui| {
+                    ui.set_max_width(room);
+                    video_settings(ui, &theme.palette, &mut settings);
+                });
+                assert!(rect.width() <= room + 0.5, "{} at {w}x{h}", rect.width());
+                assert!(rect.height() < 80.0, "{} at {w}x{h}", rect.height());
+                assert_eq!(settings.video, VideoSettings { fullscreen, vsync });
+            }
+        }
+    }
+
     /// The Sound section's rows stay inside the library drawer, in both
     /// layouts, and drawing alone changes nothing and asks for nothing.
     #[test]
