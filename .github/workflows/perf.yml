@@ -143,10 +143,12 @@ jobs:
         run: cargo xtask perf scenes run --tier quick --reps 5 --label history
       - name: Append one line to history.jsonl on perf-data
         env:
-          RUNNER_TEXT: ${{ runner.os }}-${{ runner.arch }} image ${{ env.ImageVersion }}
+          # The image version is the runner's own environment variable,
+          # which the `env` context does not hold: it is read in the shell.
+          RUNNER_TEXT: ${{ runner.os }}-${{ runner.arch }}
         run: |
           set -e
-          line=$(target/perf/bins/head/scenes history-line target/perf/scenes/history.json --runner "$RUNNER_TEXT")
+          line=$(target/perf/bins/head/scenes history-line target/perf/scenes/history.json --runner "$RUNNER_TEXT image ${ImageVersion:-unknown}")
           rm -rf perf-data
           if git ls-remote --exit-code --heads origin perf-data >/dev/null; then
             git clone --depth 1 --branch perf-data "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" perf-data
