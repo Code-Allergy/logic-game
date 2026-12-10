@@ -12,6 +12,7 @@ cargo xtask perf <command>     # alias for: cargo run -q -p xtask -- perf <comma
 | `perf list` | the benchmark suites |
 | `perf bench [--quick] [--suite S] [--filter RE]` | run the criterion suites, write `<target>/perf/results/<label>.json` and `<target>/perf/latest.json` |
 | `perf compare <base> [<head>]` | compare two result files or two git revisions: a table with % change and noise bounds |
+| `perf scenes <run\|list\|compare\|ab\|calibrate\|web>` | the scene catalog: ~110 situations in one process, per-commit results, interleaved A/B (see [Scenes](#scenes-many-situations-one-run)) |
 | `perf check` | measure the deterministic metrics and fail if they regressed against `perf/baseline.json` |
 | `perf bless [--instructions]` | measure and rewrite `perf/baseline.json` |
 | `perf flamegraph <target> [-- args]` | `perf record -g` and an SVG flamegraph |
@@ -38,6 +39,8 @@ perf/                       crate `perf`: shared fixtures + app-side suites
   benches/frame.rs          suite "frame": headless frame time
   metrics/                  crate `perf-metrics`: deterministic metrics (for perf check)
   baseline.json             the checked-in baseline
+perf/scenes/*.json          the scene catalog; perf/src/scenes/ + src/bin/scenes.rs: its runner
+perf/roms.sh                fetches / builds the ROMs the console scenes load
 xtask/                      crate `xtask`: the `perf` commands
 examples/cpu_bench.rs       one-shot CPU report (also a profiling target)
 ```
@@ -135,6 +138,234 @@ so its intervals are optimistic: on a loaded 4-vCPU VM, `perf compare
 HEAD~ HEAD --quick --suite engine` over two revisions with the same
 simulator code called five of eleven benchmarks changed, one by 73%.
 Use full runs, and repeat a surprising result, before believing it.
+
+## Scenes: many situations, one run
+
+The criterion suites above measure one function each, with statistical
+rigour and a long run. **Scenes** are the other half: a catalog of ~110
+situations (consoles, gallery circuits, pathological designs, editor-path
+costs), each a small declarative JSON entry, measured in **one process**
+so that a design is read, flattened and compiled once for every scene that
+starts from it. The quick tier runs the 95 quick scenes in about
+1½–2 minutes on a 4-core machine, each tick scene for at least 200 ms per
+repetition and five repetitions; the full tier adds the long and
+option-sweep scenes and measures four times as long.
+
+```sh
+sh perf/roms.sh                          # once: test ROMs for the console scenes (optional)
+cargo xtask perf scenes run              # quick tier: table + <target>/perf/scenes/quick-<rev>.json
+cargo xtask perf scenes run --tier full
+cargo xtask perf scenes run --filter 'nes.*,editor.wave'    # `x*`: prefix, otherwise substring
+cargo xtask perf scenes list [--tier full]
+cargo xtask perf scenes ab origin/dev/sim-v2             # A/B of the working tree against a revision
+cargo xtask perf scenes compare <base> [<head>]          # two stored results
+```
+
+Output, one line per scene: the **median** of the repetitions, the
+**noise** (half the min-to-max range as a share of the median) and the
+range. Ticks scenes report ticks/s (higher is better); the compile, edit,
+analysis and first-frame scenes report milliseconds (lower is better).
+Beside the headline the JSON keeps every repetition and extras: setup time
+(for the JIT that is its compile), program size (`instrs`, `work`, `slots`,
+`depth`), resident-memory delta, state bytes.
+
+### The catalog
+
+| file | scenes | what |
+|---|---|---|
+| `nes.json` | 22 | NES console: committed cartridge, nestest, the seeded APU register-script ROM; interpreter, JIT, guards/superstep/fusion off, M3 baseline, 4 threads, editor options, a game starting (Start held), the threaded engine (tiered JIT, adaptive spec), `LocalEngine`; compile (default, editor, unoptimized), JIT compile, first frame |
+| `gb.json` | 9 | Game Boy: Libbet title and playing, blargg `cpu_instrs` 01, interpreter and JIT, threaded engine, compile |
+| `riscv.json` | 8 | RISC-V computer: snake, plasma, tune; interpreter and JIT; compile and JIT compile |
+| `gallery.json` | 24 | `cpu16` (gates) against `cpu16_rtl` (word primitives), each interpreter / editor options / JIT; fibonacci CPU, screens, tiny sequential circuits (per-tick overhead), combinational circuits driven by random inputs; compile times |
+| `demos.json` | 3 | curriculum ALU, register file, small CPU |
+| `stress.json` | 29 | generated shapes (below), the testkit's random DAGs, compile time against size (1M gates), JIT compile time against size |
+| `editor.json` | 15 | compile after an edit (full, and with the function-match cache kept: the incremental path), `design_of`, the circuit statistics (`analyze`), waveform recording at 0/1/16 watched nets, first-frame latency |
+| `web.json` | 3 | the browser path (`cargo xtask perf scenes web`, below) |
+
+Generated stress designs (`perf/src/scenes/stress.rs`): `chain` (a deep
+combinational path: dependent add/xor stages), `bus` (64-bit words split to
+bits, mixed, collected: the bus expand/collect of RTL), `wide` (many
+parallel word accumulators), `regs` (thousands of registers on one enable:
+what enable guards skip), `fanout` (one bit read by 20,000 registers),
+`rings` (inverter rings broken by a `Delay`: loops the compiler accepts), and
+the testkit's `dag` / `gates` / `cpu`. They are free-running (a Weyl +
+xorshift register feeds them), so `Sim::run` has real activity.
+
+### ROMs
+
+No ROM is committed. `perf/roms.sh` fetches nestest (christopherpow/nes-test-roms)
+and a blargg Game Boy ROM, generates a seeded APU register-script ROM
+(`nes/model/apu_rom.py`) and builds RISC-V `plasma` and `tune` with
+clang + lld (`riscv/sw/build.sh`). Libbet and snake are inside the committed
+workspaces. A scene whose file is missing is **skipped** with the reason
+(its entry says `"optional": true`); `scenes run --require-roms` turns that
+into a failure for a run that must be complete.
+
+### Reading a result
+
+Compare two results with `cargo xtask perf scenes compare` or A/B two builds
+with `scenes ab` (below). A change is reported only when it is beyond the
+**noise band** `max(floor, hypot(rangeₐ, range_b))`, where each range is
+half the min-to-max spread over the median *and* the two sets of
+repetitions do not overlap; the floor is 3% (`--floor`). Changes within it
+print `~`. Wall-clock numbers on a shared machine drift between runs by
+more than a run's own spread, so:
+
+- **Compare like with like**: same machine, nothing else running, and for a
+  decision use `scenes ab`, which interleaves the two builds.
+- A single `scenes run` against an old file is a hint, not a verdict; repeat
+  a surprising result (`--rounds 3` runs the whole selection three times,
+  interleaved, and keeps every repetition).
+
+### A/B, interleaved
+
+```sh
+cargo xtask perf scenes ab origin/dev/sim-v2             # working tree against that revision
+cargo xtask perf scenes ab main HEAD --rounds 4 --reps 3 --filter 'nes.*'
+cargo xtask perf scenes ab <rev> --md                    # a markdown table (CI uses it)
+```
+
+Both sides are built (the base in a git worktree) and run in alternating
+rounds, `A B | B A | A B ...`, each round the whole selection with `--reps`
+repetitions; the repetitions of all rounds are merged per side and compared
+as above. The runner and the catalog of the head are copied into the base
+checkout (`--no-overlay` keeps the base's own), so a revision from before
+the catalog exists can be measured with the same harness; the code under
+test is each checkout's own.
+
+### Where results are kept
+
+One JSON file per commit and tier, `<target>/perf/scenes/<tier>-<rev>.json`
+(`-dirty` for a tree with changes; `latest-<tier>.json` is the last run), not
+git notes and not a committed baseline: scene times depend on the machine,
+so a number shared through the repository would compare unlike things, and
+notes need extra fetch/push configuration that CI and clones do not have.
+What CI needs is a comparison, not a stored number: it builds base and head
+on the same runner and runs `scenes ab` (below). `scenes compare <rev>` finds
+the stored result of a revision you ran earlier on this machine. The
+deterministic gate (`perf check`) stays the only committed baseline.
+
+Result file (`kind: "scenes"`, `schema: 1`): per scene `status`
+(`ok`/`skipped`/`failed`), `metric`, `unit`, `better`, `samples` (every
+repetition), `median`, `min`, `max`, `mad`, `extras`, `wall_ms`, plus the
+revision, tier and host (cpus, CPU model, `jit`).
+
+### CI
+
+`.github/workflows/perf.yml` has a `perf-scenes` job that runs
+`cargo xtask perf scenes ab <base> HEAD --md` on pull requests and writes
+the table to the job summary. It is **report-only** (`continue-on-error`): a
+shared runner's noise is not low enough to gate on, and an A/A run of the
+same build on the 4-core development VM called some scenes changed (see
+"Noise" below). Gate on the deterministic metrics (`perf check`) and read
+the table.
+
+### Perf history
+
+History is kept without any hosted service:
+
+- **Job summary.** The `perf-scenes` job of `perf.yml` writes the A/B table
+  to `$GITHUB_STEP_SUMMARY` (base, head, change and noise band per scene;
+  slower scenes first, then faster, then the unchanged).
+- **Data.** On pushes to `dev/sim-v2` (not PRs) the `perf-history` job runs the
+  quick tier and appends **one JSON line** to `history.jsonl` on the orphan
+  `perf-data` branch, committed with the workflow's `GITHUB_TOKEN` (the job has
+  `contents: write`, nothing else has). A line is `{"rev", "time", "tier",
+  "runner": {"id", "cpus", "model", "os", "arch", "jit"}, "scenes": {"<name>":
+  [median, min, max]}}`: only the headline metric per scene, about 5 KB.
+  `scenes history-line <result.json> --runner <text>` makes the line from any
+  result file.
+- **Chart.** `perf/history.html` is one self-contained page (inline SVG, no
+  libraries). Per scene: the median of each run, the min-to-max band of that
+  run (the noise), and a dashed line where the runner changed. Filter by group
+  or name, or the last N runs. Opened from disk it asks for a file: download
+  `history.jsonl` from the `perf-data` branch and pick or drop it. On GitHub
+  Pages it is at `/perf/` and reads `history.jsonl` beside it.
+- **Pages.** The job publishes `perf/` into the `gh-pages` branch with
+  `target-folder: perf`, which writes and cleans only that folder. The game's
+  deploy (`deploy-page.yaml`) keeps it: its deploy step has
+  `clean-exclude: perf` and the same `concurrency` group (`gh-pages-push`) so
+  the two never push `gh-pages` at once.
+
+Caveat: these are shared-runner numbers. A runner's CPU, neighbours and image
+change between runs, so read the chart as a **trend**, not as exact values;
+a step that lines up with a dashed runner-change marker is the runner. Do
+not gate on it (`perf check` is the gate).
+
+### Noise
+
+Measured on a 4-vCPU VM with nothing else running: an A/A comparison of
+the same code (`scenes ab`, 3 interleaved rounds of 3 repetitions) over 83
+common scenes called 3 slower and none faster (about 4% false positives);
+two plain `run`s of one binary, not interleaved, flagged 12 of 95. So
+read a flagged scene as a lead and repeat it with more rounds; gate only on
+`perf check`. Millisecond-scale compile and first-frame scenes and the
+threaded-engine scenes are the noisiest (bands of 20-40%); ticks scenes of the
+JIT and the interpreter are mostly within 1-5%.
+
+### Adding a scene
+
+1. Pick the file by group (`perf/scenes/<group>.json`; a scene's name starts
+   with `<group>.`) and add one entry:
+
+   ```json
+   {"name": "gallery.lfsr.interp", "about": "tiny: a linear feedback shift register",
+    "workspace": "demo:lfsr", "measure": {"ticks": 8000000}}
+   ```
+
+2. `cargo xtask perf scenes list --filter gallery.lfsr` to see it parse
+   (an unknown key is an error), then `cargo xtask perf scenes calibrate
+   --filter gallery.lfsr` and put the suggested `ticks` into `measure`: it
+   makes one repetition take about 220 ms, so a result is stable and the
+   quick tier stays fast. Tick counts are fixed in the file, not calibrated at
+   run time, so two builds do exactly the same work.
+3. `cargo xtask perf scenes run --filter gallery.lfsr` and look at the
+   noise column; a scene noisier than ~5% needs more ticks or `reps`.
+4. A scene that takes more than a few seconds or only sweeps options belongs
+   to the full tier (`"tier": "full"`).
+
+### The format
+
+Scenes are the `gatequest-scene` version 1 format of
+`docs/cli.md` (the CLI session's proposal) (`name`, `about`, `workspace`, `inputs`, `press`,
+`warmup`, `measure`, `runtime`, `off`, `tags`, `optional`), paths relative
+to the catalog file, `"workspace": "demo:<id>"` for a built-in. The catalog
+files are catalogs (`{"format": "gatequest-scene", "version": 1, "scenes":
+[...]}`). Extensions the performance catalog adds (an unknown key is an error
+for any reader, so a reader that wants to run the catalog must know them):
+
+| key | meaning |
+|---|---|
+| `defaults`, `presets`, `use` | `defaults` is merged under every scene of the file (objects merge key by key); `presets` are named fragments a scene `use`s: `"use": ["nestest"]` |
+| `kind` | what is measured: `ticks` (default; ticks/s), `compile`, `jit_compile`, `first_frame`, `edit`, `wave`, `analyze`, `design_of` (milliseconds) |
+| `runtime` | `interp`, `jit`, `both` (two scenes `<name>@interp`, `<name>@jit`) as in the CLI, plus `local` (`LocalEngine`) and `engine` (the threaded `Engine`) |
+| `measure` | `{"ticks": N}` or `{"frames": N}` is the length of **one repetition** (calibrated); frames only for the NES and the Game Boy |
+| `warmup` | untimed ticks; at least one repetition's worth is always run first |
+| `reps`, `rep_ms` | repetitions (the result is their median); wall time of a repetition of an engine scene |
+| `gen` | instead of `workspace`: a generated design, `{"kind": "chain", "len": 2000, "w": 32}` |
+| `load` | ROM images into parts: `{"circuit": "cart_nrom", "part": "prg_rom", "file": "../../nes/roms/other/nestest.nes", "skip": 16, "length": 16384, "at": 0}` (the part is the node labelled `part` in the circuit named `circuit`; `file` as in the MCP memory-file format) |
+| `preset`, `off`, `pack`, `partitions` | compiler options: `default`, `editor` (`Options::debug`), `unoptimized`; `off` is a list of `Options` fields to turn off |
+| `sim` | `SimOptions` overrides by field name (`guard`, `fuse`, `superstep`, `threads`, `known_bits`, `spec`: `off`/`default`/`interactive`, ...) |
+| `stim` | random root inputs every tick (combinational circuits and the simulator's throughput benchmarks) |
+| `halt` | a root output that goes to 1 when a program ends; the run restarts from reset (the gallery CPUs) |
+| `watches` | `wave`: nets recorded |
+| `cache` | `edit`: keep the function-match cache between edits (incremental) |
+| `tier` | `quick` (default), `full` or `web` |
+
+Not supported by the scene runner: `rom` (use `load`) and `circuit`.
+`press` ticks count from the start of the run (the warm-up included), so a
+press after the warm-up gives its tick explicitly.
+
+### The browser tier
+
+`cargo xtask perf scenes web` builds `examples/web_sim_bench` for
+`wasm32-unknown-unknown`, runs `wasm-bindgen`, and drives it in headless
+Chromium with `examples/web_sim_bench/run.js` (interpreter against the wasm
+JIT, interleaved), writing a result with the same scene names
+(`web.<name>@interp` / `@jit`) so `scenes compare` reads it. It needs the wasm
+target, the `wasm-bindgen` CLI of the lockfile's version, node and
+Playwright, and runs for minutes: it is its own tier, not part of the quick
+run.
 
 ## The regression gate
 
