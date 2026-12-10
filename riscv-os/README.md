@@ -119,5 +119,21 @@ riscv-os/tests/run.sh          # the suites on the saved workspace
 
 ## Speed
 
-See the [plan](../docs/riscv-linux-plan.md) for what was expected; the
-measurement is in the next section.
+The same program (riscv's `plasma`) on both computers, measured with the
+scene runner on a shared 4-core x86 machine (`cargo xtask perf scenes run
+--filter 'riscv.plasma,riscv-os.'`, median of 5; the noise of single runs
+on this machine is 12 to 24%):
+
+| | `riscv` | `riscv-os` | |
+|---|---|---|---|
+| simulator instructions per tick | 317 | 583 | +84% |
+| ticks a second, JIT | 18.7 M | 9.7 M | -48% |
+| ticks a second, interpreter | 1.22 M | 0.89 M | -27% |
+| compile, JIT compile | | 4.7 ms, 9.9 ms | |
+
+So it is a 10 MIPS RISC-V at "Max", ten times its nominal 1 MHz. The new
+work is in the CSR decode and read bus (a comparison per CSR number and
+a value switched onto the bus per CSR), the legality checks and the trap
+chain, all of which depend on the instruction and so run every tick. The
+plan expected +30 to 60%; making `csr_index` a ROM lookup and the read
+bus a mux tree indexed by it is the obvious first saving.

@@ -7,9 +7,9 @@
     "plasma": {"load": [{"circuit": "rom_port", "part": "rom", "file": "../../riscv/sw/build/plasma.bin", "at": 0}]}
   },
   "scenes": [
-    {"name": "riscv_os.plasma.interp", "about": "plasma on the privileged CPU, interpreter", "use": ["plasma"], "measure": {"ticks": 330000}},
-    {"name": "riscv_os.plasma.jit", "about": "plasma on the privileged CPU, JIT", "use": ["plasma"], "runtime": "jit", "measure": {"ticks": 5000000}},
-    {"name": "riscv_os.compile.default", "about": "full compile of the computer", "kind": "compile", "reps": 5},
-    {"name": "riscv_os.jit_compile", "about": "Cranelift compile of the computer", "kind": "jit_compile", "reps": 5}
+    {"name": "riscv-os.plasma.interp", "about": "plasma on the privileged CPU, interpreter", "use": ["plasma"], "measure": {"ticks": 330000}},
+    {"name": "riscv-os.plasma.jit", "about": "plasma on the privileged CPU, JIT", "use": ["plasma"], "runtime": "jit", "measure": {"ticks": 5000000}},
+    {"name": "riscv-os.compile.default", "about": "full compile of the computer", "kind": "compile", "reps": 5},
+    {"name": "riscv-os.jit_compile", "about": "Cranelift compile of the computer", "kind": "jit_compile", "reps": 5}
   ]
 }
