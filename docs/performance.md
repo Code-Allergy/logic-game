@@ -303,6 +303,11 @@ register (`rorx`, `and`). Measured 2026-12-10 against `dev/sim-v2`:
 | Static code of the NES superstep | 13 101 to 12 821 instructions (-2.1%) | | |
 | Executed instructions per tick (valgrind, both programs) | 4 946 to 4 852 (-1.9%) | 9 771 to 9 633 (-1.4%) | 2 042 to 1 998 (-2.2%) |
 | k ticks/s, median of 5 interleaved runs (range) | 7 171 (6 951-7 258) to 7 238 (6 422-7 399), +0.9% | 2 304 (2 266-2 411) to 2 380 (2 266-2 425), +3.3% | 21 986 (20 996-22 778) to 23 375 (22 674-23 420), +6.3% |
+| The same on the NES workspace with APU stage B (`dev/sim-v2` at `dd5b06f`): executed per tick | 5 117 to 5 001 (-2.3%) | | |
+| k ticks/s there | 6 903 (6 030-7 081) to 6 779 (6 249-6 994), -1.8% | | |
+
+So about 2% fewer instructions on every console, which wall-clock runs on
+this host resolve only on the RISC-V computer.
 
 Tried and dropped: computing `Mux` in 64 bits so that a stored result
 needs no zero extension after its 32-bit `cmov` (325 such `mov`s in the
