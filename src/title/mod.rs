@@ -10,6 +10,29 @@ use bevy::ui::Pressed;
 use bevy::ui_widgets::{Activate, ActivateOnPress, Button};
 
 use crate::GameState;
+use crate::editor::EditorState;
+use crate::editor::challenge::challenge_request;
+use crate::editor::demo_map::progress::{DemoProgress, LessonState};
+use crate::editor::demo_map::track::{self, StartAction};
+use crate::editor::files::open_now;
+use crate::sim::{LoadWorkspaceEvent, demos};
+
+/// The line under the title: what the game is.
+pub const TAGLINE: &str = "Build a computer from logic gates.";
+
+/// The first button's label and, for Continue, the challenge it opens
+/// (shown under it).
+pub fn start_label(progress: Option<&DemoProgress>) -> (&'static str, Option<String>) {
+    let action = demos::catalog()
+        .ok()
+        .zip(progress)
+        .map(|(catalog, progress)| track::start_action(catalog, progress));
+    match action {
+        Some(StartAction::Lesson(_)) => ("Start", None),
+        Some(StartAction::Continue(c)) => ("Continue", Some(c.title.clone())),
+        Some(StartAction::Workshop) | None => ("Workshop", None),
+    }
+}
 
 /* Main menu UI component */
 #[derive(Component)]
@@ -18,7 +41,12 @@ struct MainMenu;
 /* Button actions for the main menu */
 #[derive(Component, Clone, Copy)]
 pub enum MainMenuButtonAction {
+    /// The first button: the first lesson for a new player, then the next
+    /// challenge, then the workshop ([`track::start_action`]).
     Start,
+    /// For a new player who knows their way: skip the lesson and open
+    /// the workshop as it opens.
+    SkipLesson,
     /// The demo map (the curriculum road).
     DemoMap,
     /// Switch the day and night workshop (the one setting there is; `T`
@@ -40,8 +68,9 @@ fn setup_main_menu(
     mut commands: Commands,
     theme: Res<Theme>,
     art: Option<Res<crate::sim::art::CanvasArt>>,
+    progress: Option<Res<DemoProgress>>,
 ) {
-    spawn_main_menu(&mut commands, &theme, art.as_deref());
+    spawn_main_menu(&mut commands, &theme, art.as_deref(), progress.as_deref());
 }
 
 /// Rebuild the menu in the new colours when the theme changes.
@@ -50,6 +79,7 @@ fn restyle_main_menu(
     theme: Res<Theme>,
     art: Option<Res<crate::sim::art::CanvasArt>>,
     query: Query<Entity, With<MainMenu>>,
+    progress: Option<Res<DemoProgress>>,
 ) {
     if !theme.is_changed() || theme.is_added() {
         return;
@@ -57,13 +87,14 @@ fn restyle_main_menu(
     for entity in &query {
         commands.entity(entity).despawn();
     }
-    spawn_main_menu(&mut commands, &theme, art.as_deref());
+    spawn_main_menu(&mut commands, &theme, art.as_deref(), progress.as_deref());
 }
 
 fn spawn_main_menu(
     commands: &mut Commands,
     theme: &Theme,
     art: Option<&crate::sim::art::CanvasArt>,
+    progress: Option<&DemoProgress>,
 ) {
     let palette = theme.palette;
     let font =
@@ -92,6 +123,13 @@ fn spawn_main_menu(
         )
     };
     let label = |text: &str| (Text::new(text), font(20.0), TextColor(palette.text));
+    let (start, next) = start_label(progress);
+    let new_player = progress.is_some_and(|p| {
+        matches!(
+            demos::catalog().map(|c| track::start_action(c, p)),
+            Ok(StartAction::Lesson(_))
+        )
+    });
     commands
         .spawn((
             Node {
@@ -111,9 +149,41 @@ fn spawn_main_menu(
                 font(56.0),
                 TextColor(palette.text),
             ));
-            parent
-                .spawn(button(MainMenuButtonAction::Start))
-                .with_child(label("Start"));
+            parent.spawn((
+                Text::new(TAGLINE),
+                font(18.0),
+                TextColor(palette.text_secondary),
+                Node {
+                    margin: UiRect::bottom(Val::Px(10.0)),
+                    ..default()
+                },
+            ));
+            let mut first = button(MainMenuButtonAction::Start);
+            if next.is_some() {
+                // "Continue" over the challenge it opens.
+                first.3.width = Val::Px(300.0);
+                first.3.height = Val::Px(66.0);
+                first.3.flex_direction = FlexDirection::Column;
+            }
+            parent.spawn(first).with_children(|b| {
+                b.spawn(label(start));
+                if let Some(title) = &next {
+                    b.spawn((
+                        Text::new(title.clone()),
+                        font(14.0),
+                        TextColor(palette.text_secondary),
+                    ));
+                }
+            });
+            if new_player {
+                parent
+                    .spawn(button(MainMenuButtonAction::SkipLesson))
+                    .with_child((
+                        Text::new("Skip the lesson"),
+                        font(16.0),
+                        TextColor(palette.text_secondary),
+                    ));
+            }
             parent
                 .spawn(button(MainMenuButtonAction::DemoMap))
                 .with_child(label("Demo map"));
@@ -127,6 +197,7 @@ fn spawn_main_menu(
 }
 
 /// Run a main menu button's action when it is activated (on press).
+#[allow(clippy::too_many_arguments)]
 fn main_menu_activate(
     activate: On<Activate>,
     actions: Query<&MainMenuButtonAction>,
@@ -134,6 +205,9 @@ fn main_menu_activate(
     mut exit: MessageWriter<AppExit>,
     mut theme: ResMut<Theme>,
     mut sfx: crate::audio::Sfx,
+    mut progress: Option<ResMut<DemoProgress>>,
+    mut editor: Option<ResMut<EditorState>>,
+    mut load: MessageWriter<LoadWorkspaceEvent>,
 ) {
     let Ok(action) = actions.get(activate.entity) else {
         return;
@@ -141,12 +215,39 @@ fn main_menu_activate(
     // Into the game: the start transition plays as the title goes
     // (`audio::cues::TitleCues`), so the button itself is silent.
     match action {
-        MainMenuButtonAction::Start | MainMenuButtonAction::DemoMap => {}
+        MainMenuButtonAction::Start
+        | MainMenuButtonAction::SkipLesson
+        | MainMenuButtonAction::DemoMap => {}
         MainMenuButtonAction::Theme => sfx.play(crate::audio::SoundId::MenuClick),
         MainMenuButtonAction::Exit => sfx.play(crate::audio::SoundId::MenuBack),
     }
     match action {
-        MainMenuButtonAction::Start => next_state.set(GameState::Simulating),
+        MainMenuButtonAction::Start => {
+            // The lesson or the next challenge opens as the workshop
+            // starts (in place of the circuit it opens with); else the
+            // workshop as it opens.
+            let start = demos::catalog()
+                .ok()
+                .zip(progress.as_deref())
+                .map(|(catalog, progress)| track::start_action(catalog, progress));
+            if let Some(StartAction::Lesson(c) | StartAction::Continue(c)) = start {
+                open_now(
+                    editor.as_deref_mut(),
+                    &mut load,
+                    challenge_request(c, false),
+                );
+            }
+            next_state.set(GameState::Simulating);
+        }
+        MainMenuButtonAction::SkipLesson => {
+            if let Some(progress) = progress.as_deref_mut()
+                && progress.set_lesson(LessonState::Skipped)
+                && let Err(e) = progress.save()
+            {
+                warn!("Cannot save the demo map progress: {e}");
+            }
+            next_state.set(GameState::Simulating);
+        }
         MainMenuButtonAction::DemoMap => next_state.set(GameState::DemoMap),
         MainMenuButtonAction::Theme => theme.toggle(),
         MainMenuButtonAction::Exit => {
@@ -232,6 +333,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, StatesPlugin))
             .init_resource::<Theme>()
             .add_message::<AppExit>()
+            .add_message::<LoadWorkspaceEvent>()
             .init_state::<GameState>()
             .add_plugins(MainMenuPlugin::new(GameState::MainMenu));
         app.update();
@@ -243,6 +345,100 @@ mod tests {
         let mut out: Vec<String> = q.iter(app.world()).map(|t| t.0.clone()).collect();
         out.sort();
         out
+    }
+
+    fn app_with(progress: DemoProgress) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin))
+            .init_resource::<Theme>()
+            .insert_resource(progress)
+            .add_message::<AppExit>()
+            .add_message::<LoadWorkspaceEvent>()
+            .init_state::<GameState>()
+            .add_plugins(MainMenuPlugin::new(GameState::MainMenu));
+        app.update();
+        app
+    }
+
+    fn press(app: &mut App, which: fn(&MainMenuButtonAction) -> bool) {
+        let button = app
+            .world_mut()
+            .query::<(Entity, &MainMenuButtonAction)>()
+            .iter(app.world())
+            .find(|(_, a)| which(a))
+            .map(|(e, _)| e)
+            .expect("the button");
+        app.world_mut().trigger(Activate { entity: button });
+        app.update();
+    }
+
+    fn loaded(app: &mut App) -> Vec<String> {
+        let messages = app.world().resource::<Messages<LoadWorkspaceEvent>>();
+        // Every message still in the buffers, once.
+        messages
+            .get_cursor()
+            .read(messages)
+            .map(|m| m.name.clone())
+            .collect()
+    }
+
+    /// A new player's Start opens the first lesson; the tagline says what
+    /// the game is, and the lesson can be skipped from here.
+    #[test]
+    fn a_new_player_starts_with_the_lesson() {
+        let mut app = app_with(DemoProgress::in_memory());
+        let labels = labels(&mut app);
+        for want in ["Start", TAGLINE, "Skip the lesson", "Demo map"] {
+            assert!(labels.iter().any(|l| l == want), "{want}: {labels:?}");
+        }
+        press(&mut app, |a| matches!(a, MainMenuButtonAction::Start));
+        let names = loaded(&mut app);
+        assert_eq!(names, ["Light it up (challenge)"], "the lesson opens");
+        app.update();
+        assert_eq!(
+            app.world().resource::<State<GameState>>().get(),
+            &GameState::Simulating
+        );
+    }
+
+    /// "Skip the lesson" records it and opens the workshop as it opens.
+    #[test]
+    fn skipping_the_lesson_from_the_title_records_it() {
+        let mut app = app_with(DemoProgress::in_memory());
+        press(&mut app, |a| matches!(a, MainMenuButtonAction::SkipLesson));
+        assert_eq!(
+            app.world().resource::<DemoProgress>().lesson(),
+            LessonState::Skipped
+        );
+        assert!(
+            loaded(&mut app).is_empty(),
+            "nothing in place of the usual circuit"
+        );
+    }
+
+    /// A returning player continues with the next challenge, named on the
+    /// button; with the track done, the button is the workshop.
+    #[test]
+    fn a_returning_player_continues_then_reaches_the_workshop() {
+        let mut progress = DemoProgress::in_memory();
+        progress.set_lesson(LessonState::Done);
+        progress.mark_completed("first_light");
+        progress.mark_completed("and_from_nand");
+        let mut app = app_with(progress.clone());
+        let shown = labels(&mut app);
+        assert!(shown.iter().any(|l| l == "Continue"), "{shown:?}");
+        assert!(shown.iter().any(|l| l == "XOR from NAND"), "{shown:?}");
+        assert!(!shown.iter().any(|l| l == "Skip the lesson"));
+        press(&mut app, |a| matches!(a, MainMenuButtonAction::Start));
+        assert_eq!(loaded(&mut app), ["XOR from NAND (challenge)"]);
+
+        for c in &demos::catalog().unwrap().challenges {
+            progress.mark_completed(&c.id);
+        }
+        let mut app = app_with(progress);
+        assert!(labels(&mut app).iter().any(|l| l == "Workshop"));
+        press(&mut app, |a| matches!(a, MainMenuButtonAction::Start));
+        assert!(loaded(&mut app).is_empty(), "the workshop as it opens");
     }
 
     /// The menu offers only settings that exist: the theme, which the

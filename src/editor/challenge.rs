@@ -33,7 +33,7 @@ use super::EditorState;
 use super::PartTab;
 use super::demo_map::progress::{DemoProgress, LessonState};
 use super::demo_map::track;
-use super::files::{OpenRequest, open_now, request_open};
+use super::files::{OpenRequest, open_now, request_open, save_then_open};
 use super::hud::hud_layout;
 
 /// The challenge the open workspace is, and its last check.
@@ -200,6 +200,7 @@ pub fn challenge_card_system(
     mut sfx: crate::audio::Sfx,
     mut next_state: ResMut<NextState<GameState>>,
     watch: Res<LessonWatch>,
+    mut save: MessageWriter<crate::sim::SaveWorkspaceEvent>,
 ) -> Result {
     if game_state.get() != &GameState::Simulating || editor.library_open {
         return Ok(());
@@ -389,10 +390,12 @@ pub fn challenge_card_system(
         }
         go = Some(onward);
     }
+    // Moving on keeps the player's circuit: it is saved first.
     match go {
-        Some(Onward::Challenge(next)) => request_open(
+        Some(Onward::Challenge(next)) => save_then_open(
             &mut editor,
             &mut load,
+            &mut save,
             &reader.active,
             &revision,
             challenge_request(next, false),
@@ -405,9 +408,10 @@ pub fn challenge_card_system(
     }
     if let Some(demo) = see_demo {
         challenge.came_from = Some(current.id.clone());
-        request_open(
+        save_then_open(
             &mut editor,
             &mut load,
+            &mut save,
             &reader.active,
             &revision,
             demo_request(demo, current),
@@ -696,8 +700,8 @@ pub fn back_to_challenge_system(
                 ui.label(caption(&palette, "Seeing it built"));
                 ui.label(
                     egui::RichText::new(format!(
-                        "This is the demo for \"{}\". The button opens \
-                         your circuit again, as you last saved it.",
+                        "This is the demo for \"{}\". Your circuit was \
+                         saved; the button opens it again.",
                         from.title
                     ))
                     .size(13.0)

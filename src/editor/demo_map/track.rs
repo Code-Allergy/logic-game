@@ -23,9 +23,51 @@ pub fn ids(catalog: &DemoCatalog) -> Vec<&str> {
     catalog.challenges.iter().map(|c| c.id.as_str()).collect()
 }
 
+/// The track the player has ahead: [`ids`] without the first lesson (a
+/// guided challenge) once that is done or skipped, also when an older
+/// record only says so through [`DemoProgress::lesson`].
+pub fn ids_for<'a>(catalog: &'a DemoCatalog, progress: &DemoProgress) -> Vec<&'a str> {
+    let lesson_over = progress.lesson() != super::progress::LessonState::New;
+    catalog
+        .challenges
+        .iter()
+        .filter(|c| !(lesson_over && !c.guide.is_empty()))
+        .map(|c| c.id.as_str())
+        .collect()
+}
+
 /// The catalog's next challenge for the player ([`next_challenge`]).
 pub fn next_in<'a>(catalog: &'a DemoCatalog, progress: &DemoProgress) -> Option<&'a Challenge> {
-    next_challenge(&ids(catalog), progress).and_then(|id| catalog.challenge(id))
+    next_challenge(&ids_for(catalog, progress), progress).and_then(|id| catalog.challenge(id))
+}
+
+/// What the title's first button does.
+#[derive(Debug, Clone, Copy)]
+pub enum StartAction<'a> {
+    /// A new player: the first lesson.
+    Lesson(&'a Challenge),
+    /// The next challenge on the track.
+    Continue(&'a Challenge),
+    /// The track is done (or there is none): the workshop as it opens.
+    Workshop,
+}
+
+/// The title's first button for the player of `progress`: the lesson
+/// (the guided challenge) while it is new and no challenge is done yet,
+/// else the next challenge on the track, else the workshop.
+pub fn start_action<'a>(catalog: &'a DemoCatalog, progress: &DemoProgress) -> StartAction<'a> {
+    let lesson = catalog.challenges.iter().find(|c| !c.guide.is_empty());
+    let none_done = catalog
+        .challenges
+        .iter()
+        .all(|c| !progress.is_completed(&c.id));
+    if let Some(lesson) = lesson
+        && progress.lesson() == super::progress::LessonState::New
+        && none_done
+    {
+        return StartAction::Lesson(lesson);
+    }
+    next_in(catalog, progress).map_or(StartAction::Workshop, StartAction::Continue)
 }
 
 /// The catalog's challenge to go to after `current` ([`next_after`]).
@@ -34,7 +76,7 @@ pub fn next_in_after<'a>(
     current: &str,
     progress: &DemoProgress,
 ) -> Option<&'a Challenge> {
-    next_after(&ids(catalog), current, progress).and_then(|id| catalog.challenge(id))
+    next_after(&ids_for(catalog, progress), current, progress).and_then(|id| catalog.challenge(id))
 }
 
 /// How the track gates the challenges.
@@ -252,6 +294,42 @@ mod tests {
             open_outcome(&TRACK, 3, &p, LockPolicy::Soft),
             OpenOutcome::Open
         );
+    }
+
+    #[test]
+    fn the_title_starts_the_lesson_then_continues_then_opens_the_workshop() {
+        use super::super::progress::LessonState;
+        let catalog = crate::sim::demos::catalog().unwrap();
+        let id = |a: StartAction| match a {
+            StartAction::Lesson(c) => format!("lesson {}", c.id),
+            StartAction::Continue(c) => format!("continue {}", c.id),
+            StartAction::Workshop => "workshop".into(),
+        };
+        let mut p = DemoProgress::in_memory();
+        assert_eq!(id(start_action(catalog, &p)), "lesson first_light");
+        // The lesson skipped (from the title or its card): the next one.
+        p.set_lesson(LessonState::Skipped);
+        p.mark_skipped("first_light");
+        assert_eq!(id(start_action(catalog, &p)), "continue and_from_nand");
+        // A new player who went straight to a challenge and passed it is
+        // not sent back to the lesson.
+        let mut p = DemoProgress::in_memory();
+        p.mark_completed("half_adder");
+        assert_eq!(id(start_action(catalog, &p)), "continue first_light");
+        // An older record (any progress) reads as lesson skipped: the lesson
+        // is off its track.
+        let old = DemoProgress::from_json(
+            r#"{"format": "gatequest-progress", "version": 2, "opened": ["gates"]}"#,
+        )
+        .unwrap();
+        assert_eq!(id(start_action(catalog, &old)), "continue and_from_nand");
+        // Everything done or skipped: the workshop.
+        let mut p = DemoProgress::in_memory();
+        p.set_lesson(LessonState::Done);
+        for c in &catalog.challenges {
+            p.mark_completed(&c.id);
+        }
+        assert_eq!(id(start_action(catalog, &p)), "workshop");
     }
 
     /// The game's track walks the road: never back to an earlier stop.

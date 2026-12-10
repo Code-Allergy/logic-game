@@ -1163,7 +1163,7 @@ fn level_panel(
                     let (done, total) = challenges::level_count(catalog, level.level, progress);
                     challenges::heading(ui, kit, done, total);
                     let ids = track::ids(catalog);
-                    let next = track::next_challenge(&ids, progress);
+                    let next = track::next_in(catalog, progress).map(|c| c.id.as_str());
                     for challenge in level_challenges {
                         let index = ids.iter().position(|id| *id == challenge.id);
                         let state = index.map_or(track::ChallengeState::Open, |i| {

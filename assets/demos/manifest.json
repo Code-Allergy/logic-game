@@ -135,7 +135,7 @@
       "brief": "Your first circuit: two switches, an AND gate and a light. Follow the steps; each one ticks itself off as you go.",
       "guide": [
         {"say": "Open the In & out tab of the parts bar and drag an Input (slot 1) onto the canvas. Or click the slot, then click the canvas.", "when": {"count": {"Input": 1}}},
-        {"say": "Place a second Input below the first one.", "when": {"count": {"Input": 2}}},
+        {"say": "Place a second Input below the first one. The slot stays picked, so a click on the canvas is enough (Esc drops it).", "when": {"count": {"Input": 2}}},
         {"say": "Open the Logic tab and place an AND gate (slot 2) to the right of the Inputs.", "when": {"count": {"And": 1}}},
         {"say": "Back in In & out, place an Output (slot 2) to the right of the AND.", "when": {"count": {"Output": 1}}},
         {"say": "Wire the Inputs to the AND: drag from an Input's pin, the dot on its right, to an input pin of the AND. Then wire the other Input to its other pin.", "when": {"wired": {"from": "Input", "to": "And", "inputs": 2}}},
