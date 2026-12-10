@@ -1103,6 +1103,8 @@ pub fn editor_ui_system(
             egui::CollapsingHeader::new(egui::RichText::new("Display").font(heavy(15.0)))
                 .show(ui, |ui| {
                     if let Some(settings) = settings.as_deref_mut() {
+                        theme_settings(ui, &palette, settings);
+                        ui.add_space(6.0);
                         display_settings(ui, &palette, settings, window.size());
                         ui.add_space(6.0);
                         accessibility_settings(ui, &palette, settings);
@@ -1159,7 +1161,7 @@ pub fn editor_ui_system(
                 "W: wire tool (click source, then sink, choose pins)",
                 "F: fit the circuit · R: reset to tick 0",
                 "Esc: drop the armed part or wire tool, else deselect",
-                "T: day or night workshop",
+                "T: the next theme (Display: pick one)",
                 "F11 or Alt+Enter: fullscreen (desktop)",
             ] {
                 ui.label(egui::RichText::new(tip).size(13.0));
@@ -1544,6 +1546,25 @@ pub fn display_settings(
     );
 }
 
+/// The Display section's theme picker: Workshop day and night and the
+/// five style directions (`T` steps through them too).
+pub fn theme_settings(ui: &mut egui::Ui, palette: &crate::theme::Palette, settings: &mut Settings) {
+    use crate::theme::ThemeId;
+    ui.label(caption(palette, "Theme"));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        for choice in ThemeId::ALL {
+            if chip(ui, palette, choice.title(), settings.theme == choice)
+                .on_hover_text("T: the next theme")
+                .clicked()
+                && settings.theme != choice
+            {
+                settings.theme = choice;
+            }
+        }
+    });
+}
+
 /// The Display section's accessibility switches: colour-blind-safe
 /// signal colours and "Reduce motion".
 pub fn accessibility_settings(
@@ -1849,6 +1870,35 @@ mod tests {
 
     /// The Display section's chips wrap inside the library drawer, in
     /// both layouts, at every setting.
+    /// The theme picker fits the drawer in every theme's own fonts.
+    #[test]
+    fn theme_settings_fit_the_library_drawer() {
+        for id in crate::theme::ThemeId::ALL {
+            let theme = Theme::themed(id, crate::theme::SignalColors::Standard);
+            let ctx = crate::ui_style::test_ui::ctx(&theme);
+            for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+                let layout = HudLayout::new(Vec2::new(w, h));
+                let room = layout.library_width - 2.0 * 14.0;
+                let mut settings = Settings::in_memory();
+                let rect = crate::ui_style::test_ui::measure(&ctx, |ui| {
+                    ui.set_max_width(room);
+                    theme_settings(ui, &theme.palette, &mut settings);
+                });
+                assert!(
+                    rect.width() <= room + 0.5,
+                    "{id:?}: {} at {w}x{h}",
+                    rect.width()
+                );
+                assert!(
+                    rect.height() < 130.0,
+                    "{id:?}: {} at {w}x{h}",
+                    rect.height()
+                );
+                assert_eq!(settings, Settings::in_memory(), "drawing changes nothing");
+            }
+        }
+    }
+
     #[test]
     fn accessibility_settings_fit_the_library_drawer() {
         for theme in [Theme::day(), Theme::night()] {

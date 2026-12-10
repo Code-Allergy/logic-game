@@ -15,7 +15,7 @@ use egui::{
 
 use crate::fonts;
 use crate::settings::{Settings, effective_ui_scale};
-use crate::theme::{Palette, Theme, ThemeMode};
+use crate::theme::{Palette, Theme, ThemeFonts, ThemeId, ThemeMode, UiFont};
 
 /// The heavy face (Nunito ExtraBold), for titles, names and buttons.
 pub const HEAVY: &str = "heavy";
@@ -46,32 +46,46 @@ pub fn workshop_fonts_ready(ctx: &egui::Context) -> bool {
 }
 
 /// egui's default fonts with Nunito SemiBold first for proportional text,
-/// JetBrains Mono Bold first for monospace, and the heavy family. The
-/// defaults stay as fallbacks for symbols and emoji.
+/// JetBrains Mono Bold first for monospace, and the heavy family (the
+/// Workshop's fonts: [`theme_fonts`] of Workshop day).
 pub fn workshop_fonts() -> FontDefinitions {
+    theme_fonts(ThemeId::Day.fonts())
+}
+
+/// egui's fonts for a theme: its body face first for proportional text,
+/// its heavy face for the heavy family, JetBrains Mono Bold for
+/// monospace; egui's defaults stay as fallbacks for symbols and emoji.
+/// Every bundled face is registered, so switching themes only reorders
+/// the families.
+pub fn theme_fonts(theme: ThemeFonts) -> FontDefinitions {
     let mut defs = FontDefinitions::default();
-    for (name, bytes) in [
-        ("Nunito-SemiBold", fonts::NUNITO_SEMIBOLD),
-        ("Nunito-ExtraBold", fonts::NUNITO_EXTRABOLD),
-        ("JetBrainsMono-Bold", fonts::JETBRAINS_MONO_BOLD),
-    ] {
-        defs.font_data
-            .insert(name.into(), Arc::new(FontData::from_static(bytes)));
+    for font in UiFont::ALL {
+        defs.font_data.insert(
+            font.name().into(),
+            Arc::new(FontData::from_static(font.bytes())),
+        );
     }
+    defs.font_data.insert(
+        "JetBrainsMono-Bold".into(),
+        Arc::new(FontData::from_static(fonts::JETBRAINS_MONO_BOLD)),
+    );
     let fallbacks = defs
         .families
         .get(&FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
-    defs.families
-        .entry(FontFamily::Proportional)
-        .or_default()
-        .insert(0, "Nunito-SemiBold".into());
+    let proportional = defs.families.entry(FontFamily::Proportional).or_default();
+    proportional.insert(0, theme.body.name().into());
+    // A face cut to Latin falls back to Nunito before egui's defaults.
+    proportional.insert(1, UiFont::NunitoSemiBold.name().into());
     defs.families
         .entry(FontFamily::Monospace)
         .or_default()
         .insert(0, "JetBrainsMono-Bold".into());
-    let mut heavy = vec!["Nunito-ExtraBold".to_string()];
+    let mut heavy = vec![
+        theme.heavy.name().to_string(),
+        UiFont::NunitoExtraBold.name().to_string(),
+    ];
     heavy.extend(fallbacks);
     defs.families.insert(FontFamily::Name(HEAVY.into()), heavy);
     defs
@@ -88,6 +102,17 @@ fn shadow(ink: Color32, drop: i8) -> Shadow {
         blur: 0,
         spread: 0,
         color: ink,
+    }
+}
+
+/// A card's shadow in theme `p`: its colour, drop and blur (a hard ink
+/// drop in the Workshop).
+fn card_shadow(p: &Palette) -> Shadow {
+    Shadow {
+        offset: [0, p.shadow_drop.round() as i8],
+        blur: p.shadow_blur.round() as u8,
+        spread: 0,
+        color: egui_color(p.shadow),
     }
 }
 
@@ -109,10 +134,10 @@ pub fn workshop_style(theme: &Theme) -> egui::Style {
     v.weak_text_color = Some(c(p.text_secondary));
     v.panel_fill = c(p.tile);
     v.window_fill = c(p.tile);
-    v.window_stroke = stroke(2.5, ink);
+    v.window_stroke = stroke(p.outline, ink);
     v.window_corner_radius = CornerRadius::same(14);
-    v.window_shadow = shadow(ink, 4);
-    v.popup_shadow = shadow(ink, 3);
+    v.window_shadow = card_shadow(p);
+    v.popup_shadow = shadow(c(p.shadow), 3);
     v.menu_corner_radius = CornerRadius::same(10);
     v.faint_bg_color = c(p.well);
     v.extreme_bg_color = c(p.raised);
@@ -164,9 +189,9 @@ pub fn workshop_style(theme: &Theme) -> egui::Style {
 pub fn card(palette: &Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(egui_color(palette.tile))
-        .stroke(stroke(2.5, egui_color(palette.ink)))
+        .stroke(stroke(palette.outline, egui_color(palette.ink)))
         .corner_radius(CornerRadius::same(16))
-        .shadow(shadow(egui_color(palette.ink), 4))
+        .shadow(card_shadow(palette))
         .inner_margin(Margin::symmetric(12, 10))
 }
 
@@ -184,7 +209,11 @@ pub fn chunky_button(
     let galley = button_galley(ui, label);
     let width = chunky_width(&galley);
     chunky_button_with(ui, palette, width, primary, |painter, face, colour| {
-        painter.galley(face.center() - galley.size() * 0.5, galley, colour);
+        painter.galley_with_override_text_color(
+            face.center() - galley.size() * 0.5,
+            galley,
+            colour,
+        );
     })
 }
 
@@ -409,16 +438,22 @@ pub fn apply_workshop_ui_system(
     theme: Res<Theme>,
     settings: Option<Res<Settings>>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    mut fonts_set: Local<bool>,
-    mut applied: Local<Option<ThemeMode>>,
+    mut fonts_set: Local<Option<ThemeFonts>>,
+    mut applied: Local<Option<ThemeId>>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
-    if !*fonts_set {
-        ctx.set_fonts(workshop_fonts());
+    if fonts_set.is_none() {
+        ctx.set_fonts(theme_fonts(theme.fonts()));
         // The scale is a setting: keep Ctrl +/- from changing it.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        *fonts_set = true;
+        *fonts_set = Some(theme.fonts());
         return Ok(());
+    }
+    // Another theme's faces: egui takes them from the next pass (the
+    // heavy family is always there, so nothing waits).
+    if *fonts_set != Some(theme.fonts()) {
+        ctx.set_fonts(theme_fonts(theme.fonts()));
+        *fonts_set = Some(theme.fonts());
     }
     if let Ok(window) = windows.single() {
         let scale = ui_scale_for(settings.as_deref(), window.size());
@@ -426,7 +461,7 @@ pub fn apply_workshop_ui_system(
             ctx.set_zoom_factor(scale);
         }
     }
-    if *applied != Some(theme.mode) || theme.is_changed() {
+    if *applied != Some(theme.id) || theme.is_changed() {
         let style = workshop_style(&theme);
         ctx.set_theme(if theme.is_night() {
             egui::Theme::Dark
@@ -434,7 +469,7 @@ pub fn apply_workshop_ui_system(
             egui::Theme::Light
         });
         ctx.all_styles_mut(|s| *s = style.clone());
-        *applied = Some(theme.mode);
+        *applied = Some(theme.id);
     }
     // "Reduce motion": egui opens, closes and fades at once.
     let animation = animation_time(settings.as_deref());
@@ -458,9 +493,9 @@ pub fn animation_time(settings: Option<&Settings>) -> f32 {
 /// mode's icon. Returns the mode to switch to when clicked.
 pub fn day_night_button(ui: &mut Ui, theme: &Theme) -> Option<ThemeMode> {
     let (icon, other, tip) = if theme.is_night() {
-        (HudIcon::Sun, ThemeMode::Day, "Day workshop (T)")
+        (HudIcon::Sun, ThemeMode::Day, "Workshop day")
     } else {
-        (HudIcon::Moon, ThemeMode::Night, "Night workshop (T)")
+        (HudIcon::Moon, ThemeMode::Night, "Workshop night")
     };
     chunky_icon_button(ui, &theme.palette, icon, false)
         .on_hover_text(tip)
@@ -903,10 +938,10 @@ pub(crate) mod test_ui {
         out
     }
 
-    /// A context with the Workshop fonts and `theme`'s style.
+    /// A context with `theme`'s fonts and style.
     pub fn ctx(theme: &Theme) -> egui::Context {
         let ctx = egui::Context::default();
-        ctx.set_fonts(workshop_fonts());
+        ctx.set_fonts(theme_fonts(theme.fonts()));
         for _ in 0..2 {
             run(&ctx, screen(), |_| {});
         }

@@ -153,6 +153,8 @@ impl PinLayout {
 pub enum Paint {
     Ink,
     Tile,
+    /// Body of a logic part.
+    Logic,
     StateTint,
     IoTint,
     Text,
@@ -177,9 +179,10 @@ pub enum Paint {
 }
 
 impl Paint {
-    pub const ALL: [Paint; 21] = [
+    pub const ALL: [Paint; 22] = [
         Paint::Ink,
         Paint::Tile,
+        Paint::Logic,
         Paint::StateTint,
         Paint::IoTint,
         Paint::Text,
@@ -205,6 +208,7 @@ impl Paint {
         match self {
             Paint::Ink => p.ink,
             Paint::Tile => p.tile,
+            Paint::Logic => p.logic,
             Paint::StateTint => p.state_tint,
             Paint::IoTint => p.io_tint,
             Paint::Text => p.text,
@@ -229,7 +233,7 @@ impl Paint {
 
     pub fn family_fill(family: Family) -> Paint {
         match family {
-            Family::Logic => Paint::Tile,
+            Family::Logic => Paint::Logic,
             Family::State => Paint::StateTint,
             Family::Io => Paint::IoTint,
         }
@@ -763,6 +767,10 @@ impl MeshKey {
 pub struct CanvasFonts {
     pub name: Handle<Font>,
     pub mono: Handle<Font>,
+    /// The theme face `name` holds, and every face loaded so far (a
+    /// theme's face is loaded when it is first chosen).
+    pub name_face: Option<crate::theme::UiFont>,
+    pub faces: HashMap<crate::theme::UiFont, Handle<Font>>,
 }
 
 impl CanvasFonts {
@@ -803,11 +811,19 @@ impl FromWorld for CanvasArt {
                 );
             }
         }
+        let face = world
+            .get_resource::<Theme>()
+            .map_or(crate::theme::UiFont::NunitoExtraBold, |t| t.fonts().heavy);
         let fonts = match world.get_resource_mut::<Assets<Font>>() {
-            Some(mut assets) => CanvasFonts {
-                name: assets.add(Font::from_bytes(fonts::NUNITO_EXTRABOLD.to_vec())),
-                mono: assets.add(Font::from_bytes(fonts::JETBRAINS_MONO_BOLD.to_vec())),
-            },
+            Some(mut assets) => {
+                let name = assets.add(Font::from_bytes(face.bytes().to_vec()));
+                CanvasFonts {
+                    mono: assets.add(Font::from_bytes(fonts::JETBRAINS_MONO_BOLD.to_vec())),
+                    name_face: Some(face),
+                    faces: HashMap::from([(face, name.clone())]),
+                    name,
+                }
+            }
             None => CanvasFonts::default(),
         };
         Self {
@@ -819,6 +835,28 @@ impl FromWorld for CanvasArt {
 }
 
 impl CanvasArt {
+    /// Make `face` the font of names, loading it on first use. Returns
+    /// the old and new handles when it changed (texts set in the old one
+    /// move to the new one: see `apply_theme_to_canvas_system`).
+    pub fn use_name_face(
+        &mut self,
+        face: crate::theme::UiFont,
+        assets: &mut Assets<Font>,
+    ) -> Option<(Handle<Font>, Handle<Font>)> {
+        if self.fonts.name_face == Some(face) {
+            return None;
+        }
+        let handle = self
+            .fonts
+            .faces
+            .entry(face)
+            .or_insert_with(|| assets.add(Font::from_bytes(face.bytes().to_vec())))
+            .clone();
+        self.fonts.name_face = Some(face);
+        let old = std::mem::replace(&mut self.fonts.name, handle.clone());
+        Some((old, handle))
+    }
+
     pub fn material(&self, paint: Paint) -> Handle<ColorMaterial> {
         self.materials.get(&paint).cloned().unwrap_or_default()
     }

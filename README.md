@@ -161,7 +161,13 @@ permissions it has.
   settings.
 - The window title names the open workspace, with a `•` while it has
   unsaved changes.
-- The Library's Display section sets the UI size (Auto, 90% to 130%),
+- Themes: Workshop day and night, Toybox, Circuit Critters, Bench (a
+  dark instrument panel), Paper Craft and Soft Clay. They change colours
+  and fonts only; the shapes are the same. `T` steps through them, the
+  Library's Display section picks one, and the day/night button goes to
+  Workshop day or night. The colour-blind-safe signal colours (below)
+  work over any theme.
+- The Library's Display section sets the theme, the UI size (Auto, 90% to 130%),
   the signal colours (Standard, or Colour-blind safe: orange on, slate
   off, blue buses, brick-red faults, told apart with protanopia,
   deuteranopia and tritanopia) and Reduce motion (no interface
