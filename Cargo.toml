@@ -16,6 +16,12 @@ name = "gatequest-mcp"
 path = "src/bin/gatequest-mcp.rs"
 required-features = ["mcp"]
 
+# The command line over the workbench (docs/cli.md). No window, no
+# Bevy app; nothing but std on top of the library.
+[[bin]]
+name = "gatequest"
+path = "src/bin/gatequest/main.rs"
+
 [features]
 default = []
 # Native development: Bevy as a dynamic library (faster incremental links)

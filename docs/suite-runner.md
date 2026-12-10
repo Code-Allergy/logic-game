@@ -6,8 +6,10 @@ all), nestest, Klaus Dormann's functional tests and blargg's test ROMs.
 This is item 0.5 of `docs/nes-plan.md`. MCP calls are for building and
 debugging; this is for bulk.
 
-The logic is the library module `gate_quest::mcp::suite`
-(`src/mcp/suite/`); `examples/nes_suite.rs` is its command line. Nothing in
+The logic is the library module `gate_quest::workbench::suite`
+(`src/workbench/suite/`); `examples/nes_suite.rs` is its command line,
+and `gatequest suite nes|gb` runs every config of a console
+(`docs/cli.md`). Nothing in
 it knows a particular CPU: a suite config says how the suite's registers,
 memory, bus and timing map onto the design.
 

@@ -16,6 +16,7 @@ pub mod storage;
 pub mod theme;
 pub mod title;
 pub mod ui_style;
+pub mod workbench;
 
 pub mod temp {
     use bevy::prelude::*;
