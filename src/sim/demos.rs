@@ -69,6 +69,7 @@ pub const EMBEDDED: &[(&str, &str)] = embed!(
     "register_file.json",
     "alu.json",
     "cpu.json",
+    "challenge_first_light.json",
     "challenge_and_from_nand.json",
     "challenge_xor_from_nand.json",
     "challenge_half_adder.json",
@@ -80,6 +81,8 @@ pub const EMBEDDED: &[(&str, &str)] = embed!(
     "challenge_d_latch.json",
     "challenge_register4.json",
     "challenge_counter4.json",
+    "challenge_seg7.json",
+    "challenge_count_display.json",
 );
 
 /// Every file of `assets/gallery/`, embedded (checked like [`EMBEDDED`]).
@@ -361,6 +364,7 @@ impl DemoCatalog {
         }
         challenges::load(&mut catalog, manifest.challenges, &read)?;
         catalog.load_gallery(read_gallery)?;
+        challenges::check_demo_links(&catalog)?;
         Ok(catalog)
     }
 

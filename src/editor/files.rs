@@ -13,8 +13,8 @@ use std::sync::Arc;
 use bevy::prelude::*;
 
 use crate::sim::{
-    ActiveCircuit, CircuitDocument, Demo, LoadWorkspaceEvent, WorkspaceDocument, WorkspaceRevision,
-    demos,
+    ActiveCircuit, CircuitDocument, Demo, LoadWorkspaceEvent, SaveWorkspaceEvent,
+    WorkspaceDocument, WorkspaceRevision, demos,
 };
 use crate::storage::StorageStatus;
 
@@ -71,6 +71,33 @@ pub struct PendingOpen {
 /// Whether replacing the open circuit would lose work.
 pub fn would_lose_work(active: &ActiveCircuit, revision: &WorkspaceRevision) -> bool {
     !active.read_only && revision.is_dirty()
+}
+
+/// Open `request` after saving the open workspace, when it has unsaved
+/// changes: for the player's own work they move on from (a challenge's
+/// Next, Skip and See it built). As answering "Save" to the
+/// unsaved-changes question, which then shows only if the save fails.
+pub fn save_then_open(
+    editor: &mut EditorState,
+    load: &mut MessageWriter<LoadWorkspaceEvent>,
+    save: &mut MessageWriter<SaveWorkspaceEvent>,
+    active: &ActiveCircuit,
+    revision: &WorkspaceRevision,
+    request: OpenRequest,
+) {
+    if !would_lose_work(active, revision) {
+        open_now(Some(editor), load, request);
+        return;
+    }
+    editor.last_save = None;
+    editor.pending_open = Some(PendingOpen {
+        request,
+        awaiting_save: true,
+        error: None,
+    });
+    save.write(SaveWorkspaceEvent {
+        name: active.name.clone(),
+    });
 }
 
 /// Open `request`, or, when that would lose unsaved changes, park it in
@@ -246,6 +273,71 @@ pub fn storage_feedback_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Moving on from a challenge saves the player's work first, without
+    /// a question; with nothing unsaved it opens at once.
+    #[test]
+    fn save_then_open_saves_unsaved_work_first() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.add_message::<LoadWorkspaceEvent>()
+            .add_message::<SaveWorkspaceEvent>()
+            .init_resource::<EditorState>();
+        let run = |app: &mut App, dirty: bool| {
+            app.world_mut()
+                .run_system_once(
+                    move |mut editor: ResMut<EditorState>,
+                          mut load: MessageWriter<LoadWorkspaceEvent>,
+                          mut save: MessageWriter<SaveWorkspaceEvent>| {
+                        let active = ActiveCircuit {
+                            name: "Build a half adder (challenge)".into(),
+                            ..Default::default()
+                        };
+                        let mut revision = WorkspaceRevision::default();
+                        if dirty {
+                            revision.mark_dirty();
+                        }
+                        save_then_open(
+                            &mut editor,
+                            &mut load,
+                            &mut save,
+                            &active,
+                            &revision,
+                            OpenRequest::New,
+                        );
+                    },
+                )
+                .unwrap();
+        };
+        let count = |app: &mut App| {
+            let loads = app.world().resource::<Messages<LoadWorkspaceEvent>>();
+            let saves = app.world().resource::<Messages<SaveWorkspaceEvent>>();
+            (
+                loads.get_cursor().read(loads).count(),
+                saves
+                    .get_cursor()
+                    .read(saves)
+                    .map(|s| s.name.clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        run(&mut app, false);
+        assert_eq!(count(&mut app), (1, vec![]), "opened at once");
+        assert!(app.world().resource::<EditorState>().pending_open.is_none());
+
+        let mut app2 = App::new();
+        app2.add_message::<LoadWorkspaceEvent>()
+            .add_message::<SaveWorkspaceEvent>()
+            .init_resource::<EditorState>();
+        run(&mut app2, true);
+        assert_eq!(
+            count(&mut app2),
+            (0, vec!["Build a half adder (challenge)".to_string()]),
+            "saved first, opened once the save is done"
+        );
+        let pending = app2.world().resource::<EditorState>().pending_open.clone();
+        assert!(pending.is_some_and(|p| p.awaiting_save && p.error.is_none()));
+    }
 
     #[test]
     fn copies_get_free_names_and_never_overwrite_an_earlier_copy() {
