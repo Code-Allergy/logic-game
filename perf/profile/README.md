@@ -64,7 +64,8 @@ At real speed (5.37 M ticks/s) the shares are close: 76% generated, 9%
 runtime, 2% game systems, 0.3% audio, in 84% of a core.
 
 Web worker (5.1 M ticks/s): 94% generated code, `Sim::run` 3%, and per
-frame sent about 0.6 ms: postcard writing the screen memory (61,440
+frame sent about 0.6 ms in these functions (0.9 ms counting everything
+outside generated code and the tick loop): postcard writing the screen memory (61,440
 words as varints) 1.2%, `postMessage` 0.3%, `EngineCore::publish` 0.3%,
 `SimHost::run_batch` 0.2% at 34 frames a second. The page decodes it in
 about 0.4 ms a frame (postcard's `Vec<u64>` visitor, `FrameReceiver::accept`)
