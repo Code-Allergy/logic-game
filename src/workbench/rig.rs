@@ -438,10 +438,19 @@ impl Rig {
                 Some(StreamCursor::new(&self.sim, mem))
             })
             .collect();
+        // A speaker's events are its changes: the recording begins with
+        // the level each one holds, so that its first change is heard as
+        // one (as `StreamState::set_recorder` does for the editor's).
+        let events = cursors
+            .iter()
+            .enumerate()
+            .filter_map(|(k, c)| Some((k as u16, start, c.as_ref()?.held(&self.sim))))
+            .collect();
         let mut rec = Recording {
             start,
             end: start + ticks,
             reached: start,
+            events,
             ..Recording::default()
         };
         let ring = cursors

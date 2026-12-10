@@ -1381,6 +1381,36 @@ fn record_audio_writes_the_tune_of_a_circuit_and_says_what_it_measures() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A speaker's events are its changes: a recording (`record_audio`, the
+/// CLI's audio export) begins with the level each one holds, so that a
+/// speaker that changes once during it is heard to change, not taken to
+/// have been at its new level all along (a silent WAV).
+#[test]
+fn record_audio_begins_with_the_level_each_speaker_holds() {
+    let (ws, _) = edit(
+        &empty(),
+        json!({"ops": [
+            // High for 100 ticks, low for 100.
+            {"add": [
+                {"name": "clk", "type": "Clock", "period": 200, "duty": 100, "phase": 0},
+                {"name": "spk", "type": "Speaker", "clock": 44100}
+            ]},
+            {"wire": [["clk", "spk"]]}
+        ]}),
+    );
+    for (at, held) in [(40u64, 1u32), (150, 0)] {
+        let mut rig = Rig::of(ws.clone()).unwrap();
+        rig.run(at);
+        let sites = rig.speakers();
+        let rec = rig.record_speakers(&sites, 120);
+        let change = at.next_multiple_of(100);
+        assert_eq!(rec.events, [(0, at, held), (0, change, 1 - held)]);
+        let clocks = [44_100.0];
+        let pcm = crate::editor::record::render(&sites, &clocks, &rec, 120);
+        assert!(pcm.iter().any(|s| s.abs() > 0.05), "the change is heard");
+    }
+}
+
 /// A speaker that writes an event every tick loses none of them to its
 /// ring, however long the run: the recorder reads between chunks no longer
 /// than the ring; and a recording of more than two minutes is refused
@@ -1403,8 +1433,10 @@ fn record_audio_loses_no_events_and_refuses_hours() {
     // 300 000 ticks, an edge on each: far more than the ring's 16 384.
     let rec = rig.record_speakers(&sites, 300_000);
     assert_eq!(rec.lost, 0);
-    assert_eq!(rec.events.len(), 300_000);
-    assert!(rec.events.windows(2).all(|w| w[1].1 == w[0].1 + 1));
+    // The level held at the start (power-on: low), then an edge a tick.
+    assert_eq!(rec.events[0], (0, 0, 0));
+    assert_eq!(rec.events.len(), 300_001);
+    assert!(rec.events[1..].windows(2).all(|w| w[1].1 == w[0].1 + 1));
 
     let dir = scratch("record_audio_long");
     let mut s = Session::new(WorkspaceStore::in_dir(&dir));
