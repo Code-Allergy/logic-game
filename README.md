@@ -142,6 +142,13 @@ permissions it has.
   workspace (under a free name if a different workspace has taken its
   name). Read-only demos and untouched or never-saved empty workspaces are
   not saved.
+- Autosave: while the open workspace has unsaved changes, they are
+  written every 30 seconds to `.autosave.json` in the workspaces folder
+  (in the web build, a hidden record in browser storage). A clean exit or
+  a save removes it. If the game did not close cleanly, the editor offers
+  the work back at the next start: Restore opens it as an unsaved
+  workspace (under a free name if a different workspace has its name
+  now), Discard puts it aside as `.autosave.discarded.json`.
 - The Library's Display section sets the UI size (Auto, 90% to 130%);
   it and the theme are kept in `.settings.json` in the workspaces folder,
   next to the demo progress.

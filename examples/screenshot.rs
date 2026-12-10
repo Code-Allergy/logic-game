@@ -318,6 +318,8 @@ fn main() {
     App::new()
         .insert_resource(progress)
         .insert_resource(settings)
+        // No autosave: a screenshot never writes the player's files.
+        .insert_resource(gate_quest::editor::autosave::Autosave::default())
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 resolution: WindowResolution::new(size.0, size.1),

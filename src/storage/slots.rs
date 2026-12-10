@@ -262,13 +262,17 @@ impl Slots {
         Some((key, self.slot_state(key)?))
     }
 
-    /// Whether every slot is held by the storage and no write (or delete)
-    /// is running.
+    /// Whether every slot of the player's work is held by the storage and
+    /// no write (or delete) of it is running. The game's own records
+    /// (keys with a leading dot: the autosave) do not count: losing one
+    /// loses no saved work.
     pub fn all_durable(&self) -> bool {
-        self.pending.is_empty()
+        let work = |key: &str| !key.starts_with('.');
+        self.pending.values().all(|w| !work(&w.key))
             && self
                 .entries
                 .keys()
+                .filter(|key| work(key))
                 .all(|key| self.slot_state(key) == Some(SlotState::Durable))
     }
 
@@ -422,6 +426,22 @@ pub(crate) mod tests {
         assert!(err.contains("blocked by the browser"), "{err}");
         assert!(err.contains("Export"), "{err}");
         assert!(gone.get("a").is_none());
+    }
+
+    /// The game's own records (a leading dot: the autosave) never make
+    /// the player's work count as not kept.
+    #[test]
+    fn hidden_records_do_not_count_as_unkept_work() {
+        let persist = ManualPersist::default();
+        let mut slots = Slots::new(Box::new(persist.clone()));
+        slots.loaded(Vec::new());
+        slots.put(".autosave", slot(".autosave", "{}")).unwrap();
+        assert!(slots.all_durable(), "a running autosave write");
+        let seq = persist.started.lock().unwrap()[0].0;
+        slots.finish(seq, Err("QuotaExceededError".into()));
+        assert!(slots.all_durable(), "a failed autosave write");
+        slots.put("a", slot("A", "1")).unwrap();
+        assert!(!slots.all_durable(), "the player's work still counts");
     }
 
     #[test]

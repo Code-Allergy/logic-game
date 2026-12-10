@@ -34,12 +34,15 @@
 //!   guard, and messages about browser storage.
 //! - `transfer`: export the open workspace to a file and import one.
 //! - `hide_save`: the web build's save when the page is hidden.
+//! - `autosave`: the recovery record of unsaved work, and the question
+//!   after a crash.
 //! - `demo_map`: the full-screen demo map ([`crate::GameState::DemoMap`])
 //!   and the record of opened demos.
 //!
 //! The editor never mutates the circuit directly: it sends the authoring
 //! messages of [`crate::sim::authoring`].
 
+pub mod autosave;
 pub mod cartridge;
 pub mod challenge;
 pub mod chips;
@@ -236,6 +239,7 @@ impl Plugin for EditorPlugin {
                 ),
             )
             .add_plugins(romload::RomLoadPlugin)
+            .add_plugins(autosave::AutosavePlugin)
             .add_systems(Update, challenge::track_challenge_system)
             .add_systems(EguiPrimaryContextPass, challenge::challenge_card_system)
             .add_systems(Update, stats::stats_compute_system)

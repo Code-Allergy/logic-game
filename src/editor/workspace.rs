@@ -490,7 +490,9 @@ impl WorkspaceStore {
         let mut names = Vec::new();
         if let StoreKind::Browser { slots, builtins } = &self.kind {
             let slots = slots.lock();
-            for (key, slot) in slots.entries() {
+            // Keys with a leading dot are the game's own records (the
+            // autosave), never a workspace name.
+            for (key, slot) in slots.entries().filter(|(key, _)| !key.starts_with('.')) {
                 if keys.insert(key.clone()) {
                     names.push(slot.name.clone());
                 }
