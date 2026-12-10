@@ -129,6 +129,24 @@
   ],
   "challenges": [
     {
+      "id": "first_light",
+      "level": 1,
+      "title": "Light it up",
+      "brief": "Your first circuit: two switches, an AND gate and a light. Follow the steps; each one ticks itself off as you go.",
+      "guide": [
+        {"say": "Open the In & out tab of the parts bar and drag an Input (slot 1) onto the canvas. Or click the slot, then click the canvas.", "when": {"count": {"Input": 1}}},
+        {"say": "Place a second Input below the first one.", "when": {"count": {"Input": 2}}},
+        {"say": "Open the Logic tab and place an AND gate (slot 2) to the right of the Inputs.", "when": {"count": {"And": 1}}},
+        {"say": "Back in In & out, place an Output (slot 2) to the right of the AND.", "when": {"count": {"Output": 1}}},
+        {"say": "Wire the Inputs to the AND: drag from an Input's pin, the dot on its right, to an input pin of the AND. Then wire the other Input to its other pin.", "when": {"wired": {"from": "Input", "to": "And", "inputs": 2}}},
+        {"say": "Drag from the AND's output pin to the Output.", "when": {"wired": {"from": "And", "to": "Output"}}},
+        {"say": "Try it: click the Inputs to switch them on and off. Make the Output light up, then go dark again.", "when": {"seen": [1, 0]}}
+      ],
+      "demo": "gates",
+      "ports": "by_kind",
+      "test": {"table": {"inputs": ["A", "B"], "outputs": ["Y"], "rows": [[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 1]]}}
+    },
+    {
       "id": "and_from_nand",
       "level": 1,
       "title": "AND from NAND",

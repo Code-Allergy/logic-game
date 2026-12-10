@@ -30,6 +30,15 @@ fn circuit(nodes: &str, wires: &str) -> WorkspaceDocument {
 /// The reference solution of each challenge.
 fn solution(id: &str) -> WorkspaceDocument {
     match id {
+        // The lesson's AND, with ports named as the player's might be: the
+        // check finds them by kind.
+        "first_light" => circuit(
+            r#"{"name": "switch_1", "type": "Input", "at": [0, 80]},
+               {"name": "switch_2", "type": "Input", "at": [0, -40]},
+               {"name": "and", "type": "And", "at": [200, 20]},
+               {"name": "lamp", "type": "Output", "at": [400, 20]}"#,
+            r#"["switch_1", "and.a"], ["switch_2", "and.b"], ["and", "lamp"]"#,
+        ),
         "and_from_nand" => circuit(
             r#"{"name": "A", "type": "Input", "at": [0, 40]},
                {"name": "B", "type": "Input", "at": [0, -40]},
@@ -246,7 +255,12 @@ fn levels_one_to_seven_have_challenges() {
         assert!(catalog.levels.iter().any(|l| l.level == c.level));
         assert!(!c.brief.is_empty() && !c.title.is_empty());
         // Every challenge helps: hints, and the demo that shows it built.
-        assert!(c.hints.len() >= 2, "{} needs hints", c.id);
+        // (A guided challenge's steps are its hints.)
+        assert!(
+            c.hints.len() >= 2 || !c.guide.is_empty(),
+            "{} needs hints",
+            c.id
+        );
         let demo = c
             .demo
             .as_deref()
@@ -289,8 +303,11 @@ fn every_starter_fails() {
     for c in &demos().challenges {
         let report = c.check(&c.starter);
         assert!(!report.passed(), "{}: the empty starter passed", c.id);
+        // A starter with its ports fails on a case; one whose ports the
+        // player places (the first lesson) fails for want of them.
         assert!(
-            matches!(report.failure, Some(Failure::Case(_))),
+            matches!(report.failure, Some(Failure::Case(_)))
+                || (c.ports_by_kind && matches!(report.failure, Some(Failure::Placed(_)))),
             "{}: {}",
             c.id,
             report.summary()
@@ -449,6 +466,115 @@ fn a_wrong_digit_and_a_counter_that_does_not_wrap_fail() {
     // The digit alone is not enough: the plain 4-bit counter has no
     // segments wired.
     assert!(!shown.check(&counter(1)).passed());
+}
+
+/// The first lesson played on documents: each step ticks as the circuit
+/// grows, the Output's log only counts once it is built, and the check
+/// finds the ports by kind.
+#[test]
+fn the_first_lesson_runs_step_by_step() {
+    use crate::sim::challenges::guide;
+    let lesson = challenge("first_light");
+    assert!(lesson.ports_by_kind);
+    assert_eq!(lesson.guide.len(), 7);
+    assert_eq!(
+        demos().challenges[0].id,
+        "first_light",
+        "the track starts with it"
+    );
+    let steps = &lesson.guide;
+    let built = [
+        // Nothing yet.
+        ("", ""),
+        (r#"{"name": "i1", "type": "Input", "at": [0, 80]}"#, ""),
+        (
+            r#"{"name": "i1", "type": "Input", "at": [0, 80]},
+               {"name": "i2", "type": "Input", "at": [0, -40]}"#,
+            "",
+        ),
+        (
+            r#"{"name": "i1", "type": "Input", "at": [0, 80]},
+               {"name": "i2", "type": "Input", "at": [0, -40]},
+               {"name": "g", "type": "And", "at": [200, 20]}"#,
+            "",
+        ),
+        (
+            r#"{"name": "i1", "type": "Input", "at": [0, 80]},
+               {"name": "i2", "type": "Input", "at": [0, -40]},
+               {"name": "g", "type": "And", "at": [200, 20]},
+               {"name": "o", "type": "Output", "at": [400, 20]}"#,
+            "",
+        ),
+        (
+            r#"{"name": "i1", "type": "Input", "at": [0, 80]},
+               {"name": "i2", "type": "Input", "at": [0, -40]},
+               {"name": "g", "type": "And", "at": [200, 20]},
+               {"name": "o", "type": "Output", "at": [400, 20]}"#,
+            r#"["i1", "g.a"], ["i2", "g.b"]"#,
+        ),
+    ];
+    for (n, (nodes, wires)) in built.iter().enumerate() {
+        let ws = circuit(nodes, wires);
+        assert_eq!(
+            guide::current(steps, &ws.root, &[]),
+            Some(n),
+            "{nodes} {wires}"
+        );
+        assert!(!guide::watching(steps, &ws.root));
+    }
+    // Only one AND input wired: step 5 is not met yet.
+    let half = circuit(built[5].0, r#"["i1", "g.a"], ["i1", "g.b"]"#);
+    assert!(
+        !steps[4].when.met(&half.root, &[]),
+        "both pins from one Input are not two Inputs"
+    );
+    let one_pin = circuit(built[5].0, r#"["i1", "g.a"]"#);
+    assert!(!steps[4].when.met(&one_pin.root, &[]));
+    // The parts bar points at what is missing.
+    let empty = circuit("", "");
+    assert_eq!(steps[0].when.part_to_place(&empty.root), Some("Input"));
+    assert_eq!(steps[2].when.part_to_place(&empty.root), Some("And"));
+    assert_eq!(steps[4].when.part_to_place(&empty.root), None);
+
+    // Built: the log starts counting; light it, then dark again.
+    let done = circuit(built[5].0, r#"["i1", "g.a"], ["i2", "g.b"], ["g", "o"]"#);
+    assert!(guide::watching(steps, &done.root));
+    assert_eq!(guide::current(steps, &done.root, &[0]), Some(6));
+    assert_eq!(guide::current(steps, &done.root, &[0, 1]), Some(6));
+    assert_eq!(guide::current(steps, &done.root, &[0, 1, 0]), None);
+    assert!(guide::met(steps, &done.root, &[1, 0]).iter().all(|&m| m));
+    let report = lesson.check(&done);
+    assert!(report.passed(), "{}", report.summary());
+
+    // Steps never block: the wires before the Output still tick step 5.
+    let early = circuit(built[3].0, r#"["i1", "g.a"], ["i2", "g.b"]"#);
+    assert_eq!(
+        guide::met(steps, &early.root, &[]),
+        [true, true, true, false, true, false, false]
+    );
+
+    // An OR in place of the AND: the guide is not met and the check fails.
+    let or = circuit(
+        &built[5].0.replace(r#""type": "And""#, r#""type": "Or""#),
+        r#"["i1", "g.a"], ["i2", "g.b"], ["g", "o"]"#,
+    );
+    assert_eq!(guide::current(steps, &or.root, &[1, 0]), Some(2));
+    assert!(matches!(lesson.check(&or).failure, Some(Failure::Case(_))));
+    // A third Input: the check says what it needs.
+    let extra = circuit(
+        &format!(
+            r#"{}, {{"name": "i3", "type": "Input", "at": [0, -160]}}"#,
+            built[5].0
+        ),
+        r#"["i1", "g.a"], ["i2", "g.b"], ["g", "o"]"#,
+    );
+    let Some(Failure::Placed(why)) = lesson.check(&extra).failure else {
+        panic!("a placement failure");
+    };
+    assert_eq!(
+        why,
+        "it needs 2 Inputs and 1 Output, and has 3 Inputs and 1 Output"
+    );
 }
 
 #[test]
@@ -742,7 +868,17 @@ fn load_with(edit: impl Fn(String) -> String) -> Result<DemoCatalog, String> {
 #[test]
 fn bad_challenge_entries_are_refused_with_a_message() {
     assert!(load_with(|t| t).is_ok());
-    let cases: [(&str, &str, &str); 10] = [
+    let cases: [(&str, &str, &str); 12] = [
+        (
+            r#""ports": "by_kind""#,
+            r#""ports": "by_name""#,
+            "\"ports\": \"by_name\" is not \"by_kind\"",
+        ),
+        (
+            r#""Input": 2}}},"#,
+            r#""Inputt": 2}}},"#,
+            "\"Inputt\" is not a primitive type",
+        ),
         (
             r#""demo": "half_adder""#,
             r#""demo": "half_adderr""#,

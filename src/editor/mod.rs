@@ -220,6 +220,8 @@ impl Plugin for EditorPlugin {
             .init_resource::<chips::MakeChipDialog>()
             .init_resource::<stats::StatsPanel>()
             .init_resource::<challenge::ActiveChallenge>()
+            .init_resource::<challenge::LessonWatch>()
+            .init_resource::<challenge::PartsHint>()
             .add_plugins(demo_map::DemoMapPlugin)
             .init_resource::<crate::storage::StorageStatus>()
             .init_resource::<record::RecordState>()
@@ -236,7 +238,14 @@ impl Plugin for EditorPlugin {
                 ),
             )
             .add_plugins(romload::RomLoadPlugin)
-            .add_systems(Update, challenge::track_challenge_system)
+            .add_systems(
+                Update,
+                (
+                    challenge::track_challenge_system,
+                    challenge::lesson_system.run_if(in_state(crate::GameState::Simulating)),
+                )
+                    .chain(),
+            )
             .add_systems(
                 EguiPrimaryContextPass,
                 (
