@@ -210,6 +210,16 @@ kept as `.demo-progress.json.corrupt` before starting over; hidden files
 are not listed as workspaces). The web build keeps it in localStorage
 (`gatequest.progress`).
 
+### First launch
+
+The title's first button follows the player: **Start** opens the first
+lesson, "Light it up", for a new player (place two Inputs, an AND and an
+Output, wire them, switch the Inputs; each step ticks itself off, the
+parts bar points at the part to place, and the circuit is checked by
+itself at the end); **Continue** opens the next challenge for a returning
+one; **Workshop** opens the workshop once every challenge is done or
+skipped. See [docs/onboarding.md](docs/onboarding.md).
+
 ### Challenges
 
 Levels 1 to 7 each have build-it challenges (thirteen in all: AND and

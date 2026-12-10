@@ -1,7 +1,10 @@
 # Onboarding plan
 
-Status: design for review (#76, building on #95). Nothing here is built
-yet. Phase 2 builds it in the steps at the end.
+Status: reviewed and built; how it works now is
+[onboarding.md](onboarding.md). Decided in review: no locks (the track
+suggests an order; a lock policy is one switch), Start becomes Continue
+for a returning player, and the track ends with the two display
+challenges. Kept as the record of the first-launch findings.
 
 The goal: a newcomer who launches the game for the first time gets from
 the title screen to "I built something, and the game says it works" in a
