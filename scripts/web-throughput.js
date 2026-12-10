@@ -1,6 +1,7 @@
 // Simulation throughput of the real web app in headless Chromium: the
-// game opens a built-in workspace (`?bench=gb`: Libbet in its cartridge;
-// the built-in NES ships with an empty cartridge, which the page refuses),
+// game opens a built-in workspace (`?bench=gb`, Libbet in its cartridge;
+// `--bench nes` hands the page nestest for the NES's empty cartridge, see
+// scripts/web-bench-common.js),
 // runs it unlimited, and the script samples the tick counter the page
 // publishes (`window.__gq`, src/sim/webbench.rs).
 //
@@ -19,6 +20,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
+const { handBenchRom, waitForTicks } = require('./web-bench-common');
 
 const args = process.argv.slice(2);
 const dir = path.resolve(args[0]);
@@ -66,13 +68,9 @@ server.listen(0, async () => {
       requestAnimationFrame(loop);
     });
     const q = `?bench=${bench}` + (mode === 'main' ? '&sim=main' : '') + (watch ? '&watch=1' : '');
+    await handBenchRom(page, bench);
     await page.goto(`http://127.0.0.1:${port}/${q}`);
-    await page.waitForFunction(() => window.__gq && (window.__gq.tick > 0 || window.__gq.error), null, { timeout: 120000 }).catch(() => {});
-    const refused = await page.evaluate(() => window.__gq && window.__gq.error);
-    if (refused) {
-      console.error(`refused: ${refused}`);
-      process.exit(1);
-    }
+    await waitForTicks(page);
     await page.waitForTimeout(warm * 1000);
     await page.evaluate(() => { window.__raf = []; });
     const samples = [];

@@ -786,9 +786,9 @@ measurements.
 ### Measurements
 
 Headless Chromium (no GPU: the page renders in software), nestest in the
-built-in `nes` workspace (measured when its cartridge held nestest; it now
-ships empty, so `?bench=nes` is refused and these runs need a build with
-nestest inserted), running unlimited, release build, after the
+built-in `nes` workspace (the workspace now ships with an empty
+cartridge: `scripts/web-throughput.js --bench nes` hands the page
+nestest from `nes/roms`, see `scripts/web-bench-common.js`), running unlimited, release build, after the
 deploy workflow's `wasm-opt`; `scripts/web-throughput.js`, median of the
 per-second samples, 10 to 15 s after a warm-up. "Of real time" is against
 the NES clock (5,369,318 Hz). Same binary and machine; `?sim=main` is the
