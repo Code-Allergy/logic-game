@@ -283,8 +283,8 @@ History is kept without any hosted service:
   Pages it is at `/perf/` and reads `history.jsonl` beside it.
 - **Pages.** The job publishes `perf/` into the `gh-pages` branch with
   `target-folder: perf`, which writes and cleans only that folder. The game's
-  deploy (`deploy-page.yaml`) must not delete it: its deploy step needs
-  `clean-exclude: perf` and the same `concurrency` group (`perf-history`) so
+  deploy (`deploy-page.yaml`) keeps it: its deploy step has
+  `clean-exclude: perf` and the same `concurrency` group (`gh-pages-push`) so
   the two never push `gh-pages` at once.
 
 Caveat: these are shared-runner numbers. A runner's CPU, neighbours and image

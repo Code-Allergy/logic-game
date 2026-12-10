@@ -112,7 +112,7 @@ jobs:
       contents: write
     # One writer of perf-data and gh-pages at a time.
     concurrency:
-      group: perf-history
+      group: gh-pages-push
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
