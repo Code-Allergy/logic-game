@@ -55,7 +55,8 @@ nestest is horizontal, 0).
 
 `nes/workspace/manifest.json` is the whole `nes` workspace, the result of
 the steps above plus everything since (the editor's version 5 file), with
-nestest in the NROM cartridge and the MMC3 cartridge empty. It is the
+both cartridges empty (no ROM is committed or shipped; the game asks
+for one when the console opens). It is the
 copy to trust: a game window that saves an older copy on exit cannot lose
 work that is committed. `cartridge.py` moves between it and a playable
 copy:
@@ -63,7 +64,7 @@ copy:
 ```sh
 python3 nes/gen/cartridge.py install --into .gatequest/workspaces/nes   # then open "nes" in the game
 python3 nes/gen/cartridge.py insert .gatequest/workspaces/nes nes/roms/smb3.nes
-python3 nes/gen/cartridge.py strip .gatequest/workspaces/nes --rom nes/roms/other/nestest.nes   # after changes
+python3 nes/gen/cartridge.py strip .gatequest/workspaces/nes   # after changes
 ```
 
 The game does what `insert` does too (`src/editor/cartridge.rs`): with

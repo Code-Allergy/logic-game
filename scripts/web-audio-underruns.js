@@ -15,7 +15,8 @@
 // (a) the buffer callback that carried it and (b) its playback time.
 //
 // Scenarios: `title` (title screen: the room-tone bed and the interface),
-// `editor` (nestest workspace opened and paused: the clock voice off),
+// `editor` (nestest in the NES workspace, opened and paused: the clock
+// voice off),
 // `nes-worker` / `nes-main` (the workspace running unlimited, the simulation
 // in a worker or in the page: `?sim=main`), `click` (title screen, one click
 // every 2 s).
@@ -23,10 +24,16 @@
 // Headless Chromium has no GPU: frames are software-rendered and slow, so
 // stalls are far more frequent than on a real machine; a small --viewport
 // makes frames cheaper. Needs `playwright`.
+//
+// The NES scenarios need nestest for its (shipped empty) cartridge: NES_ROM,
+// default nes/roms/other/nestest.nes (`sh nes/tests/fetch_roms.sh other`);
+// see scripts/web-bench-common.js. The script stops if the page refuses the
+// workspace or it does not run.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');
+const { handBenchRom, waitForTicks } = require('./web-bench-common');
 
 const args = process.argv.slice(2);
 const dir = path.resolve(args[0]);
@@ -111,11 +118,12 @@ server.listen(0, async () => {
   if (early !== '') await page.addInitScript(`window.__gqEarly = ${+early};`);
   const bench = scenario === 'editor' || scenario.startsWith('nes');
   const q = bench ? '?bench=nes' + (scenario === 'nes-main' ? '&sim=main' : '') : '';
+  if (bench) await handBenchRom(page, 'nes');
   await page.goto(`http://127.0.0.1:${port}/${q}`);
   await page.waitForTimeout(8000);
   // A click unlocks the audio (docs/audio.md, The web).
   await page.mouse.click(vw - 5, vh - 5);
-  if (bench) await page.waitForFunction(() => window.__gq && window.__gq.tick > 0, null, { timeout: 120000 }).catch(() => {});
+  if (bench) await waitForTicks(page);
   if (scenario === 'editor') {
     await page.keyboard.press('Space');
     await page.waitForTimeout(1000);

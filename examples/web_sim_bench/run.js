@@ -4,6 +4,10 @@
 //
 //   node examples/web_sim_bench/run.js <wasm-bindgen out dir> [design:ticks ...]
 //
+// `nes` runs nestest in the NES workspace's cartridge (committed empty):
+// NES_ROM, default nes/roms/other/nestest.nes (sh nes/tests/fetch_roms.sh
+// other), is handed to the page.
+//
 // Environment: REPS (rounds, default 5), SECONDS (per measurement, 2),
 // WARM (warm-up seconds, 1), CHUNK (ticks per run call, 4096), DEBUG=1
 // (compile with Options::debug, as the editor does), OUT=file (also write
@@ -43,6 +47,14 @@ server.listen(0, async () => {
   page.on('pageerror', (e) => console.log(`  [page error] ${e}`));
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.waitForFunction(() => window.benchReady, null, { timeout: 120000 });
+  if (cases.some((c) => c.name === 'nes')) {
+    const rom = process.env.NES_ROM || path.join(__dirname, '../../nes/roms/other/nestest.nes');
+    if (!fs.existsSync(rom)) {
+      console.error(`nes needs nestest at ${rom}: sh nes/tests/fetch_roms.sh other, or set NES_ROM`);
+      process.exit(1);
+    }
+    await page.evaluate((b) => window.setNesRom(b), Array.from(fs.readFileSync(rom)));
+  }
   let ok = true;
   for (const c of cases) {
     const a = await page.evaluate((x) => check(x.name, false, x.debug, x.ticks, x.chunk), { ...c, debug, chunk });

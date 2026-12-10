@@ -259,7 +259,8 @@ impl Saved {
 pub enum Origin {
     /// Saved by the player.
     Saved,
-    /// Built into the web build ([`WEB_WORKSPACES`]), not saved.
+    /// Built in, not saved: in the web build [`WEB_WORKSPACES`], natively
+    /// the folders in [`builtin_workspaces_dir`].
     Builtin,
     /// Saved by the player under the name of a built-in workspace, which
     /// it hides: deleting the saved copy brings the built-in one back.
@@ -290,9 +291,12 @@ pub struct PreparedSave {
 ///
 /// Natively, a folder of workspace folders, plus, read-only, the folder
 /// older versions used (`./workspaces` in the launch folder) so that
-/// nothing saved there goes missing. Workspaces are always written to the
-/// main folder; one found only in the old folder is moved over by its
-/// next save (the old copy stays where it is).
+/// nothing saved there goes missing, and the built-in workspaces shipped
+/// with the game ([`builtin_workspaces_dir`]). Workspaces are always
+/// written to the main folder; one found only in the old folder is moved
+/// over by its next save (the old copy stays where it is), and a saved
+/// built-in one hides the built-in one of the same name (which comes back
+/// if the saved folder is removed).
 ///
 /// In the web build, the manifests in the browser's storage
 /// ([`crate::storage::slots`]), plus, read-only, the workspaces built into
@@ -308,6 +312,8 @@ enum StoreKind {
     Files {
         dir: PathBuf,
         legacy: Option<PathBuf>,
+        /// Read-only built-in workspaces, listed under the saved ones.
+        builtin: Option<PathBuf>,
     },
     Browser {
         slots: SharedSlots,
@@ -319,12 +325,17 @@ impl PartialEq for WorkspaceStore {
     fn eq(&self, other: &Self) -> bool {
         match (&self.kind, &other.kind) {
             (
-                StoreKind::Files { dir, legacy },
+                StoreKind::Files {
+                    dir,
+                    legacy,
+                    builtin,
+                },
                 StoreKind::Files {
                     dir: d2,
                     legacy: l2,
+                    builtin: b2,
                 },
-            ) => dir == d2 && legacy == l2,
+            ) => dir == d2 && legacy == l2 && builtin == b2,
             (
                 StoreKind::Browser { slots, builtins },
                 StoreKind::Browser {
@@ -350,6 +361,7 @@ impl WorkspaceStore {
             kind: StoreKind::Files {
                 dir: dir.into(),
                 legacy: None,
+                builtin: None,
             },
         }
     }
@@ -360,8 +372,20 @@ impl WorkspaceStore {
             kind: StoreKind::Files {
                 dir: dir.into(),
                 legacy: Some(legacy.into()),
+                builtin: None,
             },
         }
+    }
+
+    /// This folder store with the read-only built-in workspaces in
+    /// `builtin` (a folder of workspace folders), listed under the saved
+    /// ones. (No change to a browser store, whose built-ins are in the
+    /// page.)
+    pub fn with_builtins(mut self, builtin: impl Into<PathBuf>) -> Self {
+        if let StoreKind::Files { builtin: b, .. } = &mut self.kind {
+            *b = Some(builtin.into());
+        }
+        self
     }
 
     /// The workspaces kept in `slots` (browser storage, or memory in the
@@ -394,7 +418,7 @@ impl WorkspaceStore {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn player() -> Self {
         let old = Path::new(crate::WORKSPACE_DIR);
-        match player_data_dir() {
+        let store = match player_data_dir() {
             Some(data) => {
                 let dir = data.join("workspaces");
                 // An explicit data folder (tests, tools) stands alone.
@@ -407,6 +431,18 @@ impl WorkspaceStore {
                 }
             }
             None => Self::in_dir(old),
+        };
+        match builtin_workspaces_dir() {
+            Some(builtin) => store.with_builtins(builtin),
+            None => store,
+        }
+    }
+
+    /// The built-in workspaces' folder, if this store has one.
+    pub fn builtin_dir(&self) -> Option<&Path> {
+        match &self.kind {
+            StoreKind::Files { builtin, .. } => builtin.as_deref(),
+            StoreKind::Browser { .. } => None,
         }
     }
 
@@ -472,12 +508,25 @@ impl WorkspaceStore {
         io::Error::new(io::ErrorKind::WouldBlock, STORAGE_OPENING)
     }
 
+    /// The folders of saved workspaces: the main one, then the old one.
     fn dirs(&self) -> impl Iterator<Item = &Path> {
         let (dir, legacy) = match &self.kind {
-            StoreKind::Files { dir, legacy } => (Some(dir.as_path()), legacy.as_deref()),
+            StoreKind::Files { dir, legacy, .. } => (Some(dir.as_path()), legacy.as_deref()),
             StoreKind::Browser { .. } => (None, None),
         };
         dir.into_iter().chain(legacy)
+    }
+
+    /// The built-in workspace `name` in the built-in folder: its folder
+    /// path and its name on disk.
+    fn find_builtin(&self, name: &str) -> Option<(PathBuf, String)> {
+        let dir = self.builtin_dir()?;
+        let key = name_key(name);
+        list_workspaces_in(dir)
+            .ok()?
+            .into_iter()
+            .find(|entry| name_key(entry) == key)
+            .map(|entry| (dir.join(&entry), entry))
     }
 
     /// Workspace names, sorted; a name in both folders (or saved and
@@ -509,6 +558,15 @@ impl WorkspaceStore {
                 Err(_) if i > 0 => continue,
                 Err(e) => return Err(e),
             };
+            for name in listed {
+                if keys.insert(name_key(&name)) {
+                    names.push(name);
+                }
+            }
+        }
+        // The built-in folder ships with the game: a problem with it is
+        // not the player's either.
+        if let Some(listed) = self.builtin_dir().and_then(|d| list_workspaces_in(d).ok()) {
             for name in listed {
                 if keys.insert(name_key(&name)) {
                     names.push(name);
@@ -551,7 +609,14 @@ impl WorkspaceStore {
     /// is none.
     pub fn origin(&self, name: &str) -> Option<Origin> {
         match &self.kind {
-            StoreKind::Files { .. } => self.find(name).map(|_| Origin::Saved),
+            StoreKind::Files { .. } => {
+                match (self.find(name).is_some(), self.find_builtin(name).is_some()) {
+                    (true, true) => Some(Origin::SavedOverBuiltin),
+                    (true, false) => Some(Origin::Saved),
+                    (false, true) => Some(Origin::Builtin),
+                    (false, false) => None,
+                }
+            }
             StoreKind::Browser { slots, builtins } => {
                 let key = name_key(name);
                 let saved = slots.lock().get(&key).is_some();
@@ -570,7 +635,10 @@ impl WorkspaceStore {
     /// under `name`.
     pub fn contains(&self, name: &str) -> bool {
         match &self.kind {
-            StoreKind::Files { .. } => self.find(name).is_some(),
+            StoreKind::Files { .. } => self
+                .find(name)
+                .or_else(|| self.find_builtin(name))
+                .is_some(),
             StoreKind::Browser { .. } => self.find_in_browser(name).is_some(),
         }
     }
@@ -583,7 +651,7 @@ impl WorkspaceStore {
             ))
         };
         match &self.kind {
-            StoreKind::Files { .. } => match self.find(name) {
+            StoreKind::Files { .. } => match self.find(name).or_else(|| self.find_builtin(name)) {
                 Some((folder, entry)) => read_workspace_at(&folder, &entry),
                 None => Err(not_found()),
             },
@@ -897,7 +965,8 @@ pub fn exit_save_plan(
 /// Workspaces built into the web build: listed and opened like saved ones,
 /// read-only underneath (saving one keeps the player's copy, which hides
 /// it until deleted; see [`WorkspaceStore::in_browser`]). The NES is the
-/// committed `nes` workspace, with nestest in its NROM cartridge; the Game
+/// committed `nes` workspace, its cartridges empty (the player inserts a
+/// game; see `romload::empty_cartridge_notice_system`); the Game
 /// Boy the committed `gb` workspace, with Libbet in its slot; `riscv` is
 /// the RISC-V computer (`riscv/README.md`), with a game in its ROM.
 #[cfg(target_arch = "wasm32")]
@@ -908,6 +977,35 @@ pub const WEB_WORKSPACES: &[(&str, &str)] = &[
 ];
 #[cfg(not(target_arch = "wasm32"))]
 pub const WEB_WORKSPACES: &[(&str, &str)] = &[];
+
+/// The folder of the workspaces built into a native build (the console
+/// workspaces, staged by `scripts/stage-release.sh`): `workspaces` in the
+/// game's assets folder, found as Bevy finds that folder (beside the
+/// executable, `BEVY_ASSET_ROOT` or, under `cargo run`, the package's), or
+/// in a macOS bundle's `Contents/Resources/assets`. `None` when there is
+/// no such folder (a development checkout that has not staged them).
+pub fn builtin_workspaces_dir() -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let base = std::env::var_os("BEVY_ASSET_ROOT")
+        .or_else(|| std::env::var_os("CARGO_MANIFEST_DIR"))
+        .map(PathBuf::from)
+        .or_else(|| exe_dir.clone());
+    let bundle = exe_dir
+        .filter(|_| cfg!(target_os = "macos"))
+        .and_then(|dir| Some(dir.parent()?.join("Resources/assets/workspaces")));
+    bundle
+        .into_iter()
+        .chain(base.map(|b| b.join("assets").join("workspaces")))
+        .find(|dir| dir.is_dir())
+}
+
+/// The console workspaces a native release ships as built-ins (staged
+/// from `<name>/workspace` by `scripts/stage-release.sh`; see
+/// `THIRD-PARTY.txt`): the NES (cartridges empty), the Game Boy (Libbet
+/// in its slot) and the RISC-V computer.
+pub const NATIVE_BUILTINS: [&str; 3] = ["nes", "gb", "riscv"];
 
 /// The player's saved workspace names (see [`WorkspaceStore::player`]).
 pub fn load_saved_workspace_names() -> io::Result<Vec<String>> {
@@ -1604,6 +1702,91 @@ mod tests {
         assert!(store.delete("mine").is_err());
         // Folders are not deleted from the game.
         assert!(WorkspaceStore::in_dir(temp_dir()).delete("x").is_err());
+    }
+
+    /// Natively, the built-in workspaces are folders shipped with the game
+    /// (`assets/workspaces`), read-only and listed under the saved ones,
+    /// with the same rules as the web build's: a save of one is the
+    /// player's copy, which hides it, and nothing is written to the
+    /// built-in folder.
+    #[test]
+    fn a_folder_store_lists_built_in_workspaces_under_the_saved_ones() {
+        let builtin = temp_dir();
+        let gb = workspace("gb");
+        WorkspaceStore::in_dir(&builtin).save("gb", &gb).unwrap();
+        let before = fs::read_to_string(builtin.join("gb/manifest.json")).unwrap();
+        let saved = temp_dir();
+        let store = WorkspaceStore::in_dir(&saved).with_builtins(&builtin);
+        assert_eq!(store.builtin_dir(), Some(builtin.as_path()));
+        assert_eq!(store.list().unwrap(), ["gb"]);
+        assert_eq!(store.origin("GB"), Some(Origin::Builtin));
+        assert!(store.contains("gb"));
+        assert_eq!(store.stored("gb"), Stored::Root(gb.root.id));
+        assert_eq!(store.read("gb").unwrap().root.id, gb.root.id);
+        assert!(!store.can_delete(), "folders are not deleted from the game");
+
+        // Editing and saving it: the player's copy, in the player's folder.
+        let mut edited = store.read("gb").unwrap();
+        edited
+            .root
+            .add(DocNode::labeled(GateKind::Output { w: 1 }, Vec2::ZERO, "Y"));
+        store
+            .save_open("gb", "gb", edited, OnConflict::Refuse)
+            .unwrap();
+        assert_eq!(store.list().unwrap(), ["gb"], "listed once");
+        assert_eq!(store.origin("gb"), Some(Origin::SavedOverBuiltin));
+        assert_eq!(store.read("gb").unwrap().root.nodes.len(), 2);
+        assert!(saved.join("gb/manifest.json").is_file());
+        assert_eq!(
+            fs::read_to_string(builtin.join("gb/manifest.json")).unwrap(),
+            before,
+            "the built-in folder is never written"
+        );
+        // A different workspace cannot take a built-in name.
+        let err = store
+            .save_open("gb", "x", workspace("x"), OnConflict::Refuse)
+            .unwrap_err();
+        assert!(err.contains("different workspace"), "{err}");
+        assert_eq!(store.unique_name("gb"), "gb (2)");
+
+        // The saved copy removed (by the player, in the file manager): the
+        // built-in one is back.
+        fs::remove_dir_all(saved.join("gb")).unwrap();
+        assert_eq!(store.origin("gb"), Some(Origin::Builtin));
+        assert_eq!(store.read("gb").unwrap().root.nodes.len(), 1);
+        // A missing built-in folder is no error.
+        let none = WorkspaceStore::in_dir(&saved).with_builtins(saved.join("nowhere"));
+        assert!(none.list().unwrap().is_empty());
+        fs::remove_dir_all(&builtin).unwrap();
+        fs::remove_dir_all(&saved).unwrap();
+    }
+
+    /// The console workspaces a native release ships, laid out as
+    /// `scripts/stage-release.sh` stages them (`assets/workspaces/<name>`),
+    /// are listed and open.
+    #[test]
+    fn the_staged_console_workspaces_list_and_open() {
+        let builtin = temp_dir();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for name in NATIVE_BUILTINS {
+            let folder = builtin.join(name);
+            fs::create_dir_all(&folder).unwrap();
+            fs::copy(
+                root.join(name).join("workspace/manifest.json"),
+                folder.join("manifest.json"),
+            )
+            .unwrap();
+        }
+        let store = WorkspaceStore::in_dir(temp_dir()).with_builtins(&builtin);
+        let mut expected = NATIVE_BUILTINS.to_vec();
+        expected.sort_unstable();
+        assert_eq!(store.list().unwrap(), expected);
+        for name in NATIVE_BUILTINS {
+            assert_eq!(store.origin(name), Some(Origin::Builtin));
+            let ws = store.read(name).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(!ws.root.nodes.is_empty(), "{name}");
+        }
+        fs::remove_dir_all(&builtin).unwrap();
     }
 
     #[test]

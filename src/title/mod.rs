@@ -11,6 +11,10 @@ use bevy::ui_widgets::{Activate, ActivateOnPress, Button};
 
 use crate::GameState;
 
+/// Whether this build can quit (not the web build: a page cannot close
+/// its tab). The title menu's Exit and the Library drawer's Quit follow it.
+pub const QUIT_AVAILABLE: bool = cfg!(not(target_arch = "wasm32"));
+
 /* Main menu UI component */
 #[derive(Component)]
 struct MainMenu;
@@ -111,6 +115,18 @@ fn spawn_main_menu(
                 font(56.0),
                 TextColor(palette.text),
             ));
+            // The version, small in the corner (for bug reports).
+            parent.spawn((
+                Text::new(format!("v{}", crate::GAME_VERSION)),
+                font(14.0),
+                TextColor(palette.text_secondary),
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: Val::Px(14.0),
+                    bottom: Val::Px(10.0),
+                    ..default()
+                },
+            ));
             parent
                 .spawn(button(MainMenuButtonAction::Start))
                 .with_child(label("Start"));
@@ -120,9 +136,12 @@ fn spawn_main_menu(
             parent
                 .spawn(button(MainMenuButtonAction::Theme))
                 .with_child(label(theme_button_label(theme)));
-            parent
-                .spawn(button(MainMenuButtonAction::Exit))
-                .with_child(label("Exit"));
+            // A page cannot close its tab: the web build has no Exit.
+            if QUIT_AVAILABLE {
+                parent
+                    .spawn(button(MainMenuButtonAction::Exit))
+                    .with_child(label("Exit"));
+            }
         });
 }
 
@@ -243,6 +262,19 @@ mod tests {
         let mut out: Vec<String> = q.iter(app.world()).map(|t| t.0.clone()).collect();
         out.sort();
         out
+    }
+
+    /// Exit is on the menu where the build can quit (not on the web).
+    #[test]
+    fn exit_is_offered_where_the_build_can_quit() {
+        let mut app = app();
+        let labels = labels(&mut app);
+        assert_eq!(
+            labels.iter().any(|l| l == "Exit"),
+            QUIT_AVAILABLE,
+            "{labels:?}"
+        );
+        assert!(labels.iter().any(|l| l == "Start"));
     }
 
     /// The menu offers only settings that exist: the theme, which the
