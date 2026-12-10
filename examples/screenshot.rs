@@ -811,11 +811,12 @@ fn scripted_wire(
 /// `ask`, the recovery question waiting, as after a crash.
 fn recovery_question(ask: bool) -> gate_quest::editor::autosave::Autosave {
     use gate_quest::editor::autosave::{Autosave, Recovery, now_unix};
-    let mut autosave = Autosave::default();
-    autosave.checked = true;
-    if ask {
-        let ws = WorkspaceDocument::new(gate_quest::sim::CircuitDocument::new("My adder"));
-        autosave.offer = Recovery::of("My adder", &ws, now_unix() - 180).ok();
+    let ws = WorkspaceDocument::new(gate_quest::sim::CircuitDocument::new("My adder"));
+    Autosave {
+        checked: true,
+        offer: ask
+            .then(|| Recovery::of("My adder", &ws, now_unix() - 180).ok())
+            .flatten(),
+        ..Autosave::default()
     }
-    autosave
 }
