@@ -1873,6 +1873,34 @@ mod tests {
         );
     }
 
+    /// A workspace saved again under its old name while its rename's
+    /// write is still running is a newer version: the rename must not
+    /// delete it when that write finishes.
+    #[test]
+    fn a_save_under_the_old_name_during_a_rename_is_kept() {
+        let mut disk = SlowStorage::new();
+        let store = disk.store();
+        store.save("Adder", &workspace("Adder")).unwrap();
+        disk.finish(&[]);
+        store.rename("Adder", "Sum").unwrap();
+        // Still listed while the new entry is written: opened, edited and
+        // saved again.
+        let mut newer = store.read("Adder").unwrap();
+        newer
+            .root
+            .add(DocNode::labeled(GateKind::Output { w: 1 }, Vec2::ZERO, "Y"));
+        store.save("Adder", &newer).unwrap();
+        disk.finish(&[]);
+        disk.finish(&[]);
+        assert!(
+            disk.stored.contains_key(&name_key("Adder")),
+            "{:?}",
+            disk.stored
+        );
+        assert_eq!(store.read("Adder").unwrap().root.nodes.len(), 2);
+        assert!(disk.stored.contains_key(&name_key("Sum")));
+    }
+
     /// A duplicate keeps the workspace's watched signals (they name
     /// parts, whose ids a copy keeps).
     #[test]

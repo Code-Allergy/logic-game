@@ -130,10 +130,12 @@ pub struct Slots {
     next_seq: u64,
     failures: Vec<WriteFailure>,
     generation: u64,
-    /// Deletes waiting for a write: `(write, key to delete)`. The key is
-    /// deleted once the write succeeds, and kept if it fails (see
+    /// Deletes waiting for a write: `(write, key to delete, that key's
+    /// last write when the delete was asked)`. The key is deleted once the
+    /// write succeeds, unless it was written again since (a newer version
+    /// under the old name), and kept if the write fails (see
     /// [`Slots::remove_once_stored`]).
-    deferred: Vec<(u64, String)>,
+    deferred: Vec<(u64, String, Option<u64>)>,
     persist: Box<dyn Persist>,
 }
 
@@ -323,15 +325,17 @@ impl Slots {
     /// the storage (a rename: the two are separate writes, and the old
     /// one must not go if the new one fails). Now when it already is;
     /// after its running write, if that succeeds; never when its last
-    /// write failed (both are kept). `Ok(true)` when the delete is made
-    /// or waits.
+    /// write failed (both are kept), nor when `old` is written again in
+    /// the meantime (a newer version under the old name). `Ok(true)` when
+    /// the delete is made or waits.
     pub fn remove_once_stored(&mut self, old: &str, new: &str) -> Result<bool, String> {
         let latest = self.entries.get(new).and_then(|e| e.latest);
         match self.slot_state(new) {
             Some(SlotState::Durable) => self.remove(old),
             Some(SlotState::Pending) => match latest.filter(|seq| self.pending.contains_key(seq)) {
                 Some(seq) => {
-                    self.deferred.push((seq, old.to_string()));
+                    let old_latest = self.entries.get(old).and_then(|e| e.latest);
+                    self.deferred.push((seq, old.to_string(), old_latest));
                     Ok(true)
                 }
                 None => Ok(false),
@@ -386,11 +390,16 @@ impl Slots {
         // dropped if it failed (the old entry is kept).
         let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred)
             .into_iter()
-            .partition(|(s, _)| *s == seq);
+            .partition(|(s, _, _)| *s == seq);
         self.deferred = rest;
         if result.is_ok() {
-            for (_, key) in due {
-                let _ = self.remove(&key);
+            for (_, key, then) in due {
+                // Written again since the delete was asked (or deleted):
+                // that is newer work, and it stays.
+                let unchanged = self.entries.get(&key).is_some_and(|e| e.latest == then);
+                if unchanged {
+                    let _ = self.remove(&key);
+                }
             }
         }
         if let Err(message) = result {
