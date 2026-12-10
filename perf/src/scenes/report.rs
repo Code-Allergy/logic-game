@@ -419,9 +419,8 @@ pub fn diff_text(base: &File, head: &File, d: &[Diff], markdown: bool) -> String
     let faster = d.iter().filter(|r| r.verdict == Verdict::Faster).count();
     let _ = writeln!(
         out,
-        "\n{} scenes compared ({} base {}, head {}): {slower} slower, {faster} faster, {} within noise",
+        "\n{} scenes compared (base {}, head {}): {slower} slower, {faster} faster, {} within noise",
         d.len(),
-        if markdown { "" } else { "" },
         if base.rev.is_empty() {
             &base.label
         } else {

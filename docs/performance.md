@@ -262,12 +262,14 @@ the table.
 
 ### Noise
 
-Measured on a 4-vCPU VM with nothing else running: of the quick tier's
-95 scenes, an A/A comparison of the same build (3 interleaved rounds ×
-3 repetitions each) flagged only the ones listed in the PR. Single `run`
-against `run`, without interleaving, flagged more. Compile and
-first-frame scenes of a few milliseconds and the threaded-engine scenes are
-the noisiest; ticks scenes of the JIT and the interpreter are within 1–5%.
+Measured on a 4-vCPU VM with nothing else running: an A/A comparison of
+the same code (`scenes ab`, 3 interleaved rounds of 3 repetitions) over 83
+common scenes called 3 slower and none faster (about 4% false positives);
+two plain `run`s of one binary, not interleaved, flagged 12 of 95. So
+read a flagged scene as a lead and repeat it with more rounds; gate only on
+`perf check`. Millisecond-scale compile and first-frame scenes and the
+threaded-engine scenes are the noisiest (bands of 20-40%); ticks scenes of the
+JIT and the interpreter are mostly within 1-5%.
 
 ### Adding a scene
 
