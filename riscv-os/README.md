@@ -86,10 +86,10 @@ new `cpu` with these:
 | `legality` | whether an instruction is one at all: a small ROM of the funct3 values each class allows, and the funct7 rules of arithmetic |
 | `align_check` | a half at an odd address, a word at one not a multiple of 4 |
 | `csr_alu` | the value a CSR instruction writes: the source, or the old value with the source's bits set or cleared |
-| `csr_index` | which CSR a number names; whether it exists; whether it is read-only |
+| `csr_index` | one ROM of 4096 words, indexed by the CSR number: whether it exists, which value it reads (a code for `csr_read`), which register it writes; read-only is the number's top two bits |
 | `csr_regs` | the CSRs that are registers, and how a trap, MRET and a CSR write change them |
 | `counters` | `mcycle` and `minstret`, two 64-bit counters a CSR write can replace |
-| `csr_read` | the bus: each CSR puts its value on it when it is the one named |
+| `csr_read` | a tree of muxes that picks the CSR's value by its code, one level per bit |
 | `csr_file` | the four above, `mip`, and the interrupts that are pending and enabled |
 | `trap_unit` | whether this instruction traps, its cause and `mtval`: a chain of muxes, lowest priority first |
 | `cpu` | the `riscv` CPU with all of that: the next PC is `mtvec` on a trap, `mepc` on MRET |
@@ -119,21 +119,27 @@ riscv-os/tests/run.sh          # the suites on the saved workspace
 
 ## Speed
 
-The same program (riscv's `plasma`) on both computers, measured with the
-scene runner on a shared 4-core x86 machine (`cargo xtask perf scenes run
---filter 'riscv.plasma,riscv-os.'`, median of 5; the noise of single runs
-on this machine is 12 to 24%):
+The same program (riscv's `plasma`) on `riscv` and on `riscv-os` before
+and after `csr_index` became a ROM, measured with the scene runner,
+interleaved, 5 rounds of 5 repetitions each (`cargo xtask perf scenes run
+--filter 'riscv.plasma,riscv-os.' --rounds 5`) on a shared 4-core x86
+machine. Medians, with the range of all 25 repetitions:
 
-| | `riscv` | `riscv-os` | |
+| | `riscv` | `riscv-os`, before | `riscv-os` |
 |---|---|---|---|
-| simulator instructions per tick | 317 | 583 | +84% |
-| ticks a second, JIT | 18.7 M | 9.7 M | -48% |
-| ticks a second, interpreter | 1.22 M | 0.89 M | -27% |
-| compile, JIT compile | | 4.7 ms, 9.9 ms | |
+| simulator instructions per tick | 317 | 583 | 562 |
+| ticks a second, JIT | 19.1 M (10.2 to 23.4) | 8.8 M (5.7 to 13.5) | 10.7 M (5.9 to 13.0) |
+| ticks a second, interpreter | 1.11 M (0.84 to 1.35) | 0.92 M (0.61 to 1.18) | 0.79 M (0.47 to 0.98) |
 
-So it is a 10 MIPS RISC-V at "Max", ten times its nominal 1 MHz. The new
-work is in the CSR decode and read bus (a comparison per CSR number and
-a value switched onto the bus per CSR), the legality checks and the trap
-chain, all of which depend on the instruction and so run every tick. The
-plan expected +30 to 60%; making `csr_index` a ROM lookup and the read
-bus a mux tree indexed by it is the obvious first saving.
+The instruction count is exact; the rates on this machine are not (a
+third of the median either way), and the interpreter's apparent loss
+after the change is inside that noise. So it is a 10 MIPS RISC-V at
+"Max", ten times its nominal 1 MHz, about half as fast as `riscv`.
+
+Where the 245 extra instructions a tick go (each chip compiled on its
+own as a root, `view compiled`): `csr_file` 114 (`csr_regs` 46, `csr_read`
+30, `counters` 18, `csr_index` 17), `legality` 39, `clint` 33,
+`trap_unit` 27, `system_decode` 23, `align_check` 8, `csr_alu` 7. All of
+it depends on the instruction or counts every tick, so none of it sits
+idle behind a guard. A ROM for `legality` and `system_decode` together,
+indexed by the opcode and funct3, is the next saving worth trying.
