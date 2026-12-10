@@ -9,6 +9,7 @@ pub mod audio;
 pub mod camera;
 pub mod editor;
 pub mod fonts;
+pub mod icon;
 pub mod mcp;
 pub mod settings;
 pub mod sim;

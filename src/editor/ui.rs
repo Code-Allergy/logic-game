@@ -559,7 +559,7 @@ pub fn file_card(
 
 /// The file card (top left), the Library drawer it opens, the wire
 /// builder (in wire mode) and placement of the armed part by click.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn editor_ui_system(
     mut contexts: EguiContexts,
     mut editor_state: ResMut<EditorState>,
@@ -577,11 +577,12 @@ pub fn editor_ui_system(
     mut seen_active: Local<Option<(Uuid, String)>>,
     mut undo: super::undo::UndoControls,
     // Grouped: a system takes at most 16 parameters.
-    (progress, active_challenge, mut settings, mut sound): (
+    (progress, active_challenge, mut settings, mut sound, mut app_exit): (
         Res<super::demo_map::progress::DemoProgress>,
         Res<super::challenge::ActiveChallenge>,
         Option<ResMut<Settings>>,
         SoundPanel,
+        MessageWriter<AppExit>,
     ),
 ) -> Result<(), BevyError> {
     if game_state.get() != &GameState::Simulating {
@@ -1086,6 +1087,9 @@ pub fn editor_ui_system(
                 .show(ui, |ui| {
                     if let Some(settings) = settings.as_deref_mut() {
                         display_settings(ui, &palette, settings, window.size());
+                        if VIDEO_SETTINGS_AVAILABLE {
+                            video_settings(ui, &palette, settings);
+                        }
                     }
                 });
 
@@ -1135,10 +1139,23 @@ pub fn editor_ui_system(
                 "F: fit the circuit · R: reset to tick 0",
                 "Esc: drop the armed part or wire tool, else deselect",
                 "T: day or night workshop",
+                "F11 or Alt+Enter: fullscreen (desktop)",
             ] {
                 ui.label(egui::RichText::new(tip).size(13.0));
             }
                 });
+
+            // Quitting saves the open workspace first, as closing the
+            // window does (`save_on_exit_system`). Not in the web build.
+            if crate::title::QUIT_AVAILABLE {
+                ui.separator();
+                if chunky_button(ui, &palette, "Quit", false)
+                    .on_hover_text("Close the game (your work is saved)")
+                    .clicked()
+                {
+                    app_exit.write(AppExit::Success);
+                }
+            }
                         });
                 });
             });
@@ -1440,6 +1457,31 @@ pub fn editor_ui_system(
     }
 
     Ok(())
+}
+
+/// Whether the build has window settings (not the web build: the page
+/// decides the canvas).
+pub const VIDEO_SETTINGS_AVAILABLE: bool = cfg!(not(target_arch = "wasm32"));
+
+/// The window part of the Display section: fullscreen and vsync.
+pub fn video_settings(ui: &mut egui::Ui, palette: &crate::theme::Palette, settings: &mut Settings) {
+    ui.label(caption(palette, "Window"));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        let video = settings.video;
+        if chip(ui, palette, "Fullscreen", video.fullscreen)
+            .on_hover_text("F11 or Alt+Enter")
+            .clicked()
+        {
+            settings.video.fullscreen = !video.fullscreen;
+        }
+        if chip(ui, palette, "VSync", video.vsync)
+            .on_hover_text("Wait for the display between frames (smoother, less power)")
+            .clicked()
+        {
+            settings.video.vsync = !video.vsync;
+        }
+    });
 }
 
 /// The armed part's name beside the cursor over the canvas.

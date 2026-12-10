@@ -9,7 +9,7 @@ use bevy_inspector_egui::quick::WorldInspectorPlugin;
 use gate_quest::audio::GameAudioPlugin;
 use gate_quest::configure_camera_scaling;
 use gate_quest::editor::EditorPlugin;
-use gate_quest::settings::SettingsPlugin;
+use gate_quest::settings::{Settings, SettingsPlugin};
 use gate_quest::sim::SimulationPlugin;
 use gate_quest::storage::StoragePlugin;
 use gate_quest::temp::GateComponentSelectionEvent;
@@ -32,6 +32,12 @@ fn main() {
 
     let mut app = App::new();
 
+    // The saved settings, read now so the window opens in the saved mode
+    // (fullscreen, vsync); `SettingsPlugin` keeps this resource.
+    let settings = Settings::for_player();
+    let video = settings.video;
+    app.insert_resource(settings);
+
     // The game has no gamepad input, so Bevy is built without gilrs (see
     // Cargo.toml): an unplugged pad with rumble can't flood the log with
     // force-feedback errors every 50 ms.
@@ -50,6 +56,12 @@ fn main() {
                     canvas: Some(GAME_WEB_TAG.to_owned()),
                     fit_canvas_to_parent: true,
                     prevent_default_event_handling: true,
+                    mode: if cfg!(target_arch = "wasm32") {
+                        bevy::window::WindowMode::Windowed
+                    } else {
+                        video.window_mode()
+                    },
+                    present_mode: video.present_mode(),
                     ..default()
                 }),
                 ..default()
