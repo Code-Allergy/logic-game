@@ -240,9 +240,12 @@ pub struct Rig {
     /// How to name each node of the design in messages (filled on use).
     labels: HashMap<(DefId, NodeId), String>,
     /// Bytes on their way into terminals (`type`), and what each terminal
-    /// read so far shows.
+    /// read so far shows (as the game's picture of it builds it).
     feeds: logi_sim::terminal::TerminalFeeds,
-    screens: HashMap<NodePath, TerminalScreen>,
+    screens: HashMap<NodePath, crate::sim::visuals::TerminalView>,
+    /// Times the simulation went back to another state (a reset, a
+    /// snapshot restored): what the terminals showed is of the run before.
+    restarts: u64,
 }
 
 /// A terminal of the circuit, found by [`Rig::terminal`].
@@ -262,13 +265,6 @@ impl Terminal {
             node: self.target.node,
         }
     }
-}
-
-/// What a terminal shows, built from the bytes it sent.
-#[derive(Debug, Clone)]
-struct TerminalScreen {
-    tty: crate::sim::teletype::Teletype,
-    cursor: logi_sim::terminal::TxCursor,
 }
 
 fn compile(
@@ -335,6 +331,7 @@ impl Rig {
             labels: HashMap::new(),
             feeds: Default::default(),
             screens: HashMap::new(),
+            restarts: 0,
         };
         rig.index_keys();
         Ok(rig)
@@ -531,20 +528,19 @@ impl Rig {
             .sim
             .mem_index(&at)
             .ok_or_else(|| format!("\"{}\" has no memory to read", terminal.text))?;
-        let tx_bits = self.sim.program().mems[index as usize].addr_bits - 1;
         let mem = self.sim.mem(index);
-        let screen = self.screens.entry(at).or_insert_with(|| TerminalScreen {
-            tty: crate::sim::teletype::Teletype::new(terminal.cols, terminal.rows),
-            cursor: logi_sim::terminal::TxCursor::new(tx_bits),
+        let view = self.screens.entry(at).or_insert_with(|| {
+            crate::sim::visuals::TerminalView::new(&GateKind::Terminal {
+                cols: terminal.cols,
+                rows: terminal.rows,
+                scale: 1,
+            })
+            .expect("a terminal's view")
         });
-        if screen.cursor.went_back(mem) {
-            screen.tty.clear();
-            screen.cursor = logi_sim::terminal::TxCursor::new(tx_bits);
-        }
-        let mut bytes = Vec::new();
-        screen.cursor.drain(mem, &mut bytes);
-        screen.tty.feed(&bytes);
-        Ok(&screen.tty)
+        // Bytes the ring lost show as `[...]`, as in the game, so a text
+        // never matches across the gap.
+        view.update(Some(mem), self.restarts);
+        Ok(&view.tty)
     }
 
     /// Run the simulation with these runtime options from now on (the
@@ -653,6 +649,7 @@ impl Rig {
     pub fn reset(&mut self) {
         self.sim.reset();
         self.feeds.clear();
+        self.restarts += 1;
     }
 
     /// The whole simulation: state, tick, and the root inputs (those the
@@ -673,6 +670,9 @@ impl Rig {
             &snapshot.settled,
             &snapshot.staged,
         );
+        // The terminals show again what the restored state sent (as much
+        // as their rings hold).
+        self.restarts += 1;
     }
 
     /// The root inputs as of the last settle, and as last set.

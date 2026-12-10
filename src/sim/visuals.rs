@@ -162,6 +162,9 @@ pub struct TerminalView {
     pub lost: u64,
     /// The cursor is drawn: the terminal has the keyboard.
     pub cursor_drawn: bool,
+    /// The engine's restart count the text belongs to
+    /// ([`logi_sim::engine::ProbeFrame::restarts`]).
+    pub restarts: u64,
 }
 
 impl TerminalView {
@@ -174,19 +177,27 @@ impl TerminalView {
             cursor: logi_sim::terminal::TxCursor::new(super::kind::TERMINAL_TX_BITS),
             lost: 0,
             cursor_drawn: false,
+            restarts: 0,
         })
     }
 
     /// Take in what the terminal sent since the last copy: `mem` is a new
-    /// copy of its memory (or none: it no longer exists, or not yet).
-    pub fn update(&mut self, mem: Option<&[u64]>) {
+    /// copy of its memory (or none: it no longer exists, or not yet), from
+    /// a frame of the engine's `restarts`.
+    pub fn update(&mut self, mem: Option<&[u64]>, restarts: u64) {
+        if restarts != self.restarts {
+            // A reset, or a program loaded afresh: the text so far is of
+            // the run before, however much the circuit sent since.
+            self.restarts = restarts;
+            self.restart();
+        }
         let Some(mem) = mem else {
             return;
         };
         if self.cursor.went_back(mem) {
-            // A reset (or a new program without its state): start again.
-            self.tty.clear();
-            self.cursor = logi_sim::terminal::TxCursor::new(super::kind::TERMINAL_TX_BITS);
+            // The count went back without a restart the frames saw (the
+            // terminal's state was replaced): start again too.
+            self.restart();
         }
         let mut bytes = Vec::new();
         let got = self.cursor.drain(mem, &mut bytes);
@@ -195,6 +206,12 @@ impl TerminalView {
             self.tty.feed(b"\r\n[...]\r\n");
         }
         self.tty.feed(&bytes);
+    }
+
+    fn restart(&mut self) {
+        self.tty.clear();
+        self.cursor = logi_sim::terminal::TxCursor::new(super::kind::TERMINAL_TX_BITS);
+        self.lost = 0;
     }
 }
 
@@ -766,15 +783,15 @@ pub fn update_screen_pictures_system(
             let cursor_same = picture
                 .tty
                 .as_ref()
-                .is_none_or(|v| v.cursor_drawn == captured);
+                .is_none_or(|v| v.cursor_drawn == captured && v.restarts == frame.restarts);
             if same && cursor_same {
                 continue;
             }
             EntityWorkCounter::add(&work, 1);
             let picture = &mut *picture;
             if let Some(view) = &mut picture.tty {
-                if !same {
-                    view.update(mem.as_deref());
+                if !same || view.restarts != frame.restarts {
+                    view.update(mem.as_deref(), frame.restarts);
                 }
                 view.cursor_drawn = captured;
             }

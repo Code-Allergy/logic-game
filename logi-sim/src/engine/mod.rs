@@ -80,6 +80,11 @@ pub struct ProbeFrame {
     /// reader that caches what it projected from a frame keys the cache on
     /// it too: the same revision and tick can come with other probes.
     pub epoch: u32,
+    /// How many times the simulation started again from power-on (a
+    /// reset, or a program loaded with no state to carry): a reader that
+    /// builds something up from frames (a terminal's text) starts again
+    /// when it changes, whatever the frame's memories say.
+    pub restarts: u64,
     /// One value per registered probe, in registration order. 0 where the
     /// probe does not resolve (see `present`).
     pub values: Vec<u64>,
@@ -164,6 +169,8 @@ pub struct EngineCore {
     mem_copies: Vec<Option<(u64, Arc<[u64]>)>>,
     /// The reader asked for fresh memory copies.
     mem_requested: bool,
+    /// See [`ProbeFrame::restarts`].
+    restarts: u64,
     /// Something observable changed since the last publish.
     dirty: bool,
     /// Function-matching analyses of earlier compiles: an edit re-analyses
@@ -247,6 +254,7 @@ impl EngineCore {
             mem_index: Vec::new(),
             mem_copies: Vec::new(),
             mem_requested: false,
+            restarts: 0,
             dirty: true,
             match_cache: MatchCache::new(),
             jit_tiered: false,
@@ -376,6 +384,7 @@ impl EngineCore {
             self.terminals.clear();
             self.waves.clear();
             self.pending_steps = 0;
+            self.restarts += 1;
             self.anchor = None;
             // Memories went back to their initial contents: publish fresh
             // copies (`Sim::reset` moved their versions on).
@@ -531,6 +540,7 @@ impl EngineCore {
             None => {
                 let fresh = sim.export_state();
                 sim.import_state(&fresh);
+                self.restarts += 1;
             }
         }
         let event = EngineEvent::Loaded {
@@ -828,6 +838,7 @@ impl EngineCore {
     pub fn publish(&mut self, frame: &mut ProbeFrame) {
         frame.revision = self.revision;
         frame.tick = self.tick_count();
+        frame.restarts = self.restarts;
         frame.values.clear();
         frame.present.clear();
         for slot in &self.probe_slots {

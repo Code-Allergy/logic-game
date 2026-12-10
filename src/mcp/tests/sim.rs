@@ -1559,3 +1559,44 @@ fn a_script_types_into_a_terminal_and_reads_its_text() {
     );
     assert!(!out.failed, "{}", out.text);
 }
+
+/// A reset clears what a terminal shows, even when the circuit sends more
+/// after it than before it by the time the screen is read; bytes the ring
+/// lost between two reads show as `[...]`, so no text matches across them.
+#[test]
+fn a_terminal_restarts_with_a_reset_and_marks_what_it_lost() {
+    let ws = echo_terminal(json!([]));
+    let out = script(
+        &ws,
+        json!({"steps": [
+            {"set": {"Take": 1}},
+            {"type": "hello world"},
+            {"ticks": 50},
+            {"expect_text": "hello world"},
+            {"reset": true},
+            {"type": "0123456789abcdefghij"},
+            {"ticks": 100},
+            {"expect_text": "0123456789abcdefghij"}
+        ]}),
+    );
+    assert!(!out.failed, "{}", out.text);
+    // More than the ring holds (8 KiB) sent between two reads, almost all
+    // of it sequences that print nothing: what is left of it lands after
+    // the text before the gap, with the marker between them.
+    let flood = format!("{}END", "\x1b[m".repeat(2800));
+    let steps = |want: &str| {
+        json!({"steps": [
+            {"set": {"Take": 1}},
+            {"type": "start"},
+            {"ticks": 20},
+            {"expect_text": "start"},
+            {"type": flood},
+            {"ticks": 9000},
+            {"expect_text": want}
+        ]})
+    };
+    let out = script(&ws, steps("start\n[...]\n"));
+    assert!(!out.failed, "{}", out.text);
+    let out = script(&ws, steps("startEND"));
+    assert!(out.failed, "no text matches across the gap: {}", out.text);
+}

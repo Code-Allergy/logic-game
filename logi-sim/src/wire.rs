@@ -153,6 +153,8 @@ pub struct WireFrame {
     pub tick: u64,
     /// The probe list these values belong to.
     pub epoch: u32,
+    /// See [`ProbeFrame::restarts`].
+    pub restarts: u64,
     pub values: Vec<u64>,
     pub present: Vec<bool>,
     pub mems: Vec<MemUpdate>,
@@ -276,6 +278,7 @@ impl FrameReceiver {
         f.revision = w.revision;
         f.tick = w.tick;
         f.epoch = w.epoch;
+        f.restarts = w.restarts;
         f.values = w.values;
         f.present = w.present;
         if let WaveUpdate::Data(d) = w.waves {
@@ -806,6 +809,7 @@ impl SimHost {
                 revision: self.frame.revision,
                 tick: self.frame.tick,
                 epoch: self.epoch,
+                restarts: self.frame.restarts,
                 values: self.frame.values.clone(),
                 present: self.frame.present.clone(),
                 mems,
@@ -1092,6 +1096,7 @@ mod tests {
             revision: 1,
             tick,
             epoch,
+            restarts: 0,
             values: vec![tick],
             present: vec![true],
             mems: vec![],
@@ -1111,6 +1116,7 @@ mod tests {
             revision: 1,
             tick: seq,
             epoch: 0,
+            restarts: 0,
             values: vec![],
             present: vec![],
             mems,
@@ -1364,6 +1370,7 @@ mod tests {
             revision: 1,
             tick: 7,
             epoch,
+            restarts: 0,
             values: vec![u64::from(epoch)],
             present: vec![true],
             mems: vec![],

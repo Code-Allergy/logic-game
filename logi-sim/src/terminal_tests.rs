@@ -293,6 +293,28 @@ fn an_engine_keeps_bytes_across_a_load() {
     assert_eq!(transmitted(&core, term), b"early");
 }
 
+/// Frames say how often the simulation started again: a reset, or a
+/// program loaded with no state to carry; not an edit that keeps state.
+#[test]
+fn frames_count_restarts() {
+    use crate::engine::{EngineCore, ProbeFrame};
+    let (d, _) = echo();
+    let mut core = EngineCore::new(Options::debug());
+    let mut frame = ProbeFrame::default();
+    let mut restarts = |core: &mut EngineCore| {
+        core.publish(&mut frame);
+        frame.restarts
+    };
+    core.load(&d, 1);
+    assert_eq!(restarts(&mut core), 1);
+    core.step(10);
+    core.run(std::time::Duration::from_secs(5), &clock());
+    core.load(&d, 2);
+    assert_eq!(restarts(&mut core), 1, "an edit keeps the run");
+    core.reset();
+    assert_eq!(restarts(&mut core), 2);
+}
+
 /// Bytes waiting for a terminal that a new program no longer has are
 /// dropped (counted), so nothing keeps the feeds busy.
 #[test]

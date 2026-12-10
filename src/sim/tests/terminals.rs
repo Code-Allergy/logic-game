@@ -151,6 +151,15 @@ fn echo_shows_what_is_pushed(runtime: SimRuntime) {
     // A reset clears it.
     app.world().resource::<SimBridge>().reset();
     wait_shown(&mut app, "");
+    app.world().resource::<SimBridge>().push_bytes(t, b"hi");
+    wait_shown(&mut app, "hi");
+    // Even when the circuit sent more after the reset than before it by
+    // the time the screen is read again: none of the old text stays.
+    let bridge = app.world().resource::<SimBridge>();
+    bridge.reset();
+    bridge.push_bytes(t, b"0123456789");
+    bridge.step(100);
+    wait_shown(&mut app, "0123456789");
 }
 
 #[test]
