@@ -54,7 +54,8 @@ a key, no camera pan. Typing is not an edit and leaves nothing to undo.
 
 The keyboard comes back on a **click anywhere else**, when the simulation
 **pauses**, when the window **loses focus**, when a text field of the
-interface takes the keyboard, or on **Ctrl+]**. Escape is not one of
+interface takes the keyboard, or on **Ctrl+]** (or Ctrl with the key
+right of P, for a layout that types `]` only with AltGr). Escape is not one of
 them: it goes to the circuit, which a shell or an editor there needs.
 
 | Key | Bytes |

@@ -317,7 +317,7 @@ fn terminal_capture_status_system(
             };
             format!(
                 "The terminal has the keyboard: every key goes to the circuit. \
-                 Ctrl+] or a click outside gives it back.{browser}"
+                 A click outside, a pause or Ctrl+] (the key right of P) gives it back.{browser}"
             )
         }
         CaptureChanged::Released => "The keyboard is the editor's again.".to_string(),

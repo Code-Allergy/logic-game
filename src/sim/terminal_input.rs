@@ -11,7 +11,8 @@
 //!
 //! The keyboard comes back on a click anywhere but the terminal, when the
 //! simulation pauses, when the window loses focus, when a text field of the
-//! interface takes the keyboard, or on `Ctrl+]` (telnet's escape key).
+//! interface takes the keyboard, or on `Ctrl+]` (telnet's escape key; also
+//! Ctrl with the key right of P, where a layout types `]` only with AltGr).
 //! `Escape` is not one of them: it goes to the circuit, as a shell or an
 //! editor running there needs it.
 //!
@@ -104,9 +105,11 @@ pub fn key_bytes(key: &Key, text: Option<&str>, ctrl: bool) -> Option<Vec<u8>> {
     }
 }
 
-/// Whether `key` with Ctrl held is the release key, `Ctrl+]`.
-fn is_release(key: &Key, ctrl: bool) -> bool {
-    ctrl && matches!(key, Key::Character(c) if c.as_str() == "]")
+/// Whether a key with Ctrl held is the release key, `Ctrl+]`: the `]`
+/// character, or the key where a US keyboard has it (right of P), for
+/// layouts that type `]` only with AltGr (German, French, ...).
+fn is_release(key: &Key, code: KeyCode, ctrl: bool) -> bool {
+    ctrl && (code == KeyCode::BracketRight || matches!(key, Key::Character(c) if c.as_str() == "]"))
 }
 
 /// Take the keyboard for a terminal, give it back, and send what is typed.
@@ -179,7 +182,7 @@ pub fn terminal_keys_system(
         if !down || release {
             continue;
         }
-        if is_release(&event.logical_key, capture.ctrl) {
+        if is_release(&event.logical_key, event.key_code, capture.ctrl) {
             release = true;
             continue;
         }
@@ -270,7 +273,8 @@ mod tests {
         // Keys that send nothing.
         assert_eq!(key_bytes(&Key::Control, None, false), None);
         assert_eq!(key_bytes(&Key::F1, None, false), None);
-        assert!(is_release(&ch("]"), true));
-        assert!(!is_release(&ch("]"), false));
+        assert!(is_release(&ch("]"), KeyCode::Digit9, true));
+        assert!(is_release(&ch("+"), KeyCode::BracketRight, true));
+        assert!(!is_release(&ch("]"), KeyCode::BracketRight, false));
     }
 }
