@@ -260,6 +260,54 @@ The generated code already runs under one machine cycle per instruction of
 the program (the NES superstep is about 17 bytes of code per
 item), so SIMD would have to remove instructions, not issue them faster.
 
+### Counting executed instructions
+
+Changes of a few percent are below what wall-clock runs on a shared host
+resolve. Valgrind counts the instructions a run executes, deterministically,
+JIT code included; the difference between two run lengths is the cost
+per tick, without compile and set-up. Valgrind does not run AVX-512, so
+build for x86-64-v3 into a target directory of its own (the JIT then
+compiles for the CPU valgrind reports):
+
+```sh
+RUSTFLAGS="-C target-cpu=x86-64-v3" CARGO_TARGET_DIR=target-vg \
+  cargo build --release --features jit --example nes_bench
+for n in 200000 600000; do
+  valgrind --tool=callgrind --smc-check=all-non-file --callgrind-out-file=/dev/null \
+    target-vg/release/examples/nes_bench nes/workspace $n \
+    --only "JIT: run(n), variants + fusion" 2>&1 | grep Collected
+done   # (Ir(600000) - Ir(200000)) / 400000 = instructions per tick
+```
+
+(`--only` matches the headline run of both programs nes_bench compiles,
+`default` and `debug (editor)`, so the figure is their sum.)
+
+### Bit slices
+
+`Shr` (a bit field of a word) is the largest group of instructions the
+NES and Game Boy run on every tick (about 310 of the 1 300 unguarded
+instructions of an NES superstep, 570 of 3 380 on the Game Boy; half of
+them one bit wide). `LOGI_JIT_RUN_STATS` also lists who reads them. Most
+are stored (191 of 310 on the NES, 433 of 566 on the Game Boy: a reader is
+in a later chunk), so folding a slice into its reader (a bit test feeding
+a `cmov`) would remove almost none of them: only 4 and 9 one-bit slices
+are read in their chunk by a select alone. What they cost is the code
+of each: a shift overwrites its register, so the many slices of one word
+each began with a register copy (`mov`, `shr`, `and`). Native code now
+takes a slice by rotating when the mask clears the bits a rotation wraps
+around (`clif::shift_right`), which with BMI2 is one `rorx` into a new
+register (`rorx`, `and`). Measured 2026-12-10 against `dev/sim-v2`:
+
+| | NES | Game Boy | RISC-V |
+|---|---|---|---|
+| Static code of the NES superstep | 13 101 to 12 821 instructions (-2.1%) | | |
+| Executed instructions per tick (valgrind, both programs) | 4 946 to 4 852 (-1.9%) | 9 771 to 9 633 (-1.4%) | 2 042 to 1 998 (-2.2%) |
+| k ticks/s, median of 5 interleaved runs (range) | 7 171 (6 951-7 258) to 7 238 (6 422-7 399), +0.9% | 2 304 (2 266-2 411) to 2 380 (2 266-2 425), +3.3% | 21 986 (20 996-22 778) to 23 375 (22 674-23 420), +6.3% |
+
+Tried and dropped: computing `Mux` in 64 bits so that a stored result
+needs no zero extension after its 32-bit `cmov` (325 such `mov`s in the
+NES superstep): extending its operands cost more (13 347 instructions).
+
 `ticks` cases: the gated ones (`cpu16`, `cpu16_rtl`, `testkit_cpu`,
 `dag32_10k`, `gates1_100k`) and the profiling-only `gates1_1m` and
 `dag32_1m`. Findings from profiling the tick loop are in

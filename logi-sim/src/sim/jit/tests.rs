@@ -358,6 +358,13 @@ fn shift_ops_match_their_definitions() {
     crate::sim::shift_cases::shlv_semantics(true);
 }
 
+/// The JIT's `Shr` and `Shl` on 64-, 32- and 12-bit operands, at the
+/// masks where it shifts by rotating (`clif::shift_right`).
+#[cfg_attr(test, test)]
+fn slices_match_their_definitions() {
+    crate::sim::shift_cases::slice_semantics(true);
+}
+
 /// Master/slave registers, a latch and a RAM written on clock high, per
 /// clock of `periods` (common period: their least common multiple).
 fn clocked(periods: &[u32]) -> Design {
@@ -697,6 +704,10 @@ pub fn all() -> Vec<(&'static str, fn())> {
         (
             "shift_ops_match_their_definitions",
             shift_ops_match_their_definitions,
+        ),
+        (
+            "slices_match_their_definitions",
+            slices_match_their_definitions,
         ),
         (
             "supersteps_match_single_ticks_over_every_common_period",

@@ -295,7 +295,8 @@ pub(super) fn plan(p: &Program, bodies: &[BodyRef<'_>], st: &Stream, live_end: &
 /// an upper bound of what a slot layout could make vector operations of:
 /// runs whose literal fields agree and whose every operand vector is a
 /// splat, contiguous, aligned with one earlier run's results, or read
-/// only from slots no settle writes. Measured to decide whether SIMD
+/// only from slots no settle writes; and per bit slice (`Shr`), whether
+/// it is stored and which ops read it. Measured to decide whether SIMD
 /// code generation would pay (it would not, on the NES and Game Boy:
 /// docs/performance.md).
 #[cfg(not(target_arch = "wasm32"))]
@@ -485,6 +486,63 @@ pub(super) fn run_stats(p: &Program, bodies: &[BodyRef<'_>], st: &Stream, pl: &P
             "  runs >=2 with every operand vectorizable by layout: {} unguarded, {} guarded instrs (literal fields and masks equal); {vec_ok_ops:?}",
             vec_ok[0], vec_ok[1]
         );
+    }
+    // Bit slices (`Shr`): who reads them, and whether they are stored.
+    {
+        let mut last: foldhash::HashMap<u32, usize> = Default::default();
+        // per live instr: (op, operand position) of each in-stream reader
+        let mut readers: Vec<Vec<(Op, usize, bool)>> = vec![Vec::new(); lives.len()];
+        for (k, l) in lives.iter().enumerate() {
+            for x in 0..3 {
+                if l.ops[x] != u32::MAX
+                    && let Some(&w) = last.get(&l.ops[x])
+                {
+                    readers[w].push((l.op, x, l.key.0 == lives[w].key.0));
+                }
+            }
+            last.insert(l.dst, k);
+        }
+        for guarded in [false, true] {
+            let mut by: BTreeMap<String, usize> = BTreeMap::new();
+            let (mut n, mut stored, mut one_reader, mut fold_all, mut w1) = (0, 0, 0, 0, 0);
+            let mut srcs: foldhash::HashMap<(u32, u32), usize> = Default::default();
+            for (k, l) in lives.iter().enumerate() {
+                if l.op != Op::Shr || l.guarded != guarded {
+                    continue;
+                }
+                n += 1;
+                *srcs.entry((l.key.0, l.ops[0])).or_default() += 1;
+                let is1 = l.imm == 1;
+                w1 += usize::from(is1);
+                stored += usize::from(l.stored);
+                one_reader += usize::from(readers[k].len() == 1);
+                // every reader uses it as a condition (Mux/Switch select) or
+                // a 1-bit logic operand
+                if is1
+                    && !l.stored
+                    && !readers[k].is_empty()
+                    && readers[k]
+                        .iter()
+                        .all(|&(op, x, same)| same && matches!((op, x), (Op::Mux | Op::Switch, 0)))
+                {
+                    fold_all += 1;
+                }
+                for &(op, x, _) in &readers[k] {
+                    *by.entry(format!("{op:?}.{}", ["a", "b", "c"][x]))
+                        .or_default() += 1;
+                }
+                if readers[k].is_empty() {
+                    *by.entry("(no reader in the stream)".into()).or_default() += 1;
+                }
+            }
+            let mut v: Vec<_> = by.into_iter().collect();
+            v.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
+            let words = srcs.len();
+            eprintln!(
+                "  Shr {}: {n} ({w1} one bit), {stored} stored, {one_reader} with one reader, {fold_all} 1-bit unstored read only as a select in the same chunk; {words} (chunk, source) pairs; readers {v:?}",
+                if guarded { "guarded" } else { "unguarded" }
+            );
+        }
     }
     eprintln!(
         "SIMD stats: superstep of {ticks} ticks, {} chunks: {n_items} settle items ({n_pack} packed, {n_dead} dead), {n_commit} commits, {} live instrs ({} unguarded)",

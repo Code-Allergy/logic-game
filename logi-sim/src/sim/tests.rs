@@ -1637,11 +1637,16 @@ fn known_bits_bodies_execute_fewer_ops() {
 
 // ── Shift ops (issue #117) ───────────────────────────────────────────────
 
-use super::shift_cases::{shift_program, shl_semantics, shlv_semantics};
+use super::shift_cases::{shift_program, shl_semantics, shlv_semantics, slice_semantics};
 
 #[test]
 fn shl_matches_its_definition() {
     shl_semantics(false);
+}
+
+#[test]
+fn slices_match_their_definitions() {
+    slice_semantics(false);
 }
 
 #[test]
