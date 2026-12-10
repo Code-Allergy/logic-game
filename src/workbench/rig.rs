@@ -343,6 +343,11 @@ impl Rig {
         }
     }
 
+    /// The workspace, with the circuit under test as its root.
+    pub fn workspace(&self) -> &WorkspaceDocument {
+        &self.ws
+    }
+
     /// The circuit under test.
     pub fn circuit(&self) -> &CircuitDocument {
         &self.ws.root

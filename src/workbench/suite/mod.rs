@@ -955,7 +955,7 @@ pub fn run(
 }
 
 /// `name` matches `pattern` (`*` any run, `?` one character).
-pub(crate) fn glob(pattern: &str, name: &str) -> bool {
+pub fn glob(pattern: &str, name: &str) -> bool {
     fn go(p: &[char], n: &[char]) -> bool {
         match p.split_first() {
             None => n.is_empty(),

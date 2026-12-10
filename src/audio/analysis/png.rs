@@ -187,6 +187,37 @@ pub fn encode_indexed(width: u32, height: u32, palette: &[[u8; 3]], pixels: &[u8
     out
 }
 
+/// A PNG of `width` x `height` pixels of red, green, blue and alpha, one
+/// byte each, row 0 at the top (a screen part's texels,
+/// `sim::screen::rasterize`).
+pub fn encode_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    assert_eq!(rgba.len(), (width * height * 4) as usize, "four bytes a pixel");
+    let mut out = SIGNATURE.to_vec();
+    let mut header = Vec::with_capacity(13);
+    header.extend_from_slice(&width.to_be_bytes());
+    header.extend_from_slice(&height.to_be_bytes());
+    // 8 bits, colour type 6 (RGBA), deflate, adaptive filters, no
+    // interlace.
+    header.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &header);
+    // Each row: filter type 2 (Up), then the row less the row above.
+    let w = width as usize * 4;
+    let mut raw = Vec::with_capacity(rgba.len() + height as usize);
+    for y in 0..height as usize {
+        raw.push(2);
+        let row = &rgba[y * w..(y + 1) * w];
+        if y == 0 {
+            raw.extend_from_slice(row);
+        } else {
+            let above = &rgba[(y - 1) * w..y * w];
+            raw.extend(row.iter().zip(above).map(|(a, b)| a.wrapping_sub(*b)));
+        }
+    }
+    chunk(&mut out, b"IDAT", &zlib_compress(&raw));
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
 /// What a PNG file says it is: read back by the tests and the report's
 /// own checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -372,6 +403,30 @@ mod tests {
         }
         // Runs compress: a thousand equal bytes take a few.
         assert!(zlib_compress(&[5; 1000]).len() < 20);
+    }
+
+    #[test]
+    fn an_rgba_png_undoes_to_its_pixels() {
+        let (w, h) = (13u32, 7u32);
+        let rgba: Vec<u8> = (0..w * h * 4).map(|i| (i * 7 % 251) as u8).collect();
+        let png = encode_rgba(w, h, &rgba);
+        let info = inspect(&png).unwrap();
+        assert_eq!((info.width, info.height), (w, h));
+        assert_eq!((info.bit_depth, info.color_type), (8, 6));
+        assert_eq!(info.chunks, ["IHDR", "IDAT", "IEND"]);
+        let raw = inflate_fixed(&info.idat);
+        let stride = (w * 4) as usize;
+        assert_eq!(raw.len(), (stride + 1) * h as usize);
+        let mut decoded: Vec<u8> = Vec::new();
+        for y in 0..h as usize {
+            let row = &raw[y * (stride + 1)..(y + 1) * (stride + 1)];
+            assert_eq!(row[0], 2, "the Up filter");
+            for x in 0..stride {
+                let above = if y == 0 { 0 } else { decoded[(y - 1) * stride + x] };
+                decoded.push(row[1 + x].wrapping_add(above));
+            }
+        }
+        assert_eq!(decoded, rgba);
     }
 
     #[test]

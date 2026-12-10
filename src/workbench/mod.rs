@@ -18,6 +18,11 @@
 //! - [`memfile`] – memory contents from files (ROM images).
 //! - [`import`] – Verilog import.
 //! - [`chips`] – chips made from parts of a circuit, and expanded again.
+//! - [`open`] – workspaces by path, built-in demo or store name.
+//! - [`console`] – the NES and Game Boy consoles: frames, real time,
+//!   cartridges.
+//! - [`machine`] – one circuit compiled and run for a while, timed.
+//! - [`scene`] – performance scenes, the `bench` command's input.
 //! - [`suite`] – the native suite runner: large CPU test suites (Tom
 //!   Harte's single-step tests, nestest, Klaus Dormann's, blargg's) run
 //!   on every core.
@@ -30,10 +35,14 @@
 pub mod batch;
 pub mod chips;
 pub mod compiled;
+pub mod console;
 pub mod import;
+pub mod machine;
 pub mod memfile;
+pub mod open;
 pub mod rig;
 pub mod run;
+pub mod scene;
 pub mod session;
 pub mod suite;
 pub mod testing;

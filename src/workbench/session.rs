@@ -215,6 +215,13 @@ impl Session {
         }
     }
 
+    /// Open `workspace` under `name`, as a host that read it itself does
+    /// (the command line, from a path). Replaces what is open, unsaved or
+    /// not.
+    pub fn open_document(&mut self, name: String, workspace: WorkspaceDocument) -> Result<(), String> {
+        self.replace(name, workspace, false)
+    }
+
     /// The open workspace, for hosts and tests.
     pub fn workspace(&self) -> Option<&WorkspaceDocument> {
         self.open.as_ref().map(|o| &o.workspace)
@@ -538,105 +545,12 @@ impl Session {
         tick_rate: Option<f64>,
         out: &Path,
     ) -> Result<String, String> {
-        use crate::audio::analysis::metrics;
-        use crate::audio::wav;
-        use crate::editor::record;
         self.sync()?;
         let ws = &self.opened()?.workspace;
         let place = batch::find_circuit(ws, circuit)?
             .ok_or_else(|| format!("no circuit \"{}\"", circuit.unwrap_or_default()))?;
         let mut rig = Rig::build(ws, place)?;
-        let sites = rig.speakers();
-        if sites.is_empty() {
-            return Err("the circuit has no speaker to record".into());
-        }
-        let tick_rate = tick_rate.unwrap_or(crate::sim::DEFAULT_TICK_RATE);
-        if !tick_rate.is_finite() || tick_rate <= 0.0 {
-            return Err("tick_rate is a number of Hz above 0".into());
-        }
-        let clocks: Vec<f64> = sites
-            .iter()
-            .map(|s| record::clock_of(s, tick_rate))
-            .collect();
-        let ticks = match (ticks, seconds) {
-            (Some(t), _) => t,
-            (None, Some(s)) if s.is_finite() && s > 0.0 => (s * clocks[0]).round() as u64,
-            (None, Some(_)) => return Err("seconds is a number above 0".into()),
-            (None, None) => return Err("say how long: seconds, or ticks".into()),
-        };
-        // What is rendered is as long as it is asked to be, at most.
-        if ticks as f64 / clocks[0] > f64::from(record::MAX_SECONDS) {
-            return Err(format!(
-                "that is {:.0} s of sound at {:.0} Hz; at most {} s",
-                ticks as f64 / clocks[0],
-                clocks[0],
-                record::MAX_SECONDS
-            ));
-        }
-        if ticks == 0 || ticks > run::MAX_TICKS {
-            return Err(format!("ticks is from 1 to {}", run::MAX_TICKS));
-        }
-        let rec = rig.record_speakers(&sites, ticks);
-        let ticks = if rec.truncated {
-            rec.end - rec.start
-        } else {
-            ticks
-        };
-        let frames = record::render(&sites, &clocks, &rec, ticks);
-        let bytes = wav::encode_pcm16(&frames, 2, crate::audio::synth::SAMPLE_RATE);
-        if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        std::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
-        let mut text = format!(
-            "recorded {} ticks ({:.3} s at {:.0} Hz) of {} speaker{} into {}: {} frames, {} bytes\n",
-            ticks,
-            ticks as f64 / clocks[0],
-            clocks[0],
-            sites.len(),
-            if sites.len() == 1 { "" } else { "s" },
-            out.display(),
-            frames.len() / 2,
-            bytes.len(),
-        );
-        for (k, site) in sites.iter().enumerate() {
-            let n = rec.events.iter().filter(|e| usize::from(e.0) == k).count();
-            text.push_str(&format!(
-                "  speaker {k}: {} bit{}, {n} events, a tick is {:.0} Hz\n",
-                site.params.w,
-                if site.params.w == 1 { "" } else { "s" },
-                clocks[k],
-            ));
-        }
-        if rec.truncated {
-            text.push_str(&format!(
-                "  warning: stopped after {:.2} s: the recording kept as many events as it may\n",
-                ticks as f64 / clocks[0]
-            ));
-        }
-        if rec.lost > 0 {
-            text.push_str(&format!("  warning: {} events were lost\n", rec.lost));
-        }
-        let pcm = wav::Pcm {
-            channels: 2,
-            sample_rate: crate::audio::synth::SAMPLE_RATE,
-            samples: frames,
-        };
-        let m = metrics::analyze(&pcm);
-        text.push_str(&format!(
-            "peak {:.1} dBFS, rms {:.1} dBFS, dc offset {:.4}\n",
-            m.peak_db, m.rms_db, m.dc_offset
-        ));
-        for (name, sp) in ["start", "middle", "end"].iter().zip(&m.spectral) {
-            text.push_str(&format!(
-                "  {name}: strongest {:.1} Hz ({}), centroid {:.0} Hz, flatness {:.2}\n",
-                sp.dominant_hz,
-                metrics::note_name(sp.dominant_hz),
-                sp.centroid_hz,
-                sp.flatness
-            ));
-        }
-        Ok(text)
+        record_audio(&mut rig, seconds, ticks, tick_rate, out)
     }
 
     /// The `test` tool: run the stored tests of one circuit, or of every
@@ -811,4 +725,111 @@ impl Session {
         let text = format!("{note}{}", outcome.text);
         if outcome.failed { Err(text) } else { Ok(text) }
     }
+}
+
+/// What the `record_audio` tool does once the circuit is compiled: run
+/// `rig` from where it is for `seconds` of simulated time (or `ticks`
+/// ticks), record what its speakers play, write it to `out` as a WAV file
+/// and say how it measures. The command line's `run --audio` uses it too.
+pub fn record_audio(
+    rig: &mut Rig,
+    seconds: Option<f64>,
+    ticks: Option<u64>,
+    tick_rate: Option<f64>,
+    out: &Path,
+) -> Result<String, String> {
+    use crate::audio::analysis::metrics;
+    use crate::audio::wav;
+    use crate::editor::record;
+    let sites = rig.speakers();
+    if sites.is_empty() {
+        return Err("the circuit has no speaker to record".into());
+    }
+    let tick_rate = tick_rate.unwrap_or(crate::sim::DEFAULT_TICK_RATE);
+    if !tick_rate.is_finite() || tick_rate <= 0.0 {
+        return Err("tick_rate is a number of Hz above 0".into());
+    }
+    let clocks: Vec<f64> = sites
+        .iter()
+        .map(|s| record::clock_of(s, tick_rate))
+        .collect();
+    let ticks = match (ticks, seconds) {
+        (Some(t), _) => t,
+        (None, Some(s)) if s.is_finite() && s > 0.0 => (s * clocks[0]).round() as u64,
+        (None, Some(_)) => return Err("seconds is a number above 0".into()),
+        (None, None) => return Err("say how long: seconds, or ticks".into()),
+    };
+    // What is rendered is as long as it is asked to be, at most.
+    if ticks as f64 / clocks[0] > f64::from(record::MAX_SECONDS) {
+        return Err(format!(
+            "that is {:.0} s of sound at {:.0} Hz; at most {} s",
+            ticks as f64 / clocks[0],
+            clocks[0],
+            record::MAX_SECONDS
+        ));
+    }
+    if ticks == 0 || ticks > run::MAX_TICKS {
+        return Err(format!("ticks is from 1 to {}", run::MAX_TICKS));
+    }
+    let rec = rig.record_speakers(&sites, ticks);
+    let ticks = if rec.truncated {
+        rec.end - rec.start
+    } else {
+        ticks
+    };
+    let frames = record::render(&sites, &clocks, &rec, ticks);
+    let bytes = wav::encode_pcm16(&frames, 2, crate::audio::synth::SAMPLE_RATE);
+    if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut text = format!(
+        "recorded {} ticks ({:.3} s at {:.0} Hz) of {} speaker{} into {}: {} frames, {} bytes\n",
+        ticks,
+        ticks as f64 / clocks[0],
+        clocks[0],
+        sites.len(),
+        if sites.len() == 1 { "" } else { "s" },
+        out.display(),
+        frames.len() / 2,
+        bytes.len(),
+    );
+    for (k, site) in sites.iter().enumerate() {
+        let n = rec.events.iter().filter(|e| usize::from(e.0) == k).count();
+        text.push_str(&format!(
+            "  speaker {k}: {} bit{}, {n} events, a tick is {:.0} Hz\n",
+            site.params.w,
+            if site.params.w == 1 { "" } else { "s" },
+            clocks[k],
+        ));
+    }
+    if rec.truncated {
+        text.push_str(&format!(
+            "  warning: stopped after {:.2} s: the recording kept as many events as it may\n",
+            ticks as f64 / clocks[0]
+        ));
+    }
+    if rec.lost > 0 {
+        text.push_str(&format!("  warning: {} events were lost\n", rec.lost));
+    }
+    let pcm = wav::Pcm {
+        channels: 2,
+        sample_rate: crate::audio::synth::SAMPLE_RATE,
+        samples: frames,
+    };
+    let m = metrics::analyze(&pcm);
+    text.push_str(&format!(
+        "peak {:.1} dBFS, rms {:.1} dBFS, dc offset {:.4}\n",
+        m.peak_db, m.rms_db, m.dc_offset
+    ));
+    for (name, sp) in ["start", "middle", "end"].iter().zip(&m.spectral) {
+        text.push_str(&format!(
+            "  {name}: strongest {:.1} Hz ({}), centroid {:.0} Hz, flatness {:.2}\n",
+            sp.dominant_hz,
+            metrics::note_name(sp.dominant_hz),
+            sp.centroid_hz,
+            sp.flatness
+        ));
+    }
+    Ok(text)
 }
