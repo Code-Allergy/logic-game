@@ -1,39 +1,34 @@
 {
+  "format": "gatequest-scene",
+  "version": 1,
   "_comment": "The NES console (nes/workspace): the committed program, nestest and the APU register-script ROM; idle and playing; options. ROM images: `sh perf/roms.sh`.",
-  "defaults": {
-    "source": {"workspace": "nes/workspace"},
-    "measure": "ticks", "backend": "interp",
-    "ticks": 1000000, "warm": 200000, "reps": 5
-  },
+  "defaults": {"optional": true, "workspace": "../../nes/workspace", "runtime": "interp", "measure": {"ticks": 1000000}, "warmup": {"ticks": 200000}, "reps": 5},
   "presets": {
-    "nestest": {"setup": {"load": [
-      {"circuit": "cart_nrom", "part": "prg_rom", "file": "nes/roms/other/nestest.nes", "skip": 16, "length": 16384, "at": 0},
-      {"circuit": "cart_nrom", "part": "prg_rom", "file": "nes/roms/other/nestest.nes", "skip": 16, "length": 16384, "at": 16384}]}},
-    "apu": {"setup": {"load": [
-      {"circuit": "cart_nrom", "part": "prg_rom", "file": "nes/roms/apu_script.nes", "skip": 16, "length": 32768, "at": 0}]}}
+    "nestest": {"load": [{"circuit": "cart_nrom", "part": "prg_rom", "file": "../../nes/roms/other/nestest.nes", "skip": 16, "length": 16384, "at": 0}, {"circuit": "cart_nrom", "part": "prg_rom", "file": "../../nes/roms/other/nestest.nes", "skip": 16, "length": 16384, "at": 16384}]},
+    "apu": {"load": [{"circuit": "cart_nrom", "part": "prg_rom", "file": "../../nes/roms/apu_script.nes", "skip": 16, "length": 32768, "at": 0}]}
   },
   "scenes": [
-    {"id": "nes/idle/interp", "about": "console running the committed cartridge, interpreter, default options", "ticks": 180000},
-    {"id": "nes/idle/jit", "about": "the same on the Cranelift JIT", "backend": "jit", "ticks": 1600000},
-    {"id": "nes/idle/editor", "about": "compiled with the editor's options (every net observable)", "compile": "editor", "tier": "full", "ticks": 170000},
-    {"id": "nes/nestest/interp", "about": "nestest (CPU-heavy test ROM), interpreter", "use": ["nestest"], "ticks": 180000},
-    {"id": "nes/nestest/jit", "about": "nestest on the JIT", "use": ["nestest"], "backend": "jit", "ticks": 1500000},
-    {"id": "nes/nestest/jit-noguard", "about": "JIT without enable guards", "use": ["nestest"], "backend": "jit", "sim": {"guard": false}, "ticks": 1100000},
-    {"id": "nes/nestest/jit-nosuper", "about": "JIT without supersteps", "use": ["nestest"], "backend": "jit", "sim": {"superstep": false}, "ticks": 1300000},
-    {"id": "nes/nestest/jit-nofuse", "about": "JIT without tick fusion", "use": ["nestest"], "backend": "jit", "sim": {"fuse": false, "superstep": false, "guard": false, "known_bits": false}, "tier": "full", "ticks": 290000},
-    {"id": "nes/nestest/interp-guard", "about": "interpreter with guards turned on (slower: they split blocks)", "use": ["nestest"], "sim": {"guard_interpreter": true}, "tier": "full", "ticks": 170000},
-    {"id": "nes/nestest/interp-baseline", "about": "the M3 runtime: no streaming, fusion, phases or guards", "use": ["nestest"], "sim": {"stream": false, "fuse": false, "phases": false, "guard": false, "superstep": false, "known_bits": false}, "tier": "full", "ticks": 100000},
-    {"id": "nes/nestest/interp-4t", "about": "interpreter on 4 threads", "use": ["nestest"], "sim": {"threads": 4}, "tier": "full", "ticks": 180000},
-    {"id": "nes/apu_script/interp", "about": "APU register-script ROM (seeded writes to the pulse channels), interpreter", "use": ["apu"], "ticks": 180000},
-    {"id": "nes/apu_script/jit", "about": "APU register script on the JIT", "use": ["apu"], "backend": "jit", "ticks": 1600000},
-    {"id": "nes/playing/jit", "about": "idle title, then Start held (a game starting)", "backend": "jit", "setup": {"after_warm": {"p1_start": 1}}, "tier": "full", "ticks": 1200000},
-    {"id": "nes/engine/jit-spec", "about": "the threaded engine with tiered JIT and adaptive specialization (what the game runs)", "backend": "engine", "sim": {"jit": true, "spec": "interactive"}, "warm": 3000, "reps": 5, "rep_ms": 400},
-    {"id": "nes/engine/jit", "about": "the threaded engine with tiered JIT, no specialization", "backend": "engine", "sim": {"jit": true}, "warm": 1500, "reps": 5, "rep_ms": 300, "tier": "full"},
-    {"id": "nes/local/interp", "about": "LocalEngine frame loop (the threadless path), unlimited rate", "backend": "local", "reps": 5, "rep_ms": 300},
-    {"id": "nes/compile/default", "about": "full compile, default options", "measure": "compile", "reps": 3},
-    {"id": "nes/compile/editor", "about": "full compile, the editor's options", "measure": "compile", "compile": "editor", "reps": 3},
-    {"id": "nes/compile/unoptimized", "about": "full compile with function matching, lifting and word cleanup off", "measure": "compile", "compile": "unoptimized", "reps": 3, "tier": "full"},
-    {"id": "nes/jit_compile", "about": "Cranelift compile of the whole console", "measure": "jit_compile", "reps": 3},
-    {"id": "nes/first_frame/jit", "about": "load into a fresh threaded engine until its first frame shows ticks", "measure": "first_frame", "backend": "engine", "sim": {"jit": true}, "reps": 3}
+    {"name": "nes.idle.interp", "about": "console running the committed cartridge, interpreter, default options", "measure": {"ticks": 180000}},
+    {"name": "nes.idle.jit", "about": "the same on the Cranelift JIT", "runtime": "jit", "measure": {"ticks": 1600000}},
+    {"name": "nes.idle.editor", "about": "compiled with the editor's options (every net observable)", "tier": "full", "preset": "editor", "measure": {"ticks": 170000}},
+    {"name": "nes.nestest.interp", "about": "nestest (CPU-heavy test ROM), interpreter", "use": ["nestest"], "measure": {"ticks": 180000}},
+    {"name": "nes.nestest.jit", "about": "nestest on the JIT", "use": ["nestest"], "runtime": "jit", "measure": {"ticks": 1500000}},
+    {"name": "nes.nestest.jit-noguard", "about": "JIT without enable guards", "use": ["nestest"], "sim": {"guard": false}, "runtime": "jit", "measure": {"ticks": 1100000}},
+    {"name": "nes.nestest.jit-nosuper", "about": "JIT without supersteps", "use": ["nestest"], "sim": {"superstep": false}, "runtime": "jit", "measure": {"ticks": 1300000}},
+    {"name": "nes.nestest.jit-nofuse", "about": "JIT without tick fusion", "use": ["nestest"], "tier": "full", "sim": {"fuse": false, "superstep": false, "guard": false, "known_bits": false}, "runtime": "jit", "measure": {"ticks": 290000}},
+    {"name": "nes.nestest.interp-guard", "about": "interpreter with guards turned on (slower: they split blocks)", "use": ["nestest"], "tier": "full", "sim": {"guard_interpreter": true}, "measure": {"ticks": 170000}},
+    {"name": "nes.nestest.interp-baseline", "about": "the M3 runtime: no streaming, fusion, phases or guards", "use": ["nestest"], "tier": "full", "sim": {"stream": false, "fuse": false, "phases": false, "guard": false, "superstep": false, "known_bits": false}, "measure": {"ticks": 100000}},
+    {"name": "nes.nestest.interp-4t", "about": "interpreter on 4 threads", "use": ["nestest"], "tier": "full", "sim": {"threads": 4}, "measure": {"ticks": 180000}},
+    {"name": "nes.apu_script.interp", "about": "APU register-script ROM (seeded writes to the pulse channels), interpreter", "use": ["apu"], "measure": {"ticks": 180000}},
+    {"name": "nes.apu_script.jit", "about": "APU register script on the JIT", "use": ["apu"], "runtime": "jit", "measure": {"ticks": 1600000}},
+    {"name": "nes.playing.jit", "about": "idle title, then Start held (a game starting)", "tier": "full", "press": [{"input": "p1_start", "tick": 1500000}], "warmup": {"ticks": 1500000}, "runtime": "jit", "measure": {"ticks": 1200000}},
+    {"name": "nes.engine.jit-spec", "about": "the threaded engine with tiered JIT and adaptive specialization (what the game runs)", "sim": {"jit": true, "spec": "interactive"}, "runtime": "engine", "warmup": {"ticks": 3000}, "reps": 5, "rep_ms": 400},
+    {"name": "nes.engine.jit", "about": "the threaded engine with tiered JIT, no specialization", "tier": "full", "sim": {"jit": true}, "runtime": "engine", "warmup": {"ticks": 1500}, "reps": 5, "rep_ms": 300},
+    {"name": "nes.local.interp", "about": "LocalEngine frame loop (the threadless path), unlimited rate", "runtime": "local", "reps": 5, "rep_ms": 300},
+    {"name": "nes.compile.default", "about": "full compile, default options", "kind": "compile", "reps": 3},
+    {"name": "nes.compile.editor", "about": "full compile, the editor's options", "preset": "editor", "kind": "compile", "reps": 3},
+    {"name": "nes.compile.unoptimized", "about": "full compile with function matching, lifting and word cleanup off", "tier": "full", "preset": "unoptimized", "kind": "compile", "reps": 3},
+    {"name": "nes.jit_compile", "about": "Cranelift compile of the whole console", "kind": "jit_compile", "reps": 3},
+    {"name": "nes.first_frame.jit", "about": "load into a fresh threaded engine until its first frame shows ticks", "sim": {"jit": true}, "runtime": "engine", "kind": "first_frame", "reps": 3}
   ]
 }

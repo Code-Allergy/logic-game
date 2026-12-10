@@ -1,0 +1,323 @@
+//! `perf scenes`: the scene catalog (`perf/scenes/*.json`) run in one
+//! process by the `scenes` binary of the `perf` crate (docs/performance.md,
+//! "Scenes").
+//!
+//! ```text
+//! perf scenes list|calibrate|merge ...      the binary's own commands
+//! perf scenes run [--tier T] [--filter F] [--reps N] [--rounds N] [--label L]
+//!                                           run, print the table, store the result
+//! perf scenes compare <base> [<head>] [--floor PCT] [--md]
+//!                                           two stored results (files or revisions)
+//! perf scenes ab <base-rev> [<head-rev>] [--rounds N] [--reps N] [--tier T]
+//!                [--filter F] [--floor PCT] [--md] [--no-overlay]
+//!                                           interleaved A/B of two builds
+//! ```
+//!
+//! Results are kept per commit in `<target>/perf/scenes/<tier>-<rev>.json`
+//! (`-dirty` for a tree with changes); see the docs for why not git notes.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+use crate::util::{self, Args};
+
+fn results_dir() -> PathBuf {
+    util::perf_dir().join("scenes")
+}
+
+fn path_str(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+/// Build the `scenes` binary of the checkout at `dir` and copy it to
+/// `<target>/perf/bins/<id>/scenes` (every build writes the same file in
+/// the shared target directory).
+fn build(dir: &Path, id: &str) -> Result<PathBuf, String> {
+    eprintln!("perf: building scenes in {}", dir.display());
+    let mut c = util::cargo(dir);
+    c.args([
+        "build",
+        "--profile",
+        "profiling",
+        "-p",
+        "perf",
+        "--bin",
+        "scenes",
+    ]);
+    let jit = dir.join("logi-sim/src/sim/jit").exists();
+    if jit {
+        c.args(["--features", "jit"]);
+    }
+    util::run(&mut c)?;
+    let built = util::target_dir().join("profiling").join("scenes");
+    let out = util::perf_dir().join("bins").join(id).join("scenes");
+    std::fs::create_dir_all(out.parent().expect("has a parent")).map_err(|e| e.to_string())?;
+    std::fs::copy(&built, &out).map_err(|e| format!("{}: {e}", built.display()))?;
+    Ok(out)
+}
+
+/// The commit of `rev` in the checkout, short.
+fn short(dir: &Path, rev: &str) -> Result<String, String> {
+    util::git(dir, &["rev-parse", "--short=10", rev])
+}
+
+pub fn cmd(args: &[String]) -> Result<ExitCode, String> {
+    let rest = args.get(1..).unwrap_or_default();
+    match args.first().map(String::as_str) {
+        Some("run") => run(rest),
+        Some("compare") => compare(rest),
+        Some("ab") => ab(rest),
+        Some(c @ ("list" | "calibrate" | "merge")) => {
+            let bin = build(&util::repo_root(), "head")?;
+            let mut cmd = Command::new(bin);
+            cmd.arg(c).args(rest).current_dir(util::repo_root());
+            util::run(&mut cmd)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err("usage: cargo xtask perf scenes <list|run|compare|ab|calibrate|merge> (docs/performance.md)".into()),
+    }
+}
+
+fn run(args: &[String]) -> Result<ExitCode, String> {
+    let a = Args::parse(
+        args,
+        &["tier", "filter", "reps", "rounds", "label", "scale"],
+        &["require-roms"],
+    )?;
+    let root = util::repo_root();
+    let bin = build(&root, "head")?;
+    let tier = a.opt("tier").unwrap_or("quick").to_string();
+    let (rev, dirty) = util::git_state(&root);
+    let rev = rev.map_or_else(|| "norev".into(), |r| r[..r.len().min(10)].to_string());
+    let label = a.opt("label").map_or_else(
+        || format!("{tier}-{rev}{}", if dirty { "-dirty" } else { "" }),
+        str::to_string,
+    );
+    let out = results_dir().join(format!("{label}.json"));
+    let mut c = Command::new(bin);
+    c.arg("run")
+        .args(["--tier", &tier, "--out", &path_str(&out), "--label", &label])
+        .current_dir(&root);
+    for k in ["filter", "reps", "rounds", "scale"] {
+        if let Some(v) = a.opt(k) {
+            c.args([&format!("--{k}"), v]);
+        }
+    }
+    if a.flag("require-roms") {
+        c.arg("--require-roms");
+    }
+    let status = c.status().map_err(|e| e.to_string())?;
+    if out.exists() {
+        std::fs::copy(&out, results_dir().join(format!("latest-{tier}.json")))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(if status.success() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(status.code().unwrap_or(1) as u8)
+    })
+}
+
+/// A result file, or the stored result of a revision (`<tier>-<short>.json`).
+fn resolve(spec: &str, tier: &str) -> Result<PathBuf, String> {
+    let p = PathBuf::from(spec);
+    if p.is_file() {
+        return Ok(p);
+    }
+    let root = util::repo_root();
+    let sha =
+        short(&root, spec).map_err(|_| format!("{spec}: neither a result file nor a revision"))?;
+    for suffix in ["", "-dirty"] {
+        let f = results_dir().join(format!("{tier}-{sha}{suffix}.json"));
+        if f.is_file() {
+            return Ok(f);
+        }
+    }
+    Err(format!(
+        "no stored {tier} result for {spec} ({sha}): run `cargo xtask perf scenes run` on it, or `perf scenes ab`"
+    ))
+}
+
+fn compare(args: &[String]) -> Result<ExitCode, String> {
+    let a = Args::parse(args, &["tier", "floor"], &["md", "fail-on-slower"])?;
+    let tier = a.opt("tier").unwrap_or("quick");
+    let (base, head) = match a.positional.as_slice() {
+        [b] => (
+            resolve(b, tier)?,
+            results_dir().join(format!("latest-{tier}.json")),
+        ),
+        [b, h] => (resolve(b, tier)?, resolve(h, tier)?),
+        _ => return Err("compare takes <base> [<head>]: result files or revisions".into()),
+    };
+    let bin = build(&util::repo_root(), "head")?;
+    let mut c = Command::new(bin);
+    c.arg("compare").arg(&base).arg(&head);
+    if let Some(f) = a.opt("floor") {
+        c.args(["--floor", f]);
+    }
+    for f in ["md", "fail-on-slower"] {
+        if a.flag(f) {
+            c.arg(format!("--{f}"));
+        }
+    }
+    let status = c.status().map_err(|e| e.to_string())?;
+    Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
+}
+
+/// Copy the runner and the catalog of `from` into the checkout `to`, so
+/// that both sides of an A/B run the same harness (the code under test is
+/// each checkout's own).
+fn overlay(from: &Path, to: &Path) -> Result<(), String> {
+    for rel in [
+        "perf/Cargo.toml",
+        "perf/src/scenes",
+        "perf/src/bin/scenes.rs",
+        "perf/src/lib.rs",
+        "perf/scenes",
+    ] {
+        let (src, dst) = (from.join(rel), to.join(rel));
+        if dst.is_dir() {
+            let _ = std::fs::remove_dir_all(&dst);
+        }
+        if let Some(d) = dst.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        if src.is_dir() {
+            util::run(Command::new("cp").arg("-r").arg(&src).arg(&dst))?;
+        } else {
+            std::fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
+        }
+    }
+    // The workspace keeps `perf` as a member: nothing else to register.
+    Ok(())
+}
+
+fn ab(args: &[String]) -> Result<ExitCode, String> {
+    let a = Args::parse(
+        args,
+        &["tier", "filter", "reps", "rounds", "floor", "out"],
+        &["md", "no-overlay"],
+    )?;
+    let root = util::repo_root();
+    let (base_rev, head_rev) = match a.positional.as_slice() {
+        [b] => (b.clone(), None),
+        [b, h] => (b.clone(), Some(h.clone())),
+        _ => return Err("ab takes <base-rev> [<head-rev>] (head: the working tree)".into()),
+    };
+    let tier = a.opt("tier").unwrap_or("quick").to_string();
+    let rounds: usize = a
+        .opt("rounds")
+        .map_or(Ok(3), str::parse)
+        .map_err(|_| "--rounds takes a number")?;
+    let reps = a.opt("reps").unwrap_or("3").to_string();
+    let work = results_dir().join("ab");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+
+    // The checkouts: base and head each in a worktree (head: the working
+    // tree when no revision is given), built into their own binary.
+    let mut worktrees = Vec::new();
+    let overlay_on = !a.flag("no-overlay");
+    let result = (|| -> Result<ExitCode, String> {
+        let sides = [
+            prepare(&root, "base", Some(&base_rev), overlay_on, &mut worktrees)?,
+            prepare(
+                &root,
+                "head",
+                head_rev.as_deref(),
+                overlay_on,
+                &mut worktrees,
+            )?,
+        ];
+        // Rounds alternate the order (A B, B A, A B ...) so that a drift
+        // of the machine over the run falls on both sides alike.
+        let mut files: [Vec<PathBuf>; 2] = [Vec::new(), Vec::new()];
+        for r in 0..rounds {
+            let order = if r % 2 == 0 { [0, 1] } else { [1, 0] };
+            for side in order {
+                let (label, dir, bin) = &sides[side];
+                let out = work.join(format!("{label}-{r}.json"));
+                eprintln!("perf: round {}/{rounds}, {label}", r + 1);
+                let mut c = Command::new(bin);
+                c.arg("run")
+                    .args(["--tier", &tier, "--reps", &reps, "--out", &path_str(&out)])
+                    .args(["--root", &path_str(dir), "--label", &format!("{label}-{r}")])
+                    .arg("--rev")
+                    .arg(short(dir, "HEAD").unwrap_or_default())
+                    .stdout(std::process::Stdio::null())
+                    .current_dir(dir);
+                if let Some(f) = a.opt("filter") {
+                    c.args(["--filter", f]);
+                }
+                // A failed scene does not stop the comparison.
+                let _ = c.status().map_err(|e| e.to_string())?;
+                if out.exists() {
+                    files[side].push(out);
+                }
+            }
+        }
+        let bin = &sides[1].2;
+        let mut merged = Vec::new();
+        for (side, name) in [(0, "base"), (1, "head")] {
+            let out = work.join(format!("{name}.json"));
+            let mut c = Command::new(bin);
+            c.arg("merge")
+                .args(["--out", &path_str(&out)])
+                .args(&files[side]);
+            util::run(&mut c)?;
+            merged.push(out);
+        }
+        // Keep both merged results next to the others, per revision.
+        for (m, (_, dir, _)) in merged.iter().zip(sides.iter()) {
+            let sha = short(dir, "HEAD").unwrap_or_else(|_| "norev".into());
+            let dirty = util::git_state(dir).1;
+            let f = results_dir().join(format!(
+                "{tier}-{sha}{}.json",
+                if dirty { "-dirty" } else { "" }
+            ));
+            let _ = std::fs::copy(m, f);
+        }
+        let mut c = Command::new(bin);
+        c.arg("compare").args(&merged);
+        if let Some(f) = a.opt("floor") {
+            c.args(["--floor", f]);
+        }
+        if a.flag("md") {
+            c.arg("--md");
+        }
+        let status = c.status().map_err(|e| e.to_string())?;
+        Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
+    })();
+    for wt in worktrees {
+        let _ = util::git(&root, &["worktree", "remove", "--force", &path_str(&wt)]);
+    }
+    result
+}
+
+/// One side of an A/B run: its checkout and its binary.
+fn prepare(
+    root: &Path,
+    label: &str,
+    rev: Option<&str>,
+    overlay_on: bool,
+    worktrees: &mut Vec<PathBuf>,
+) -> Result<(String, PathBuf, PathBuf), String> {
+    let dir = match rev {
+        Some(r) => {
+            let sha = util::git(root, &["rev-parse", r])?;
+            let wt = util::perf_dir().join("worktrees").join(&sha[..10]);
+            if wt.exists() {
+                let _ = util::git(root, &["worktree", "remove", "--force", &path_str(&wt)]);
+            }
+            util::git(root, &["worktree", "add", "--detach", &path_str(&wt), &sha])?;
+            worktrees.push(wt.clone());
+            if overlay_on {
+                overlay(root, &wt)?;
+            }
+            wt
+        }
+        None => root.to_path_buf(),
+    };
+    let bin = build(&dir, label)?;
+    Ok((label.to_string(), dir, bin))
+}

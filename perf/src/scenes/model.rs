@@ -47,8 +47,8 @@ impl Ctx {
         scene
             .needs
             .iter()
-            .find(|f| !self.root.join(f).exists())
-            .cloned()
+            .find(|f| !f.exists())
+            .map(|f| display_path(&self.root, f))
     }
 
     pub fn model(&mut self, scene: &Scene) -> Result<Arc<Model>, String> {
@@ -56,7 +56,7 @@ impl Ctx {
         if let Some(m) = self.models.get(&key) {
             return Ok(Arc::clone(m));
         }
-        let m = Arc::new(build_model(&self.root, scene)?);
+        let m = Arc::new(build_model(scene)?);
         self.models.insert(key, Arc::clone(&m));
         Ok(m)
     }
@@ -76,9 +76,23 @@ impl Ctx {
     }
 }
 
-fn build_model(root: &Path, scene: &Scene) -> Result<Model, String> {
+/// A path relative to the repository where possible, `..` folded.
+fn display_path(root: &Path, p: &Path) -> String {
+    let p = p.components().fold(PathBuf::new(), |mut acc, c| {
+        match c {
+            std::path::Component::ParentDir => {
+                acc.pop();
+            }
+            c => acc.push(c),
+        }
+        acc
+    });
+    p.strip_prefix(root).unwrap_or(&p).display().to_string()
+}
+
+fn build_model(scene: &Scene) -> Result<Model, String> {
     let mut ws = match &scene.source {
-        Source::Workspace(folder) => Some(suite::read_workspace(&root.join(folder))?),
+        Source::Workspace(folder) => Some(suite::read_workspace(&scene.base.join(folder))?),
         Source::Demo(id) => {
             let catalog = crate::catalog();
             let demo = catalog.get(id).ok_or_else(|| format!("no demo {id}"))?;
@@ -87,11 +101,9 @@ fn build_model(root: &Path, scene: &Scene) -> Result<Model, String> {
         Source::Gen { .. } => None,
     };
     if !scene.setup.load.is_empty() {
-        let ws = ws
-            .as_mut()
-            .ok_or("setup.load needs a workspace or demo source")?;
+        let ws = ws.as_mut().ok_or("load needs a workspace or demo source")?;
         for l in &scene.setup.load {
-            load_rom(root, ws, l)?;
+            load_rom(&scene.base, ws, l)?;
         }
     }
     let design = match &ws {
@@ -109,7 +121,7 @@ fn load_rom(root: &Path, ws: &mut WorkspaceDocument, spec: &Value) -> Result<(),
     let text = |k: &str| {
         spec.get(k)
             .and_then(Value::as_str)
-            .ok_or_else(|| format!("setup.load needs \"{k}\""))
+            .ok_or_else(|| format!("load needs \"{k}\""))
     };
     let (circuit, part, file) = (text("circuit")?, text("part")?, text("file")?);
     let find = |doc: &mut gate_quest::sim::CircuitDocument| -> Result<bool, String> {

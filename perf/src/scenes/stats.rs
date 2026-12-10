@@ -120,7 +120,7 @@ mod tests {
     fn summary() {
         let s = summarize(&[5.0, 1.0, 3.0, 100.0, 2.0]);
         assert_eq!(s.median, 3.0);
-        assert_eq!((s.min, s.max, s.mad), (1.0, 100.0, 1.0));
+        assert_eq!((s.min, s.max, s.mad), (1.0, 100.0, 2.0));
     }
 
     #[test]

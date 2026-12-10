@@ -1,19 +1,25 @@
-//! The scene format: what a scene file holds and how it is read.
+//! The scene format and the catalog reader.
 //!
-//! A scene file (`perf/scenes/<group>.json`) is
+//! Scenes are the `gatequest-scene` version 1 format of `docs/cli.md`
+//! (name, about, workspace, inputs, press, warmup, measure, runtime, off,
+//! tags, optional), paths relative to the catalog file, plus the
+//! extensions the performance catalog needs (`kind`, `preset`, `sim`,
+//! `gen`, `load`, `reps`, `tier`, ...), documented in `docs/performance.md`
+//! ("Scenes"). A catalog file is
 //!
 //! ```json
-//! { "defaults": { "ticks": 200000, "reps": 7 },
-//!   "scenes": [ { "id": "gallery/cpu16/interp", "source": {"demo": "cpu16"},
-//!                 "measure": "ticks", "backend": "interp" } ] }
+//! { "format": "gatequest-scene", "version": 1,
+//!   "defaults": { "warmup": {"ticks": 200000}, "reps": 5 },
+//!   "scenes": [ { "name": "gallery.cpu16.interp", "workspace": "demo:cpu16",
+//!                 "measure": {"ticks": 1400000}, "runtime": "interp" } ] }
 //! ```
 //!
 //! `defaults` is merged under every scene of the file (objects merge key by
 //! key, anything else is replaced); a scene can also `"use": ["name"]` the
 //! entries of the file's `presets` (merged between the defaults and the
-//! scene), for setups several scenes share. Keys that start with `_` are comments.
-//! An unknown key is an error, so a typo cannot silently measure the wrong
-//! thing. `docs/performance.md` ("Scenes") documents every field.
+//! scene), for setups several scenes share. Keys that start with `_` are
+//! comments. An unknown key is an error, so a typo cannot silently measure
+//! the wrong thing.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -55,18 +61,34 @@ pub enum Source {
     },
 }
 
-/// Changes to the design before it is measured.
+/// A length in ticks, or in frames of a known console.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Span {
+    Ticks(u64),
+    Frames(u64),
+}
+
+/// An input held at 1 for a while: `{"input": "p1_start", "tick": 100000, "ticks": 5000}`
+/// (or `frame` / `frames`). Ticks count from the start of the warm-up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Press {
+    pub input: String,
+    pub at: Span,
+    /// `None`: held to the end.
+    pub len: Option<Span>,
+}
+
+/// Changes to the design and the inputs before and while it is measured.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Setup {
-    /// ROM images: `{"circuit": "cart_nrom", "part": "prg_rom", "file": "nes/roms/other/nestest.nes", "skip": 16, "length": 16384}`.
+    /// ROM images (extension `load`): `{"circuit": "cart_nrom", "part": "prg_rom", "file": "../roms/x.nes", "skip": 16, "length": 16384, "at": 0}`.
     /// The ROM is the node labelled `part` in the circuit named `circuit`
-    /// (every instance of the chip gets the words).
+    /// (every instance of the chip gets the words); `file` is relative
+    /// to the catalog file.
     pub load: Vec<Value>,
     /// Root inputs held from the start.
     pub inputs: Vec<(String, u64)>,
-    /// Root inputs held from the warm-up on (after power-on: a reset
-    /// released, a button pressed).
-    pub after_warm: Vec<(String, u64)>,
+    pub presses: Vec<Press>,
 }
 
 /// Compiler options: a preset and what to switch off.
@@ -146,8 +168,12 @@ impl Measure {
 /// One scene.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
+    /// The scene's `name`, unique over the catalog: `group.what.variant`.
     pub id: String,
+    /// The catalog file's name without the extension.
     pub group: String,
+    /// The folder of the catalog file: paths in the scene start there.
+    pub base: PathBuf,
     pub about: String,
     pub tier: Tier,
     pub source: Source,
@@ -160,7 +186,8 @@ pub struct Scene {
     /// Ticks per repetition in the quick tier (calibrated so a repetition
     /// takes at least ~200 ms; `scenes calibrate` prints the numbers).
     pub ticks: u64,
-    /// Untimed ticks before the first repetition.
+    /// Untimed ticks before the first repetition (a repetition's worth
+    /// at least).
     pub warm: u64,
     /// Repetitions in the quick tier (the median of these is the result).
     pub reps: usize,
@@ -175,25 +202,289 @@ pub struct Scene {
     pub watches: usize,
     /// `edit`: keep the function-match cache between edits.
     pub cache: bool,
-    /// Files that must exist (relative to the repository); a scene whose
-    /// files are missing is skipped with the reason.
-    pub needs: Vec<String>,
+    /// Files that must exist (absolute); a scene whose files are missing
+    /// is skipped with the reason (failed when not `optional`).
+    pub needs: Vec<PathBuf>,
+    /// A missing file skips the scene (`optional`, as in `docs/cli.md`).
+    pub optional: bool,
     /// Which cargo features the scene needs (`jit`).
     pub features: Vec<String>,
-    /// Quick tier: take a repetition's metric from the last N reps only.
     pub tags: Vec<String>,
 }
 
 impl Scene {
-    /// The key of the design this scene starts from (source and setup):
+    /// The key of the design this scene starts from (source and ROMs):
     /// scenes with the same key share it.
     pub fn model_key(&self) -> String {
-        format!("{:?}|{:?}", self.source, self.setup.load)
+        format!("{:?}|{:?}|{:?}", self.base, self.source, self.setup.load)
     }
 
     /// The key of the compiled program (design and compiler options).
     pub fn program_key(&self) -> String {
         format!("{}|{:?}", self.model_key(), self.compile)
+    }
+}
+
+/// Ticks of a frame of a console recognised by the folder name of its
+/// workspace (the CLI recognises consoles by structure).
+pub fn frame_ticks(workspace: &str) -> Option<u64> {
+    let p = Path::new(workspace);
+    let name = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| *n != "workspace" && *n != "manifest.json")
+        .or_else(|| {
+            p.parent()
+                .and_then(Path::file_name)
+                .and_then(|n| n.to_str())
+        })?;
+    match name {
+        "nes" => Some(89_342),
+        "gb" => Some(70_224),
+        _ => None,
+    }
+}
+
+fn span(v: &Value, what: &str, frame: Option<u64>) -> Result<u64, String> {
+    let Some(o) = v.as_object() else {
+        return Err(format!(
+            "{what} takes {{\"ticks\": N}} or {{\"frames\": N}}"
+        ));
+    };
+    if let Some(t) = o.get("ticks").and_then(Value::as_u64) {
+        return Ok(t);
+    }
+    match (o.get("frames").and_then(Value::as_u64), frame) {
+        (Some(f), Some(ft)) => Ok(f * ft),
+        (Some(_), None) => Err(format!(
+            "{what}: frames need a known console (nes, gb); use ticks"
+        )),
+        _ => Err(format!(
+            "{what} takes {{\"ticks\": N}} or {{\"frames\": N}}"
+        )),
+    }
+}
+
+impl Scene {
+    pub fn parse(value: Value, group: &str, base: &Path) -> Result<Vec<Scene>, String> {
+        let id = value
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or("a scene has no \"name\"")?
+            .to_string();
+        if !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return Err(format!(
+                "scene \"{id}\": a name has letters, digits, - _ and ."
+            ));
+        }
+        let what = format!("scene {id}");
+        let mut o = Obj::new(value, &what)?;
+        o.take("name");
+        for unsupported in ["rom", "circuit"] {
+            if o.take(unsupported).is_some() {
+                return Err(format!(
+                    "{what}: \"{unsupported}\" is not supported by the scene runner (use \"load\" to put a ROM into a part)"
+                ));
+            }
+        }
+        let about = o.str("about")?.unwrap_or_default();
+        let tier = match o.str("tier")?.as_deref() {
+            None | Some("quick") => Tier::Quick,
+            Some("full") => Tier::Full,
+            Some("web") => Tier::Web,
+            Some(t) => return Err(format!("{what}: tier \"{t}\" is quick, full or web")),
+        };
+        let workspace = o.str("workspace")?;
+        let source = match (workspace.as_deref(), o.take("gen")) {
+            (Some(w), None) => match w.strip_prefix("demo:") {
+                Some(d) => Source::Demo(d.to_string()),
+                None => Source::Workspace(w.to_string()),
+            },
+            (None, Some(Value::Object(mut g))) => {
+                let kind = g
+                    .shift_remove("kind")
+                    .and_then(|k| k.as_str().map(String::from))
+                    .ok_or(format!("{what}: gen needs a \"kind\""))?;
+                Source::Gen { kind, args: g }
+            }
+            (None, None) => {
+                return Err(format!(
+                    "{what}: needs a \"workspace\" (a path, or demo:<id>) or a \"gen\""
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "{what}: \"workspace\" and \"gen\" exclude each other"
+                ));
+            }
+        };
+        let frame = workspace.as_deref().and_then(frame_ticks);
+        let mut needs: Vec<PathBuf> = o.strings("needs")?.iter().map(|f| base.join(f)).collect();
+        if let Source::Workspace(w) = &source {
+            needs.push(base.join(w));
+        }
+        let load = match o.take("load") {
+            None => Vec::new(),
+            Some(Value::Array(a)) => a,
+            Some(_) => return Err(format!("{what}: \"load\" takes a list")),
+        };
+        for l in &load {
+            if let Some(f) = l.get("file").and_then(Value::as_str) {
+                needs.push(base.join(f));
+            }
+        }
+        let mut presses = Vec::new();
+        if let Some(v) = o.take("press") {
+            let Value::Array(list) = v else {
+                return Err(format!("{what}: \"press\" takes a list"));
+            };
+            for p in list {
+                let mut p = Obj::new(p, &what)?;
+                let input = p
+                    .str("input")?
+                    .ok_or(format!("{what}: a press needs an \"input\""))?;
+                let pick = |p: &mut Obj, t: &str, f: &str| -> Result<Option<Span>, String> {
+                    Ok(match (p.num(t)?, p.num(f)?) {
+                        (Some(n), None) => Some(Span::Ticks(n)),
+                        (None, Some(n)) => Some(Span::Frames(n)),
+                        (None, None) => None,
+                        _ => return Err(format!("{what}: a press gives {t} or {f}, not both")),
+                    })
+                };
+                let at = pick(&mut p, "tick", "frame")?.unwrap_or(Span::Ticks(0));
+                let len = pick(&mut p, "ticks", "frames")?;
+                p.finish()?;
+                presses.push(Press { input, at, len });
+            }
+        }
+        // (Presses in frames are resolved with the frame length of the
+        // scene's console now, so the runner only sees ticks.)
+        let resolve = |s: Span| -> Result<u64, String> {
+            match (s, frame) {
+                (Span::Ticks(t), _) => Ok(t),
+                (Span::Frames(f), Some(ft)) => Ok(f * ft),
+                (Span::Frames(_), None) => Err(format!(
+                    "{what}: frames need a known console (nes, gb); use ticks"
+                )),
+            }
+        };
+        let presses = presses
+            .into_iter()
+            .map(|p| {
+                Ok(Press {
+                    input: p.input,
+                    at: Span::Ticks(resolve(p.at)?),
+                    len: p.len.map(|l| resolve(l).map(Span::Ticks)).transpose()?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let setup = Setup {
+            load,
+            inputs: pairs(o.take("inputs"), "inputs")?,
+            presses,
+        };
+        let preset = o.str("preset")?.unwrap_or_else(|| "default".into());
+        let compile = CompileSpec {
+            preset,
+            off: o.strings("off")?,
+            pack: o.str("pack")?,
+            partitions: o.num("partitions")?.map(|n| n as u8),
+        };
+        let sim = match o.take("sim") {
+            None => Map::new(),
+            Some(Value::Object(m)) => m,
+            Some(_) => return Err(format!("{what}: \"sim\" takes an object")),
+        };
+        let runtime = o.str("runtime")?;
+        let kind = o.str("kind")?;
+        let measure = match kind.as_deref() {
+            None | Some("ticks") => Measure::Ticks,
+            Some("compile") => Measure::Compile,
+            Some("jit_compile") => Measure::JitCompile,
+            Some("first_frame") => Measure::FirstFrame,
+            Some("edit") => Measure::Edit,
+            Some("wave") => Measure::Wave,
+            Some("analyze") => Measure::Analyze,
+            Some("design_of") => Measure::DesignOf,
+            Some(m) => return Err(format!("{what}: unknown kind \"{m}\"")),
+        };
+        let (ticks, warm) = {
+            let ticks = match o.take("measure") {
+                Some(v) => span(&v, &format!("{what}: measure"), frame)?,
+                None => 100_000,
+            };
+            let warm = match o.take("warmup") {
+                Some(v) => span(&v, &format!("{what}: warmup"), frame)?,
+                None => 0,
+            };
+            (ticks, warm)
+        };
+        let reps = o.num("reps")?.unwrap_or(5) as usize;
+        let rep_ms = o.num("rep_ms")?.unwrap_or(250);
+        let stim = o.bool("stim")?.unwrap_or(false);
+        let halt = o.str("halt")?;
+        let watches = o.num("watches")?.unwrap_or(16) as usize;
+        let cache = o.bool("cache")?.unwrap_or(false);
+        let optional = o.bool("optional")?.unwrap_or(false);
+        let tags = o.strings("tags")?;
+        let mut features = o.strings("features")?;
+        o.finish()?;
+        let backends: Vec<(Backend, String)> = match runtime.as_deref() {
+            None | Some("interp") => vec![(Backend::Interp, id.clone())],
+            Some("jit") => vec![(Backend::Jit, id.clone())],
+            Some("local") => vec![(Backend::Local, id.clone())],
+            Some("engine") => vec![(Backend::Engine, id.clone())],
+            Some("both") => vec![
+                (Backend::Interp, format!("{id}@interp")),
+                (Backend::Jit, format!("{id}@jit")),
+            ],
+            Some(r) => {
+                return Err(format!(
+                    "{what}: runtime \"{r}\" is interp, jit, both, local or engine"
+                ));
+            }
+        };
+        if sim.get("jit").and_then(Value::as_bool) == Some(true) || measure == Measure::JitCompile {
+            features.push("jit".into());
+        }
+        let mut out = Vec::new();
+        for (backend, name) in backends {
+            let mut f = features.clone();
+            if backend == Backend::Jit {
+                f.push("jit".into());
+            }
+            f.sort();
+            f.dedup();
+            out.push(Scene {
+                id: name,
+                group: group.to_string(),
+                base: base.to_path_buf(),
+                about: about.clone(),
+                tier,
+                source: source.clone(),
+                setup: setup.clone(),
+                compile: compile.clone(),
+                sim: sim.clone(),
+                backend,
+                measure: measure.clone(),
+                ticks,
+                warm,
+                reps,
+                rep_ms,
+                stim,
+                halt: halt.clone(),
+                watches,
+                cache,
+                needs: needs.clone(),
+                optional,
+                features: f,
+                tags: tags.clone(),
+            });
+        }
+        Ok(out)
     }
 }
 
@@ -291,155 +582,6 @@ pub fn merge(defaults: &Value, scene: &Value) -> Value {
     }
 }
 
-impl Scene {
-    pub fn parse(value: Value, group: &str) -> Result<Scene, String> {
-        let id = value
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or("a scene has no \"id\"")?
-            .to_string();
-        let what = format!("scene {id}");
-        let mut o = Obj::new(value, &what)?;
-        o.take("id");
-        let about = o.str("about")?.unwrap_or_default();
-        let tier = match o.str("tier")?.as_deref() {
-            None | Some("quick") => Tier::Quick,
-            Some("full") => Tier::Full,
-            Some("web") => Tier::Web,
-            Some(t) => return Err(format!("{what}: tier \"{t}\" is quick, full or web")),
-        };
-        let source = {
-            let mut s = Obj::new(
-                o.take("source").ok_or(format!("{what}: no \"source\""))?,
-                &what,
-            )?;
-            let src = if let Some(w) = s.str("workspace")? {
-                Source::Workspace(w)
-            } else if let Some(d) = s.str("demo")? {
-                Source::Demo(d)
-            } else if let Some(k) = s.str("gen")? {
-                let args = match s.take("args") {
-                    Some(Value::Object(m)) => m,
-                    None => Map::new(),
-                    Some(_) => return Err(format!("{what}: source.args takes an object")),
-                };
-                Source::Gen { kind: k, args }
-            } else {
-                return Err(format!("{what}: source needs workspace, demo or gen"));
-            };
-            s.finish()?;
-            src
-        };
-        let mut needs = o.strings("needs")?;
-        let setup = match o.take("setup") {
-            None => Setup::default(),
-            Some(v) => {
-                let mut s = Obj::new(v, &what)?;
-                let load = match s.take("load") {
-                    None => Vec::new(),
-                    Some(Value::Array(a)) => a,
-                    Some(_) => return Err(format!("{what}: setup.load takes a list")),
-                };
-                for l in &load {
-                    if let Some(f) = l.get("file").and_then(Value::as_str) {
-                        needs.push(f.to_string());
-                    }
-                }
-                let setup = Setup {
-                    load,
-                    inputs: pairs(s.take("inputs"), "setup.inputs")?,
-                    after_warm: pairs(s.take("after_warm"), "setup.after_warm")?,
-                };
-                s.finish()?;
-                setup
-            }
-        };
-        let compile = match o.take("compile") {
-            None => CompileSpec::default(),
-            Some(Value::String(p)) => CompileSpec {
-                preset: p,
-                ..Default::default()
-            },
-            Some(v) => {
-                let mut c = Obj::new(v, &what)?;
-                let spec = CompileSpec {
-                    preset: c.str("preset")?.unwrap_or_else(|| "default".into()),
-                    off: c.strings("off")?,
-                    pack: c.str("pack")?,
-                    partitions: c.num("partitions")?.map(|n| n as u8),
-                };
-                c.finish()?;
-                spec
-            }
-        };
-        let sim = match o.take("sim") {
-            None => Map::new(),
-            Some(Value::Object(m)) => m,
-            Some(_) => return Err(format!("{what}: \"sim\" takes an object")),
-        };
-        let backend = match o.str("backend")?.as_deref() {
-            None | Some("interp") => Backend::Interp,
-            Some("jit") => Backend::Jit,
-            Some("local") => Backend::Local,
-            Some("engine") => Backend::Engine,
-            Some(b) => {
-                return Err(format!(
-                    "{what}: backend \"{b}\" is interp, jit, local or engine"
-                ));
-            }
-        };
-        let measure = match o.str("measure")?.as_deref() {
-            None | Some("ticks") => Measure::Ticks,
-            Some("compile") => Measure::Compile,
-            Some("jit_compile") => Measure::JitCompile,
-            Some("first_frame") => Measure::FirstFrame,
-            Some("edit") => Measure::Edit,
-            Some("wave") => Measure::Wave,
-            Some("analyze") => Measure::Analyze,
-            Some("design_of") => Measure::DesignOf,
-            Some(m) => return Err(format!("{what}: unknown measure \"{m}\"")),
-        };
-        let mut features = o.strings("features")?;
-        if backend == Backend::Jit || measure == Measure::JitCompile {
-            features.push("jit".into());
-        }
-        if sim.get("jit").and_then(Value::as_bool) == Some(true) {
-            features.push("jit".into());
-        }
-        features.sort();
-        features.dedup();
-        let scene = Scene {
-            group: group.to_string(),
-            about,
-            tier,
-            source,
-            setup,
-            compile,
-            sim,
-            backend,
-            measure,
-            ticks: o.num("ticks")?.unwrap_or(100_000),
-            warm: o.num("warm")?.unwrap_or(0),
-            reps: o.num("reps")?.unwrap_or(7) as usize,
-            rep_ms: o.num("rep_ms")?.unwrap_or(250),
-            stim: o.bool("stim")?.unwrap_or(false),
-            halt: o.str("halt")?,
-            watches: o.num("watches")?.unwrap_or(16) as usize,
-            cache: o.bool("cache")?.unwrap_or(false),
-            needs: {
-                needs.sort();
-                needs.dedup();
-                needs
-            },
-            features,
-            tags: o.strings("tags")?,
-            id,
-        };
-        o.finish()?;
-        Ok(scene)
-    }
-}
-
 /// Every scene of the files in `dir` (`*.json`, sorted by name), checked:
 /// ids are unique and start with the file's group.
 pub fn load_dir(dir: &Path) -> Result<Vec<Scene>, String> {
@@ -460,6 +602,14 @@ pub fn load_dir(dir: &Path) -> Result<Vec<Scene>, String> {
         let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
         let doc: Value =
             serde_json::from_str(&text).map_err(|e| format!("{}: not JSON: {e}", f.display()))?;
+        if doc.get("format").and_then(Value::as_str) != Some("gatequest-scene")
+            || doc.get("version").and_then(Value::as_u64) != Some(1)
+        {
+            return Err(format!(
+                "{}: not a gatequest-scene version 1 catalog (\"format\" / \"version\")",
+                f.display()
+            ));
+        }
         let defaults = doc.get("defaults").cloned().unwrap_or(Value::Null);
         let list = doc
             .get("scenes")
@@ -483,23 +633,26 @@ pub fn load_dir(dir: &Path) -> Result<Vec<Scene>, String> {
                 o.shift_remove("use");
             }
             let merged = merge(&merged, &s);
-            let scene =
-                Scene::parse(merged, &group).map_err(|e| format!("{}: {e}", f.display()))?;
-            if !scene.id.starts_with(&format!("{group}/")) {
-                return Err(format!(
-                    "{}: scene id \"{}\" must start with \"{group}/\"",
-                    f.display(),
-                    scene.id
-                ));
+            let base = f.parent().unwrap_or(Path::new(".")).to_path_buf();
+            let parsed =
+                Scene::parse(merged, &group, &base).map_err(|e| format!("{}: {e}", f.display()))?;
+            for scene in parsed {
+                if !scene.id.starts_with(&format!("{group}.")) {
+                    return Err(format!(
+                        "{}: scene name \"{}\" must start with \"{group}.\"",
+                        f.display(),
+                        scene.id
+                    ));
+                }
+                if !seen.insert(scene.id.clone()) {
+                    return Err(format!(
+                        "{}: duplicate scene name \"{}\"",
+                        f.display(),
+                        scene.id
+                    ));
+                }
+                scenes.push(scene);
             }
-            if !seen.insert(scene.id.clone()) {
-                return Err(format!(
-                    "{}: duplicate scene id \"{}\"",
-                    f.display(),
-                    scene.id
-                ));
-            }
-            scenes.push(scene);
         }
     }
     Ok(scenes)
@@ -532,28 +685,61 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn parse(v: Value) -> Result<Vec<Scene>, String> {
+        Scene::parse(v, "g", Path::new("/repo/perf/scenes"))
+    }
+
     #[test]
     fn defaults_merge_under_scenes() {
-        let d = json!({"ticks": 5, "sim": {"guard": true, "fuse": true}});
-        let s = json!({"id": "g/x", "source": {"demo": "cpu16"}, "sim": {"guard": false}});
-        let scene = Scene::parse(merge(&d, &s), "g").unwrap();
+        let d = json!({"measure": {"ticks": 5}, "sim": {"guard": true, "fuse": true}});
+        let s = json!({"name": "g.x", "workspace": "demo:cpu16", "sim": {"guard": false}});
+        let scene = parse(merge(&d, &s)).unwrap().remove(0);
         assert_eq!(scene.ticks, 5);
         assert_eq!(scene.sim["guard"], json!(false));
         assert_eq!(scene.sim["fuse"], json!(true));
+        assert_eq!(scene.source, Source::Demo("cpu16".into()));
     }
 
     #[test]
     fn unknown_fields_are_errors() {
-        let s = json!({"id": "g/x", "source": {"demo": "a"}, "tikcs": 5});
-        assert!(Scene::parse(s, "g").unwrap_err().contains("tikcs"));
-        let s = json!({"id": "g/x", "source": {"demo": "a", "foo": 1}});
-        assert!(Scene::parse(s, "g").is_err());
+        let s = json!({"name": "g.x", "workspace": "demo:a", "tikcs": 5});
+        assert!(parse(s).unwrap_err().contains("tikcs"));
+        let s = json!({"name": "g.x", "workspace": "demo:a", "rom": "x.nes"});
+        assert!(parse(s).unwrap_err().contains("rom"));
+    }
+
+    #[test]
+    fn runtime_both_makes_two_scenes() {
+        let s = json!({"name": "g.x", "workspace": "demo:a", "runtime": "both"});
+        let v = parse(s).unwrap();
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].id, "g.x@interp");
+        assert_eq!(v[1].backend, Backend::Jit);
+        assert_eq!(v[1].features, vec!["jit".to_string()]);
+    }
+
+    #[test]
+    fn frames_need_a_console() {
+        let nes =
+            json!({"name": "g.x", "workspace": "../../nes/workspace", "measure": {"frames": 2}});
+        assert_eq!(parse(nes).unwrap()[0].ticks, 2 * 89_342);
+        let other = json!({"name": "g.x", "workspace": "demo:cpu16", "measure": {"frames": 2}});
+        assert!(parse(other).is_err());
+    }
+
+    #[test]
+    fn presses_resolve_to_ticks() {
+        let s = json!({"name": "g.x", "workspace": "../../gb/workspace",
+            "press": [{"input": "start", "frame": 1, "frames": 2}]});
+        let p = &parse(s).unwrap()[0].setup.presses[0];
+        assert_eq!(p.at, Span::Ticks(70_224));
+        assert_eq!(p.len, Some(Span::Ticks(2 * 70_224)));
     }
 
     #[test]
     fn filters() {
-        assert!(matches_filter("nes/nestest/jit", "nestest"));
-        assert!(matches_filter("nes/nestest/jit", "nes/*"));
-        assert!(!matches_filter("gb/x", "nes/*"));
+        assert!(matches_filter("nes.nestest.jit", "nestest"));
+        assert!(matches_filter("nes.nestest.jit", "nes.*"));
+        assert!(!matches_filter("gb.x", "nes.*"));
     }
 }

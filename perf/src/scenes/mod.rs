@@ -68,3 +68,21 @@ pub fn run_scenes(
     }
     results
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The committed catalog parses, names are unique, and it is as big
+    /// as the docs say.
+    #[test]
+    fn the_catalog_parses() {
+        let scenes = spec::load_dir(&catalog_dir(&repo_root())).expect("catalog");
+        assert!(scenes.len() >= 40, "{} scenes", scenes.len());
+        let quick = spec::select(&scenes, spec::Tier::Quick, &[]);
+        assert!(quick.len() >= 40, "{} quick scenes", quick.len());
+        for s in &scenes {
+            assert!(s.reps >= 1 && s.ticks >= 1, "{}", s.id);
+        }
+    }
+}

@@ -36,6 +36,7 @@ usage: scenes <command> [options]
       --label L --rev R name the result (R defaults to `git rev-parse --short HEAD`)
       --require-roms    fail if a scene was skipped for a missing file
       --json            print the JSON instead of the table
+  --root DIR            (any command) use that checkout's perf/scenes and workspaces
   compare BASE HEAD [--floor PCT] [--md] [--fail-on-slower]
   merge --out FILE A B ...                      concatenate the repetitions of result files
   calibrate [--filter F] [--target-ms N]        suggest `ticks` so a repetition takes N ms
@@ -105,10 +106,16 @@ impl Args {
     }
 }
 
-fn git(args: &[&str]) -> Option<String> {
+/// `--root DIR` (a checkout whose `perf/scenes` and workspaces to use),
+/// or the checkout this binary was built in.
+fn root_of(a: &Args) -> PathBuf {
+    a.get("root").map_or_else(repo_root, PathBuf::from)
+}
+
+fn git(root: &std::path::Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .args(args)
-        .current_dir(repo_root())
+        .current_dir(root)
         .output()
         .ok()?;
     out.status
@@ -158,7 +165,7 @@ fn main() -> ExitCode {
 
 fn list(args: &[String]) -> Result<ExitCode, String> {
     let a = Args::parse(args, &[])?;
-    let scenes = spec::load_dir(&catalog_dir(&repo_root()))?;
+    let scenes = spec::load_dir(&catalog_dir(&root_of(&a)))?;
     let tier = a.tier()?;
     let sel = spec::select(&scenes, tier, &a.filter());
     for s in &sel {
@@ -177,7 +184,7 @@ fn list(args: &[String]) -> Result<ExitCode, String> {
 
 fn run(args: &[String]) -> Result<ExitCode, String> {
     let a = Args::parse(args, &["require-roms", "json"])?;
-    let root = repo_root();
+    let root = root_of(&a);
     let scenes = spec::load_dir(&catalog_dir(&root))?;
     let tier = a.tier()?;
     let sel = spec::select(&scenes, tier, &a.filter());
@@ -193,6 +200,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     }
     params.reps = a.num::<usize>("reps")?;
     let rounds = a.num::<usize>("rounds")?.unwrap_or(1).max(1);
+    let ctx_root = root.clone();
     let mut ctx = Ctx::new(root);
     let start = Instant::now();
     let json = a.flag("json");
@@ -218,10 +226,13 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     let rev = a
         .get("rev")
         .map(String::from)
-        .or_else(|| git(&["rev-parse", "--short=10", "HEAD"]))
+        .or_else(|| git(&ctx_root, &["rev-parse", "--short=10", "HEAD"]))
         .unwrap_or_default();
-    let dirty =
-        git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
+    let dirty = git(
+        &ctx_root,
+        &["status", "--porcelain", "--untracked-files=no"],
+    )
+    .is_some_and(|s| !s.is_empty());
     let info = RunInfo {
         label: a
             .get("label")
@@ -315,7 +326,7 @@ fn merge(args: &[String]) -> Result<ExitCode, String> {
 /// make one repetition take `--target-ms`.
 fn calibrate(args: &[String]) -> Result<ExitCode, String> {
     let a = Args::parse(args, &[])?;
-    let root = repo_root();
+    let root = root_of(&a);
     let scenes = spec::load_dir(&catalog_dir(&root))?;
     let target = a.num::<f64>("target-ms")?.unwrap_or(250.0);
     let sel = spec::select(&scenes, Tier::Full, &a.filter());

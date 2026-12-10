@@ -1,23 +1,20 @@
 {
+  "format": "gatequest-scene",
+  "version": 1,
   "_comment": "The Game Boy console (gb/workspace): Libbet (committed cartridge), idle and playing, and a blargg test ROM (`sh perf/roms.sh`).",
-  "defaults": {
-    "source": {"workspace": "gb/workspace"},
-    "measure": "ticks", "backend": "interp",
-    "ticks": 1000000, "warm": 200000, "reps": 5
-  },
+  "defaults": {"optional": true, "workspace": "../../gb/workspace", "runtime": "interp", "measure": {"ticks": 1000000}, "warmup": {"ticks": 200000}, "reps": 5},
   "presets": {
-    "blargg": {"setup": {"load": [
-      {"circuit": "cart_rom", "part": "rom", "file": "gb/roms/blargg/cpu_instrs-01-special.gb", "length": 32768, "at": 0}]}}
+    "blargg": {"load": [{"circuit": "cart_rom", "part": "rom", "file": "../../gb/roms/blargg/cpu_instrs-01-special.gb", "length": 32768, "at": 0}]}
   },
   "scenes": [
-    {"id": "gb/libbet/interp", "about": "Libbet title screen, interpreter", "ticks": 120000},
-    {"id": "gb/libbet/jit", "about": "Libbet on the JIT", "backend": "jit", "ticks": 510000},
-    {"id": "gb/libbet/playing", "about": "Libbet with Start held after the title (menus, sprites, window)", "backend": "jit", "setup": {"after_warm": {"start": 1}}, "ticks": 510000},
-    {"id": "gb/libbet/jit-noguard", "about": "JIT without guards", "backend": "jit", "sim": {"guard": false}, "tier": "full", "ticks": 350000},
-    {"id": "gb/blargg_special/interp", "about": "blargg cpu_instrs 01-special: a CPU test ROM, interpreter", "use": ["blargg"], "ticks": 130000},
-    {"id": "gb/blargg_special/jit", "about": "blargg 01-special on the JIT", "use": ["blargg"], "backend": "jit", "ticks": 520000},
-    {"id": "gb/engine/jit-spec", "about": "Libbet on the threaded engine with tiered JIT and specialization", "backend": "engine", "sim": {"jit": true, "spec": "interactive"}, "warm": 2500, "rep_ms": 400, "tier": "full"},
-    {"id": "gb/compile/default", "about": "full compile of the console", "measure": "compile", "reps": 3},
-    {"id": "gb/jit_compile", "about": "Cranelift compile of the console", "measure": "jit_compile", "reps": 3}
+    {"name": "gb.libbet.interp", "about": "Libbet title screen, interpreter", "measure": {"ticks": 120000}},
+    {"name": "gb.libbet.jit", "about": "Libbet on the JIT", "runtime": "jit", "measure": {"ticks": 510000}},
+    {"name": "gb.libbet.playing", "about": "Libbet with Start held after the title (menus, sprites, window)", "press": [{"input": "start", "tick": 1000000}], "warmup": {"ticks": 1000000}, "runtime": "jit", "measure": {"ticks": 510000}},
+    {"name": "gb.libbet.jit-noguard", "about": "JIT without guards", "tier": "full", "sim": {"guard": false}, "runtime": "jit", "measure": {"ticks": 350000}},
+    {"name": "gb.blargg_special.interp", "about": "blargg cpu_instrs 01-special: a CPU test ROM, interpreter", "use": ["blargg"], "measure": {"ticks": 130000}},
+    {"name": "gb.blargg_special.jit", "about": "blargg 01-special on the JIT", "use": ["blargg"], "runtime": "jit", "measure": {"ticks": 520000}},
+    {"name": "gb.engine.jit-spec", "about": "Libbet on the threaded engine with tiered JIT and specialization", "tier": "full", "sim": {"jit": true, "spec": "interactive"}, "runtime": "engine", "warmup": {"ticks": 2500}, "rep_ms": 400},
+    {"name": "gb.compile.default", "about": "full compile of the console", "kind": "compile", "reps": 3},
+    {"name": "gb.jit_compile", "about": "Cranelift compile of the console", "kind": "jit_compile", "reps": 3}
   ]
 }

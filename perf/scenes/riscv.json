@@ -1,22 +1,20 @@
 {
+  "format": "gatequest-scene",
+  "version": 1,
   "_comment": "The RISC-V computer (riscv/workspace): the committed program (snake), plasma and tune built by riscv/sw/build.sh (`sh perf/roms.sh`).",
-  "defaults": {
-    "source": {"workspace": "riscv/workspace"},
-    "measure": "ticks", "backend": "interp",
-    "ticks": 2000000, "warm": 100000, "reps": 5
-  },
+  "defaults": {"optional": true, "workspace": "../../riscv/workspace", "runtime": "interp", "measure": {"ticks": 2000000}, "warmup": {"ticks": 100000}, "reps": 5},
   "presets": {
-    "plasma": {"setup": {"load": [{"circuit": "rom_port", "part": "rom", "file": "riscv/sw/build/plasma.bin", "at": 0}]}},
-    "tune": {"setup": {"load": [{"circuit": "rom_port", "part": "rom", "file": "riscv/sw/build/tune.bin", "at": 0}]}}
+    "plasma": {"load": [{"circuit": "rom_port", "part": "rom", "file": "../../riscv/sw/build/plasma.bin", "at": 0}]},
+    "tune": {"load": [{"circuit": "rom_port", "part": "rom", "file": "../../riscv/sw/build/tune.bin", "at": 0}]}
   },
   "scenes": [
-    {"id": "riscv/snake/interp", "about": "the committed program (snake, waiting for input), interpreter", "ticks": 320000},
-    {"id": "riscv/snake/jit", "about": "snake on the JIT", "backend": "jit", "ticks": 4900000},
-    {"id": "riscv/plasma/interp", "about": "plasma: a framebuffer effect, store-heavy, interpreter", "use": ["plasma"], "ticks": 330000},
-    {"id": "riscv/plasma/jit", "about": "plasma on the JIT", "use": ["plasma"], "backend": "jit", "ticks": 5000000},
-    {"id": "riscv/tune/interp", "about": "tune: the speaker program, interpreter", "use": ["tune"], "ticks": 320000},
-    {"id": "riscv/tune/jit", "about": "tune on the JIT", "use": ["tune"], "backend": "jit", "ticks": 5200000},
-    {"id": "riscv/compile/default", "about": "full compile of the computer", "measure": "compile", "reps": 5},
-    {"id": "riscv/jit_compile", "about": "Cranelift compile of the computer", "measure": "jit_compile", "reps": 5}
+    {"name": "riscv.snake.interp", "about": "the committed program (snake, waiting for input), interpreter", "measure": {"ticks": 320000}},
+    {"name": "riscv.snake.jit", "about": "snake on the JIT", "runtime": "jit", "measure": {"ticks": 4900000}},
+    {"name": "riscv.plasma.interp", "about": "plasma: a framebuffer effect, store-heavy, interpreter", "use": ["plasma"], "measure": {"ticks": 330000}},
+    {"name": "riscv.plasma.jit", "about": "plasma on the JIT", "use": ["plasma"], "runtime": "jit", "measure": {"ticks": 5000000}},
+    {"name": "riscv.tune.interp", "about": "tune: the speaker program, interpreter", "use": ["tune"], "measure": {"ticks": 320000}},
+    {"name": "riscv.tune.jit", "about": "tune on the JIT", "use": ["tune"], "runtime": "jit", "measure": {"ticks": 5200000}},
+    {"name": "riscv.compile.default", "about": "full compile of the computer", "kind": "compile", "reps": 5},
+    {"name": "riscv.jit_compile", "about": "Cranelift compile of the computer", "kind": "jit_compile", "reps": 5}
   ]
 }

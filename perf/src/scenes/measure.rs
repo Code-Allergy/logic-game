@@ -98,9 +98,12 @@ impl Params {
 
 pub fn run(ctx: &mut Ctx, scene: &Scene, params: Params) -> Result<Outcome, Fail> {
     if let Some(f) = ctx.missing(scene) {
-        return Err(Fail::Skip(format!(
-            "{f} is missing (see `scenes roms` in docs/performance.md)"
-        )));
+        let why = format!("{f} is missing (`sh perf/roms.sh` fetches the test ROMs)");
+        return Err(if scene.optional {
+            Fail::Skip(why)
+        } else {
+            Fail::Error(why)
+        });
     }
     for f in &scene.features {
         if f == "jit" && !cfg!(feature = "jit") {
@@ -195,44 +198,108 @@ impl Halt {
     }
 }
 
-fn advance(sim: &mut Sim, n: u64, stim: &mut Option<Stim>, halt: &mut Option<Halt>) {
-    if let Some(s) = stim {
-        for _ in 0..n {
-            s.tick(sim);
+/// The presses of a scene as (tick, input name, value) events, in order:
+/// 1 at the press, 0 when it ends.
+fn press_events(scene: &Scene) -> Vec<(u64, String, u64)> {
+    use crate::scenes::spec::Span;
+    let mut ev = Vec::new();
+    for p in &scene.setup.presses {
+        let Span::Ticks(at) = p.at else { continue };
+        ev.push((at, p.input.clone(), 1));
+        if let Some(Span::Ticks(len)) = p.len {
+            ev.push((at + len, p.input.clone(), 0));
         }
-        return;
     }
-    match halt {
-        None => sim.run(n),
-        Some(h) => {
-            let mut left = n;
-            while left > 0 {
-                let c = left.min(h.len - h.since);
-                sim.run(c);
-                left -= c;
-                h.since += c;
-                if h.since >= h.len {
-                    sim.reset();
-                    h.since = 0;
+    ev.sort_by_key(|e| e.0);
+    ev
+}
+
+/// Advances a `Sim`: batches, random inputs, restarts at a halt, and the
+/// scene's presses at their ticks (counted from the start of the sim).
+struct Driver {
+    stim: Option<Stim>,
+    halt: Option<Halt>,
+    events: Vec<(u64, usize, u64)>,
+    next: usize,
+    at: u64,
+}
+
+impl Driver {
+    fn new(sim: &mut Sim, p: &Program, scene: &Scene) -> Result<Driver, String> {
+        for (name, v) in &scene.setup.inputs {
+            check_input(p, name)?;
+            sim.set(name, *v);
+        }
+        let mut events = Vec::new();
+        for (tick, name, v) in press_events(scene) {
+            let port = check_input(p, &name)?;
+            events.push((tick, port, v));
+        }
+        let halt = match &scene.halt {
+            Some(h) => Some(Halt::measure(sim, h)?),
+            None => None,
+        };
+        Ok(Driver {
+            stim: scene.stim.then(|| Stim::new(p)),
+            halt,
+            events,
+            next: 0,
+            at: 0,
+        })
+    }
+
+    fn advance(&mut self, sim: &mut Sim, n: u64) {
+        let mut left = n;
+        while left > 0 {
+            let mut chunk = left;
+            while let Some(&(t, port, v)) = self.events.get(self.next) {
+                if t <= self.at {
+                    sim.set_input(port, v);
+                    self.next += 1;
+                } else {
+                    chunk = chunk.min(t - self.at);
+                    break;
+                }
+            }
+            self.run(sim, chunk);
+            self.at += chunk;
+            left -= chunk;
+        }
+    }
+
+    fn run(&mut self, sim: &mut Sim, n: u64) {
+        if let Some(s) = &mut self.stim {
+            for _ in 0..n {
+                s.tick(sim);
+            }
+            return;
+        }
+        match &mut self.halt {
+            None => sim.run(n),
+            Some(h) => {
+                let mut left = n;
+                while left > 0 {
+                    let c = left.min(h.len - h.since);
+                    sim.run(c);
+                    left -= c;
+                    h.since += c;
+                    if h.since >= h.len {
+                        sim.reset();
+                        h.since = 0;
+                    }
                 }
             }
         }
     }
 }
 
-fn set_inputs(sim: &mut Sim, p: &Program, inputs: &[(String, u64)]) -> Result<(), String> {
-    for (name, v) in inputs {
-        if !p
-            .ports
-            .inputs
-            .iter()
-            .any(|x| x.name.as_deref() == Some(name))
-        {
-            return Err(format!("no root input \"{name}\""));
-        }
-        sim.set(name, *v);
-    }
-    Ok(())
+/// The port index of a root input.
+fn check_input(p: &Program, name: &str) -> Result<usize, String> {
+    p.ports
+        .inputs
+        .iter()
+        .position(|x| x.name.as_deref() == Some(name))
+        .ok_or_else(|| format!("no root input \"{name}\""))
 }
 
 fn sim_options(scene: &Scene) -> Result<SimOptions, String> {
@@ -257,22 +324,16 @@ fn ticks(ctx: &mut Ctx, scene: &Scene, params: Params) -> Result<Outcome, Fail> 
     if so.jit && !sim.jit_active() {
         notes.push("the JIT did not take over: the interpreter ran".into());
     }
-    set_inputs(&mut sim, &program, &scene.setup.inputs)?;
-    let mut stim = scene.stim.then(|| Stim::new(&program));
-    let mut halt = match &scene.halt {
-        Some(h) => Some(Halt::measure(&mut sim, h)?),
-        None => None,
-    };
+    let mut driver = Driver::new(&mut sim, &program, scene)?;
     let n = params.ticks(scene);
     // Warm up for at least one repetition: the first seconds of a JIT or
     // a plan are not what a scene measures.
-    advance(&mut sim, scene.warm.max(n), &mut stim, &mut halt);
-    set_inputs(&mut sim, &program, &scene.setup.after_warm)?;
+    driver.advance(&mut sim, scene.warm.max(n));
     let mut samples = Vec::new();
     let mut rep_ms = Vec::new();
     for _ in 0..params.reps(scene) {
         let t = Instant::now();
-        advance(&mut sim, n, &mut stim, &mut halt);
+        driver.advance(&mut sim, n);
         let dt = t.elapsed();
         samples.push(n as f64 / dt.as_secs_f64());
         rep_ms.push(ms(dt));
@@ -354,19 +415,25 @@ fn engine_local(
     for (name, v) in &scene.setup.inputs {
         e.core.set_input(root_input(&model.design, name)?, *v);
     }
+    let mut events = press_events(scene)
+        .into_iter()
+        .map(|(t, name, v)| Ok((t, root_input(&model.design, &name)?, v)))
+        .collect::<Result<Vec<_>, String>>()?
+        .into_iter()
+        .peekable();
     e.core.set_watches(root_nets(&model.design, watches));
     let origin = Instant::now();
     let clock = move || origin.elapsed();
-    let step = |e: &mut LocalEngine, budget: Duration| {
+    let mut step = |e: &mut LocalEngine, budget: Duration| {
         let end = Instant::now() + budget;
         while Instant::now() < end {
             e.run_frame(Duration::from_millis(16), &clock);
+            while let Some((_, node, v)) = events.next_if(|ev| ev.0 <= e.core.tick_count()) {
+                e.core.set_input(node, v);
+            }
         }
     };
     step(&mut e, Duration::from_millis(100 + scene.warm / 1000));
-    for (name, v) in &scene.setup.after_warm {
-        e.core.set_input(root_input(&model.design, name)?, *v);
-    }
     let rep = params.rep_time(scene);
     let mut samples = Vec::new();
     for _ in 0..params.reps(scene) {
@@ -409,13 +476,19 @@ fn engine_threaded(ctx: &mut Ctx, scene: &Scene, params: Params) -> Result<Outco
     // Warm up: the tiered code and the plans arrive while it runs.
     let warm = Duration::from_millis(scene.warm.max(500));
     std::thread::sleep(warm);
-    for (name, v) in &scene.setup.after_warm {
-        e.set_input(root_input(&model.design, name)?, *v);
-    }
+    let mut events = press_events(scene)
+        .into_iter()
+        .map(|(t, name, v)| Ok((t, root_input(&model.design, &name)?, v)))
+        .collect::<Result<Vec<_>, String>>()?
+        .into_iter()
+        .peekable();
     let rep = params.rep_time(scene);
     let mut samples = Vec::new();
     for _ in 0..params.reps(scene) {
         e.sync();
+        while let Some((_, node, v)) = events.next_if(|ev| ev.0 <= e.tick_count()) {
+            e.set_input(node, v);
+        }
         let t0 = e.tick_count();
         let t = Instant::now();
         std::thread::sleep(rep);
