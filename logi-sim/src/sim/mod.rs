@@ -1528,6 +1528,14 @@ impl Sim {
 
     /// The fallback's measurement of a `run` of `ticks` ticks.
     #[cfg(feature = "jit")]
+    #[cfg_attr(
+        all(target_arch = "wasm32", not(test)),
+        expect(
+            unreachable_code,
+            unused_variables,
+            reason = "wasm32 has no Mark (no wall clock, no fallback), so this is never reached"
+        )
+    )]
     fn fallback_record(&mut self, (mode, mark): (spec::Mode, Mark), ticks: u64) {
         let nanos = match mark {
             #[cfg(not(target_arch = "wasm32"))]
