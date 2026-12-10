@@ -57,8 +57,18 @@ pub fn main(rest: &[String], json: bool) -> ExitCode {
     }
 }
 
-/// Run round `r` of a side into the result file given.
-type RunRound<'a> = Box<dyn FnMut(usize, &Path) -> Result<(), String> + 'a>;
+/// Run round `r` of a side into the result file given: `Ok(true)` when the
+/// run exited successfully, `Ok(false)` when it exited with a failure (a
+/// scene failed, or a ROM is missing with `--require-roms`).
+type RunRound<'a> = Box<dyn FnMut(usize, &Path) -> Result<bool, String> + 'a>;
+
+/// What the rounds of an A/B gave: each side's result files, and the
+/// rounds that wrote a result but exited with a failure.
+#[derive(Debug)]
+struct Rounds {
+    files: [Vec<String>; 2],
+    failures: Vec<String>,
+}
 
 /// One side of an A/B: its name, and how to run one round of it into a
 /// result file.
@@ -72,12 +82,9 @@ struct Side<'a> {
 /// (an error, or no result written) has that round recorded as failed and
 /// the comparison goes on, as `cargo xtask perf scenes ab` does; a side
 /// with no round at all is an error. Returns each side's result files.
-fn ab_rounds(
-    sides: &mut [Side; 2],
-    rounds: usize,
-    work: &Path,
-) -> Result<[Vec<String>; 2], String> {
+fn ab_rounds(sides: &mut [Side; 2], rounds: usize, work: &Path) -> Result<Rounds, String> {
     let mut files: [Vec<String>; 2] = [Vec::new(), Vec::new()];
+    let mut failures = Vec::new();
     let mut failed: [Vec<String>; 2] = [Vec::new(), Vec::new()];
     for r in 0..rounds {
         let order = if r % 2 == 0 { [0, 1] } else { [1, 0] };
@@ -86,8 +93,18 @@ fn ab_rounds(
             let out = work.join(format!("{}-{r}.json", s.label));
             eprintln!("bench: round {}/{rounds}, {}", r + 1, s.label);
             match (s.run)(r, &out) {
-                Ok(()) if out.exists() => files[side].push(out.display().to_string()),
-                Ok(()) => failed[side].push(format!("round {}: wrote no result", r + 1)),
+                Ok(ok) if out.exists() => {
+                    files[side].push(out.display().to_string());
+                    if !ok {
+                        failures.push(format!(
+                            "{} round {}: a scene failed (or, with --require-roms, a file is \
+                             missing)",
+                            s.label,
+                            r + 1
+                        ));
+                    }
+                }
+                Ok(_) => failed[side].push(format!("round {}: wrote no result", r + 1)),
                 Err(e) => failed[side].push(format!("round {}: {e}", r + 1)),
             }
             if let Some(f) = failed[side].last().filter(|_| !out.exists()) {
@@ -112,15 +129,27 @@ fn ab_rounds(
             );
         }
     }
-    Ok(files)
+    Ok(Rounds { files, failures })
+}
+
+/// The exit code of an A/B: the comparison's, or a failure when a round
+/// failed a check although it wrote a result.
+fn final_code(compared: ExitCode, failures: &[String]) -> ExitCode {
+    if failures.is_empty() || compared != ExitCode::SUCCESS {
+        return compared;
+    }
+    for f in failures {
+        eprintln!("bench: {f}");
+    }
+    ExitCode::from(1)
 }
 
 /// Whether `bin` is a `gatequest` with the shared scene runner: its `bench
 /// list` with a filter that matches nothing succeeds. An older one reads
 /// `list` as a scene name and fails.
-fn has_runner(bin: &Path) -> Result<(), String> {
+fn has_runner(bin: &Path, opts: &[String]) -> Result<(), String> {
     let out = Command::new(bin)
-        .args(["bench", "list", "--filter", "no-scene-is-called-this"])
+        .args(probe_args(opts))
         .output()
         .map_err(|e| format!("{}: {e}", bin.display()))?;
     if out.status.success() {
@@ -134,6 +163,20 @@ fn has_runner(bin: &Path) -> Result<(), String> {
         bin.display(),
         said.lines().next().unwrap_or("").trim()
     ))
+}
+
+/// The probe's arguments: a `bench list` that matches no scene, in the
+/// checkout the runs will read (`--root`, from the run options).
+fn probe_args(opts: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = ["bench", "list", "--filter", "no-scene-is-called-this"]
+        .map(String::from)
+        .to_vec();
+    if let Some(i) = opts.iter().position(|a| a == "--root")
+        && let Some(root) = opts.get(i + 1)
+    {
+        args.extend(["--root".to_string(), root.clone()]);
+    }
+    args
 }
 
 /// `--ab B`: rounds alternate between this binary and B (A B, B A, ...),
@@ -193,13 +236,13 @@ fn ab(rest: &[String], at: usize, json: bool) -> Result<ExitCode, String> {
                 .to_string(),
         );
     }
-    has_runner(&other)?;
+    has_runner(&other, &opts)?;
     let this = std::env::current_exe().map_err(|e| e.to_string())?;
     let work = std::env::temp_dir().join(format!("gatequest-ab-{}", std::process::id()));
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
     let child = |bin: PathBuf, label: &'static str| {
         let opts = opts.clone();
-        move |r: usize, out: &Path| -> Result<(), String> {
+        move |r: usize, out: &Path| -> Result<bool, String> {
             Command::new(&bin)
                 .args(["bench", "run"])
                 .args(&opts)
@@ -208,7 +251,7 @@ fn ab(rest: &[String], at: usize, json: bool) -> Result<ExitCode, String> {
                 .arg(out)
                 .stdout(Stdio::null())
                 .status()
-                .map(|_| ())
+                .map(|status| status.success())
                 .map_err(|e| format!("{}: {e}", bin.display()))
         }
     };
@@ -222,8 +265,10 @@ fn ab(rest: &[String], at: usize, json: bool) -> Result<ExitCode, String> {
             run: Box::new(child(other.clone(), "base")),
         },
     ];
-    let result = ab_rounds(&mut sides, rounds, &work)
-        .and_then(|files| compare_sides(&files, &work, json, &other, &compare_opts));
+    let result = ab_rounds(&mut sides, rounds, &work).and_then(|r| {
+        compare_sides(&r.files, &work, json, &other, &compare_opts)
+            .map(|code| final_code(code, &r.failures))
+    });
     // Whatever happened, the round files go.
     let _ = std::fs::remove_dir_all(&work);
     result
@@ -296,7 +341,7 @@ mod tests {
     }
 
     /// A result file of the real runner: one tiny scene.
-    fn result(out: &Path) -> Result<(), String> {
+    fn result(out: &Path) -> Result<bool, String> {
         let args = s(&[
             "run",
             "--filter",
@@ -309,7 +354,7 @@ mod tests {
             &out.display().to_string(),
         ]);
         match cli::main(&args) {
-            ExitCode::SUCCESS => Ok(()),
+            ExitCode::SUCCESS => Ok(true),
             _ => Err("the run failed".into()),
         }
     }
@@ -330,17 +375,18 @@ mod tests {
                 label: "base",
                 // Round 0 writes nothing, round 1 fails, round 2 works.
                 run: Box::new(|r, out: &Path| match r {
-                    0 => Ok(()),
+                    0 => Ok(true),
                     1 => Err("crashed".into()),
                     _ => result(out),
                 }),
             },
         ];
-        let files = ab_rounds(&mut sides, 3, &work).expect("one round of base is enough");
-        assert_eq!(files[0].len(), 3);
-        assert_eq!(files[1].len(), 1);
-        let code = compare_sides(&files, &work, false, Path::new("base"), &[]).expect("compares");
-        assert_eq!(code, ExitCode::SUCCESS);
+        let r = ab_rounds(&mut sides, 3, &work).expect("one round of base is enough");
+        assert_eq!(r.files[0].len(), 3);
+        assert_eq!(r.files[1].len(), 1);
+        assert!(r.failures.is_empty());
+        let code = compare_sides(&r.files, &work, false, Path::new("base"), &[]).expect("compares");
+        assert_eq!(final_code(code, &r.failures), ExitCode::SUCCESS);
 
         let mut sides = [
             Side {
@@ -360,6 +406,49 @@ mod tests {
         std::fs::remove_dir_all(&work).unwrap();
     }
 
+    /// A round that wrote its result but exited with a failure (a missing
+    /// ROM with --require-roms) does not stop the rounds, and fails the
+    /// comparison at the end.
+    #[test]
+    fn a_failed_check_in_a_round_fails_the_comparison() {
+        let work = std::env::temp_dir().join(format!("gq-ab-check-{}", std::process::id()));
+        std::fs::create_dir_all(&work).unwrap();
+        let mut sides = [
+            Side {
+                label: "head",
+                run: Box::new(|_, out: &Path| result(out)),
+            },
+            Side {
+                label: "base",
+                run: Box::new(|_, out: &Path| result(out).map(|_| false)),
+            },
+        ];
+        let r = ab_rounds(&mut sides, 2, &work).expect("every round wrote a result");
+        assert_eq!((r.files[0].len(), r.files[1].len()), (2, 2));
+        assert_eq!(r.failures.len(), 2, "{:?}", r.failures);
+        assert!(r.failures[0].contains("base round"));
+        let code = compare_sides(&r.files, &work, false, Path::new("base"), &[]).expect("compares");
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(final_code(code, &r.failures), ExitCode::from(1));
+        std::fs::remove_dir_all(&work).unwrap();
+    }
+
+    /// The probe reads the checkout the runs will read.
+    #[test]
+    fn the_probe_passes_the_root() {
+        let args = probe_args(&s(&["--filter", "nes", "--root", "/some/checkout"]));
+        assert_eq!(&args[..2], &s(&["bench", "list"])[..]);
+        assert!(
+            args.ends_with(&s(&["--root", "/some/checkout"])),
+            "{args:?}"
+        );
+        assert!(
+            !probe_args(&s(&["--filter", "nes"]))
+                .iter()
+                .any(|a| a == "--root")
+        );
+    }
+
     /// Options that --ab sets itself are refused, before anything runs.
     #[test]
     fn ab_refuses_out_and_label() {
@@ -372,7 +461,7 @@ mod tests {
     /// Something that is not a gatequest with the runner is named as such.
     #[test]
     fn an_older_binary_is_recognised() {
-        let e = has_runner(Path::new("/bin/false")).unwrap_err();
+        let e = has_runner(Path::new("/bin/false"), &[]).unwrap_err();
         assert!(e.contains("cargo xtask perf scenes ab"), "{e}");
     }
 }
