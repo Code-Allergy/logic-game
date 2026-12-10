@@ -214,6 +214,27 @@ fn press_events(scene: &Scene) -> Vec<(u64, String, u64)> {
     ev
 }
 
+/// The presses of a scene for a backend that runs by frames or by wall
+/// time (`local`, `wave`, `engine`), which sets inputs only between its
+/// runs: a press held from its tick on lands at the first boundary at or
+/// after it, but a press with a release could start and end in one run,
+/// with nothing simulated in between, so it is refused rather than
+/// silently dropped.
+fn held_presses(scene: &Scene, design: &Design) -> Result<Vec<(u64, NodeId, u64)>, Fail> {
+    if let Some(p) = scene.setup.presses.iter().find(|p| p.len.is_some()) {
+        return Err(Fail::Error(format!(
+            "press of \"{}\" with a length: this runtime sets inputs between frames, not \
+             at a tick; hold it (no length) or use the interp or jit runtime",
+            p.input
+        )));
+    }
+    press_events(scene)
+        .into_iter()
+        .map(|(t, name, v)| Ok((t, root_input(design, &name)?, v)))
+        .collect::<Result<Vec<_>, String>>()
+        .map_err(Fail::from)
+}
+
 /// Advances a `Sim`: batches, random inputs, restarts at a halt, and the
 /// scene's presses at their ticks (counted from the start of the sim).
 struct Driver {
@@ -418,22 +439,19 @@ fn engine_local(
     for (name, v) in &scene.setup.inputs {
         e.core.set_input(root_input(&model.design, name)?, *v);
     }
-    let mut events = press_events(scene)
-        .into_iter()
-        .map(|(t, name, v)| Ok((t, root_input(&model.design, &name)?, v)))
-        .collect::<Result<Vec<_>, String>>()?
-        .into_iter()
-        .peekable();
+    let mut events = held_presses(scene, &model.design)?.into_iter().peekable();
     e.core.set_watches(root_nets(&model.design, watches));
     let origin = Instant::now();
     let clock = move || origin.elapsed();
     let mut step = |e: &mut LocalEngine, budget: Duration| {
         let end = Instant::now() + budget;
         while Instant::now() < end {
-            e.run_frame(Duration::from_millis(16), &clock);
+            // Presses due by now go in before the frame (one at tick 0
+            // before anything runs).
             while let Some((_, node, v)) = events.next_if(|ev| ev.0 <= e.core.tick_count()) {
                 e.core.set_input(node, v);
             }
+            e.run_frame(Duration::from_millis(16), &clock);
         }
     };
     step(&mut e, Duration::from_millis(100 + scene.warm / 1000));
@@ -479,12 +497,7 @@ fn engine_threaded(ctx: &mut Ctx, scene: &Scene, params: Params) -> Result<Outco
     // Warm up: the tiered code and the plans arrive while it runs.
     let warm = Duration::from_millis(scene.warm.max(500));
     std::thread::sleep(warm);
-    let mut events = press_events(scene)
-        .into_iter()
-        .map(|(t, name, v)| Ok((t, root_input(&model.design, &name)?, v)))
-        .collect::<Result<Vec<_>, String>>()?
-        .into_iter()
-        .peekable();
+    let mut events = held_presses(scene, &model.design)?.into_iter().peekable();
     let rep = params.rep_time(scene);
     let mut samples = Vec::new();
     for _ in 0..params.reps(scene) {
@@ -696,3 +709,34 @@ fn workspace_ms(
 // A `NodeKind` is used only by the generators; keep the import honest.
 #[allow(dead_code)]
 fn _kind(_: NodeKind) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scene(runtime: &str, press: serde_json::Value) -> Scene {
+        let v = serde_json::json!({"name": "t.x", "workspace": "demo:full_adder",
+            "runtime": runtime, "press": [press]});
+        let mut s = Scene::parse(v, "t", std::path::Path::new(".")).expect("a scene");
+        s.remove(0)
+    }
+
+    /// The frame-driven runtimes set inputs only between their runs: a
+    /// press with a release is refused there rather than started and
+    /// ended with nothing simulated in between.
+    #[test]
+    fn a_timed_release_is_refused_where_inputs_change_between_frames() {
+        for runtime in ["local", "engine"] {
+            let s = scene(
+                runtime,
+                serde_json::json!({"input": "A", "tick": 0, "ticks": 5}),
+            );
+            let mut ctx = Ctx::new(std::path::PathBuf::from("."));
+            match run(&mut ctx, &s, Params::QUICK) {
+                Err(Fail::Error(e)) => assert!(e.contains("with a length"), "{runtime}: {e}"),
+                Err(Fail::Skip(e)) => panic!("{runtime}: skipped: {e}"),
+                Ok(_) => panic!("{runtime}: a timed release was run"),
+            }
+        }
+    }
+}

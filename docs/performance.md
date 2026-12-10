@@ -371,7 +371,11 @@ for any reader, so a reader that wants to run the catalog must know them):
 
 Not supported by the scene runner: `rom` (use `load`) and `circuit`.
 `press` ticks count from the start of the run (the warm-up included), so a
-press after the warm-up gives its tick explicitly.
+press after the warm-up gives its tick explicitly. The `local`, `engine`
+and `wave` runtimes set inputs between frames, not at a tick: a held
+press lands at the first frame boundary at or after its tick, and a press
+with a length (`ticks`, `frames`) is refused there (it could start and end
+within one frame); use the `interp` or `jit` runtime for those.
 
 ### The browser tier
 
