@@ -80,6 +80,8 @@ pub const EMBEDDED: &[(&str, &str)] = embed!(
     "challenge_d_latch.json",
     "challenge_register4.json",
     "challenge_counter4.json",
+    "challenge_seg7.json",
+    "challenge_count_display.json",
 );
 
 /// Every file of `assets/gallery/`, embedded (checked like [`EMBEDDED`]).

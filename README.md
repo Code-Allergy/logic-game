@@ -212,10 +212,11 @@ are not listed as workspaces). The web build keeps it in localStorage
 
 ### Challenges
 
-Levels 1 to 7 each have one or two build-it challenges (eleven in all:
-AND and XOR from NAND only, a half and a full adder, an 8-bit adder, a
+Levels 1 to 7 each have build-it challenges (thirteen in all: AND and
+XOR from NAND only, a half and a full adder, an 8-bit adder, a
 multiplexer and a 2-to-4 decoder, an SR latch, a D latch, a 4-bit
-register and a 4-bit counter). They are listed in the level panel under
+register and a 4-bit counter, then a 7-segment digit and a counter shown
+on it, the end of the beginner track). They are listed in the level panel under
 the demos and in the Library; a stop with challenges wears a "done/total"
 pill, and the progress card counts them.
 
@@ -228,7 +229,11 @@ the circuit on a separate simulation, so it is instant and leaves the
 running one alone, and shows "Passed" or the first failing case: its
 inputs, the expected outputs and what the circuit gave (or a part that is
 not allowed, a missing port, a loop). A pass ticks the challenge on the
-map. "Start over" (click twice) goes back to the bare ports. Challenges
+map and offers "Next", the next challenge on the track (manifest order;
+every challenge stays open). "Hint" shows the hints one at a time, "See
+it built" opens the matching demo with a button back, and "Skip" leaves
+a challenge for later. "Start over" (click twice) goes back to the bare
+ports. Challenges
 are defined in `assets/demos/manifest.json` with a starter file each; see
 [docs/save-format.md](docs/save-format.md#challenges).
 

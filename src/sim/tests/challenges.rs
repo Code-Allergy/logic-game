@@ -142,8 +142,59 @@ fn solution(id: &str) -> WorkspaceDocument {
             r#"["Load", "m.sel"], ["state", "m.a", "Q"], ["D", "m.b"], ["m", "state"]"#,
         ),
         "counter4" => counter(1),
+        // A Rom of the segment patterns, split into the seven bits.
+        "seg7" => circuit(
+            &format!(
+                r#"{{"name": "D", "type": "Input", "w": 4, "at": [0, 0]}},
+                   {SEG7_ROM},
+                   {SEGMENTS}"#
+            ),
+            r#"["D", "rom"], ["rom", "s"], ["s[0]", "a"], ["s[1]", "b"], ["s[2]", "c"],
+               ["s[3]", "d"], ["s[4]", "e"], ["s[5]", "f"], ["s[6]", "g"]"#,
+        ),
+        "count_display" => count_display(9),
         other => panic!("no reference solution for challenge {other}"),
     }
+}
+
+/// The digit patterns 0 to 9 in a Rom (bit 0 is segment a) and the Split
+/// that takes a word apart.
+const SEG7_ROM: &str = r#"{"name": "rom", "type": "Rom", "addr_bits": 4, "w": 7,
+    "contents": ["0x3F", "0x06", "0x5B", "0x4F", "0x66", "0x6D", "0x7D", "0x07", "0x7F", "0x6F"],
+    "at": [160, 0]},
+    {"name": "s", "type": "Split", "w": 7, "lo": "{i}", "len": 1, "at": [320, 240],
+     "count": 7, "step": [0, -80]}"#;
+
+/// The segment outputs, in the shape of a digit as the starter has them.
+const SEGMENTS: &str = r#"{"name": "a", "type": "Output", "at": [520, 160]},
+    {"name": "f", "type": "Output", "at": [440, 80]},
+    {"name": "b", "type": "Output", "at": [600, 80]},
+    {"name": "g", "type": "Output", "at": [520, 0]},
+    {"name": "e", "type": "Output", "at": [440, -80]},
+    {"name": "c", "type": "Output", "at": [600, -80]},
+    {"name": "d", "type": "Output", "at": [520, -160]}"#;
+
+/// A counter that goes back to 0 after `last`, shown on the digit.
+fn count_display(last: u64) -> WorkspaceDocument {
+    circuit(
+        &format!(
+            r#"{{"name": "En", "type": "Input", "at": [0, 0]}},
+               {{"name": "one", "type": "Const", "w": 4, "value": 1, "at": [-160, -80]}},
+               {{"name": "zero", "type": "Const", "w": 4, "value": 0, "at": [-160, -160]}},
+               {{"name": "last", "type": "Const", "w": 4, "value": {last}, "at": [-160, -240]}},
+               {{"name": "inc", "type": "Add", "w": 4, "at": [0, -80]}},
+               {{"name": "wrap", "type": "Eq", "w": 4, "at": [0, -240]}},
+               {{"name": "m", "type": "Mux", "w": 4, "at": [80, -160]}},
+               {{"name": "reg", "type": "Register", "w": 4, "at": [120, 0]}},
+               {{"name": "Count", "type": "Output", "w": 4, "at": [520, 320]}},
+               {SEG7_ROM},
+               {SEGMENTS}"#
+        ),
+        r#"["En", "reg.en"], ["reg", "inc.a", "wrap.a", "Count", "rom"], ["one", "inc.b"],
+           ["last", "wrap.b"], ["inc.sum", "m.a"], ["zero", "m.b"], ["wrap", "m.sel"],
+           ["m", "reg.d"], ["rom", "s"], ["s[0]", "a"], ["s[1]", "b"], ["s[2]", "c"],
+           ["s[3]", "d"], ["s[4]", "e"], ["s[5]", "f"], ["s[6]", "g"]"#,
+    )
 }
 
 /// A Register fed its own value plus `step`.
@@ -366,6 +417,38 @@ fn a_latch_without_memory_fails_on_the_hold_step() {
     );
     let report = c.check(&with_sr);
     assert!(report.passed(), "{}", report.summary());
+}
+
+/// The display challenges: a wrong pattern fails on its digit, and a
+/// counter that does not wrap after 9 fails when it should.
+#[test]
+fn a_wrong_digit_and_a_counter_that_does_not_wrap_fail() {
+    let seg7 = challenge("seg7");
+    let wrong = circuit(
+        &format!(
+            r#"{{"name": "D", "type": "Input", "w": 4, "at": [0, 0]}},
+               {},
+               {SEGMENTS}"#,
+            // 7 lights f as well, as some displays draw it.
+            SEG7_ROM.replace("\"0x07\"", "\"0x27\"")
+        ),
+        r#"["D", "rom"], ["rom", "s"], ["s[0]", "a"], ["s[1]", "b"], ["s[2]", "c"],
+           ["s[3]", "d"], ["s[4]", "e"], ["s[5]", "f"], ["s[6]", "g"]"#,
+    );
+    let failed = case(seg7.check(&wrong).failure);
+    assert_eq!(names(&failed.inputs), pairs(&[("D", 7)]));
+    let got: Vec<_> = failed.got.iter().filter(|s| s.name == "f").collect();
+    assert_eq!(got[0].value, 1);
+
+    let shown = challenge("count_display");
+    // Wraps after 15: right up to 9, wrong at the step after.
+    let failed = case(shown.check(&count_display(15)).failure);
+    assert!(failed.tick.is_some());
+    let count = failed.got.iter().find(|s| s.name == "Count").unwrap();
+    assert_eq!(count.value, 10);
+    // The digit alone is not enough: the plain 4-bit counter has no
+    // segments wired.
+    assert!(!shown.check(&counter(1)).passed());
 }
 
 #[test]

@@ -332,6 +332,59 @@
           ]
         }
       }
+    },
+    {
+      "id": "seg7",
+      "level": 7,
+      "title": "Light up a digit",
+      "brief": "The seven Outputs a to g are the segments of a digit, placed in its shape. Light the right ones for each digit D from 0 to 9: 0 lights all but g, 1 lights b and c. Gates or a Rom, either works.",
+      "hints": [
+        "Write down which segments each digit lights. 8 lights all seven; 7 lights a, b and c.",
+        "A Rom with D as its address can hold the seven segment bits of each digit in one 7-bit word; Split takes the word apart, one bit per segment.",
+        "Bit 0 is a, up to bit 6 for g: the words for 0 to 9 are 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F."
+      ],
+      "demo": "seven_segment",
+      "test": {"table": {"inputs": ["D"], "outputs": ["a", "b", "c", "d", "e", "f", "g"], "rows": [
+        [0, 1, 1, 1, 1, 1, 1, 0],
+        [1, 0, 1, 1, 0, 0, 0, 0],
+        [2, 1, 1, 0, 1, 1, 0, 1],
+        [3, 1, 1, 1, 1, 0, 0, 1],
+        [4, 0, 1, 1, 0, 0, 1, 1],
+        [5, 1, 0, 1, 1, 0, 1, 1],
+        [6, 1, 0, 1, 1, 1, 1, 1],
+        [7, 1, 1, 1, 0, 0, 0, 0],
+        [8, 1, 1, 1, 1, 1, 1, 1],
+        [9, 1, 1, 1, 1, 0, 1, 1]
+      ]}}
+    },
+    {
+      "id": "count_display",
+      "level": 7,
+      "title": "Count on a digit",
+      "brief": "The end of the beginner road: a counter you can read. While En is 1, Count goes up by one every tick, and after 9 comes 0; while En is 0 it stays. The segments a to g show Count as a digit.",
+      "hints": [
+        "Start from your 4-bit counter. Your 7-segment decoder is in the Chips tab as a saved workspace, or build it again.",
+        "After 9 comes 0: when Count is 9, the register takes 0 instead of Count + 1. An Eq part and a Mux make that choice.",
+        "Count goes to the Count output and into the decoder; the decoder's a to g go to the segments."
+      ],
+      "demo": "bcd_counter",
+      "test": {
+        "sequence": {
+          "steps": [
+            {"ticks": 2, "expect": {"Count": 0, "a": 1, "b": 1, "c": 1, "d": 1, "e": 1, "f": 1, "g": 0}},
+            {"set": {"En": 1}, "ticks": 1, "expect": {"Count": 0, "a": 1, "b": 1, "c": 1, "d": 1, "e": 1, "f": 1, "g": 0}},
+            {"ticks": 1, "expect": {"Count": 1, "a": 0, "b": 1, "c": 1, "d": 0, "e": 0, "f": 0, "g": 0}},
+            {"ticks": 4, "expect": {"Count": 5, "a": 1, "b": 0, "c": 1, "d": 1, "e": 0, "f": 1, "g": 1}},
+            {"ticks": 4, "expect": {"Count": 9, "a": 1, "b": 1, "c": 1, "d": 1, "e": 0, "f": 1, "g": 1}},
+            {"ticks": 1, "expect": {"Count": 0, "a": 1, "b": 1, "c": 1, "d": 1, "e": 1, "f": 1, "g": 0}},
+            {"ticks": 3, "expect": {"Count": 3, "a": 1, "b": 1, "c": 1, "d": 1, "e": 0, "f": 0, "g": 1}},
+            {"set": {"En": 0}, "ticks": 1, "expect": {"Count": 4, "a": 0, "b": 1, "c": 1, "d": 0, "e": 0, "f": 1, "g": 1}},
+            {"ticks": 3, "expect": {"Count": 4, "a": 0, "b": 1, "c": 1, "d": 0, "e": 0, "f": 1, "g": 1}},
+            {"set": {"En": 1}, "ticks": 6, "expect": {"Count": 9, "a": 1, "b": 1, "c": 1, "d": 1, "e": 0, "f": 1, "g": 1}},
+            {"ticks": 2, "expect": {"Count": 1, "a": 0, "b": 1, "c": 1, "d": 0, "e": 0, "f": 0, "g": 0}}
+          ]
+        }
+      }
     }
   ]
 }
