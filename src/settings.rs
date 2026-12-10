@@ -9,7 +9,8 @@
 //! { "format": "gatequest-settings", "version": 1,
 //!   "ui_scale": "auto", "theme": "night",
 //!   "audio": { "master": 80, "interface": 100, "circuit": 80, "ambient": 60,
-//!              "muted": [], "reduce_sound": false, "clock_ticks": true } }
+//!              "muted": [], "reduce_sound": false, "clock_ticks": true },
+//!   "recent": ["Adder", "CPU (copy)"] }
 //! ```
 //!
 //! `ui_scale` is `"auto"` or a percentage (`90`, `100`, `115`, `130`).
@@ -17,7 +18,9 @@
 //! buses, the "Reduce sound" switch and the "Clock ticks" switch
 //! ([`AudioSettings`]); a file
 //! without it (written before the game had sound), or with only some of
-//! its values, takes the defaults for what is missing.
+//! its values, takes the defaults for what is missing. `recent` lists the
+//! workspaces opened or saved most recently, newest first (left out when
+//! empty).
 //! The web build keeps the same JSON in the page's localStorage, under
 //! [`SETTINGS_KEY`] (see [`crate::storage::kv`]).
 //!
@@ -144,6 +147,32 @@ pub fn effective_ui_scale(scale: UiScale, window: Vec2) -> f32 {
     f32::from(scale.requested_percent(window).min(max_ui_percent(window))) / 100.0
 }
 
+/// The most recent workspaces remembered.
+pub const MAX_RECENT: usize = 8;
+
+/// The recent list as read from a file: names only, no blank names, no
+/// repeats, at most [`MAX_RECENT`] (anything else is left out).
+fn clean_recent(value: &serde_json::Value) -> Vec<String> {
+    let names = value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string));
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        let key = crate::editor::workspace::name_key(&name);
+        if !name.trim().is_empty()
+            && !out
+                .iter()
+                .any(|n| crate::editor::workspace::name_key(n) == key)
+        {
+            out.push(name);
+        }
+    }
+    out.truncate(MAX_RECENT);
+    out
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct SettingsFile {
     format: String,
@@ -154,6 +183,8 @@ struct SettingsFile {
     theme: Option<String>,
     #[serde(default)]
     audio: serde_json::Value,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    recent: serde_json::Value,
 }
 
 /// A bus volume as the file keeps it: a whole percentage.
@@ -226,6 +257,9 @@ pub struct Settings {
     /// The bus volumes, mutes and "Reduce sound" (volumes are kept to the
     /// whole percent).
     pub audio: AudioSettings,
+    /// The player's workspaces opened or saved most recently, newest
+    /// first (at most [`MAX_RECENT`]).
+    pub recent: Vec<String>,
     /// Where the settings are saved after every change (a file, or a
     /// localStorage key on the web); `None` keeps them in memory (tests,
     /// tools).
@@ -303,6 +337,7 @@ impl Settings {
                 _ => ThemeMode::Day,
             },
             audio: audio_from_value(&file.audio),
+            recent: clean_recent(&file.recent),
             place: None,
         })
     }
@@ -319,8 +354,53 @@ impl Settings {
             ui_scale: self.ui_scale.to_value(),
             theme: Some(theme.into()),
             audio: audio_to_value(&self.audio),
+            recent: if self.recent.is_empty() {
+                serde_json::Value::Null
+            } else {
+                self.recent.clone().into()
+            },
         };
         serde_json::to_string_pretty(&file).unwrap_or_default()
+    }
+
+    /// Put `name` first in the recent workspaces (once, by
+    /// [`name_key`](crate::editor::workspace::name_key)). Changes nothing
+    /// when it is first already.
+    pub fn note_recent(&mut self, name: &str) {
+        use crate::editor::workspace::name_key;
+        let key = name_key(name);
+        if self.recent.first().is_some_and(|n| name_key(n) == key) {
+            return;
+        }
+        self.recent.retain(|n| name_key(n) != key);
+        self.recent.insert(0, name.to_string());
+        self.recent.truncate(MAX_RECENT);
+    }
+
+    /// Take `name` out of the recent workspaces (it was deleted).
+    pub fn forget_recent(&mut self, name: &str) {
+        use crate::editor::workspace::name_key;
+        let key = name_key(name);
+        if self.recent.iter().any(|n| name_key(n) == key) {
+            self.recent.retain(|n| name_key(n) != key);
+        }
+    }
+
+    /// `from` was renamed `to`: it keeps its place in the list.
+    pub fn rename_recent(&mut self, from: &str, to: &str) {
+        use crate::editor::workspace::name_key;
+        let key = name_key(from);
+        if let Some(i) = self.recent.iter().position(|n| name_key(n) == key) {
+            self.recent[i] = to.to_string();
+            let to_key = name_key(to);
+            let mut seen = false;
+            self.recent.retain(|n| {
+                let same = name_key(n) == to_key;
+                let keep = !same || !seen;
+                seen |= same;
+                keep
+            });
+        }
     }
 
     /// The file the settings are saved to, if any.
@@ -396,6 +476,7 @@ mod tests {
                     ui_scale,
                     theme,
                     audio: AudioSettings::default(),
+                    recent: vec!["Adder".into(), "CPU (copy)".into()],
                     place: None,
                 };
                 assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
@@ -488,6 +569,58 @@ mod tests {
         // Not an object at all.
         let text = r#"{"format":"gatequest-settings","version":1,"audio":[1,2]}"#;
         assert_eq!(Settings::from_json(text).unwrap().audio, default);
+    }
+
+    #[test]
+    fn recent_workspaces_are_kept_newest_first_and_persist() {
+        let mut s = Settings::in_memory();
+        s.note_recent("Adder");
+        s.note_recent("CPU");
+        s.note_recent("adder");
+        assert_eq!(s.recent, ["adder", "CPU"], "once, newest first");
+        for i in 0..20 {
+            s.note_recent(&format!("w{i}"));
+        }
+        assert_eq!(s.recent.len(), MAX_RECENT);
+        assert_eq!(s.recent[0], "w19");
+        s.rename_recent("w18", "Renamed");
+        assert_eq!(s.recent[1], "Renamed", "a rename keeps its place");
+        s.rename_recent("w17", "renamed");
+        assert_eq!(
+            s.recent
+                .iter()
+                .filter(|n| n.eq_ignore_ascii_case("renamed"))
+                .count(),
+            1
+        );
+        s.forget_recent("W19");
+        assert_eq!(s.recent[0], "Renamed");
+        let before = s.recent.clone();
+        s.note_recent("Renamed");
+        assert_eq!(s.recent, before, "first already: unchanged");
+
+        // Through the file.
+        let dir = std::env::temp_dir().join(format!("gq-settings-{}", uuid::Uuid::new_v4()));
+        let mut saved = Settings::load_in(&dir);
+        saved.recent = s.recent.clone();
+        saved.save().unwrap();
+        assert_eq!(Settings::load_in(&dir).recent, s.recent);
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Odd lists from a file are cleaned up.
+        let text = r#"{"format":"gatequest-settings","version":1,
+            "recent":["a","A"," ","b","c","d","e","f","g","h","i"]}"#;
+        assert_eq!(
+            Settings::from_json(text).unwrap().recent,
+            ["a", "b", "c", "d", "e", "f", "g", "h"]
+        );
+        // Not a list: none, and the rest of the file is kept.
+        let text = r#"{"format":"gatequest-settings","version":1,"theme":"night","recent":7}"#;
+        let s = Settings::from_json(text).unwrap();
+        assert!(s.recent.is_empty());
+        assert_eq!(s.theme, ThemeMode::Night);
+        let text = r#"{"format":"gatequest-settings","version":1,"recent":["a",3,null,"b"]}"#;
+        assert_eq!(Settings::from_json(text).unwrap().recent, ["a", "b"]);
+        assert!(!Settings::default().to_json().contains("recent"));
     }
 
     #[test]

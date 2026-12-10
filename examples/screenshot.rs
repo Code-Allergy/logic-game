@@ -44,7 +44,9 @@
 //! `gb/workspace/manifest.json`) opens as well as a version 6 file.
 //!
 //! `--confirm` shows the unsaved-changes question (as when opening
-//! another workspace over unsaved edits).
+//! another workspace over unsaved edits); `--browser` the workspace
+//! browser; `--recover` the question after a crash (unsaved work of "My
+//! adder" from three minutes ago).
 //!
 //! Set `GATEQUEST_DATA_DIR` to a scratch folder so that nothing touches the
 //! player's saved workspaces.
@@ -127,6 +129,7 @@ struct Shot {
     hold: bool,
     hover: Option<PinSpec>,
     confirm: bool,
+    browser: bool,
     wait: bool,
     /// `--wait`: the ticks were stepped.
     stepped: bool,
@@ -229,6 +232,7 @@ fn main() {
     let (mut definition, mut fit) = (None, false);
     let mut settings = Settings::in_memory();
     let (mut editable, mut confirm, mut wait) = (false, false, false);
+    let (mut browser, mut recover) = (false, false);
     let mut drag = None;
     let (mut wire, mut hold, mut hover) = (None, false, None);
     let (mut challenge, mut check, mut completed) = (None, false, String::new());
@@ -242,6 +246,8 @@ fn main() {
             "--library" => library = true,
             "--editable" => editable = true,
             "--confirm" => confirm = true,
+            "--browser" => browser = true,
+            "--recover" => recover = true,
             "--select" => select = args.next(),
             "--tab" => {
                 let name = args.next().unwrap_or_default().to_lowercase();
@@ -319,7 +325,7 @@ fn main() {
         .insert_resource(progress)
         .insert_resource(settings)
         // No autosave: a screenshot never writes the player's files.
-        .insert_resource(gate_quest::editor::autosave::Autosave::default())
+        .insert_resource(recovery_question(recover))
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 resolution: WindowResolution::new(size.0, size.1),
@@ -369,6 +375,7 @@ fn main() {
             hold,
             hover,
             confirm,
+            browser,
             wait,
             stepped: false,
             frame: 0,
@@ -537,6 +544,7 @@ fn drive(
                 selected.0 = Some(found.expect("a part with that label").0);
             }
             editor.library_open = shot.library;
+            editor.browse_requested = shot.browser;
             if shot.confirm {
                 editor.pending_open = Some(PendingOpen {
                     request: OpenRequest::New,
@@ -797,4 +805,17 @@ fn scripted_wire(
         56 if !shot.hold => buttons.release(MouseButton::Left),
         _ => {}
     }
+}
+
+/// No autosave (a screenshot never writes the player's files); with
+/// `ask`, the recovery question waiting, as after a crash.
+fn recovery_question(ask: bool) -> gate_quest::editor::autosave::Autosave {
+    use gate_quest::editor::autosave::{Autosave, Recovery, now_unix};
+    let mut autosave = Autosave::default();
+    autosave.checked = true;
+    if ask {
+        let ws = WorkspaceDocument::new(gate_quest::sim::CircuitDocument::new("My adder"));
+        autosave.offer = Recovery::of("My adder", &ws, now_unix() - 180).ok();
+    }
+    autosave
 }

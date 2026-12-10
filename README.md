@@ -149,6 +149,16 @@ permissions it has.
   the work back at the next start: Restore opens it as an unsaved
   workspace (under a free name if a different workspace has its name
   now), Discard puts it aside as `.autosave.discarded.json`.
+- My workspaces (on the title menu), "Browse workspaces…" in the
+  Library, or `Ctrl+O` open the workspace browser: every saved workspace
+  with when it was saved and its size, the recent ones first, and Open,
+  Rename, Duplicate (a copy with its own identity), Export (web build)
+  and Delete. Deleting on the desktop moves the workspace's folder to
+  the hidden `.trash` folder in the workspaces folder; "Show folder"
+  opens the workspaces folder. The recent list is kept with the
+  settings.
+- The window title names the open workspace, with a `•` while it has
+  unsaved changes.
 - The Library's Display section sets the UI size (Auto, 90% to 130%);
   it and the theme are kept in `.settings.json` in the workspaces folder,
   next to the demo progress.

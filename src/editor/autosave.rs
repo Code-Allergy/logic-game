@@ -137,18 +137,27 @@ impl Recovery {
 
     /// How long ago it was written, for the player ("3 minutes ago").
     pub fn age(&self, now: u64) -> String {
-        if self.saved_at == 0 || now < self.saved_at {
+        if self.saved_at == 0 {
             return "recently".into();
         }
-        let secs = now - self.saved_at;
-        let (n, unit) = match secs {
-            0..60 => return "less than a minute ago".into(),
-            60..3600 => (secs / 60, "minute"),
-            3600..86_400 => (secs / 3600, "hour"),
-            _ => (secs / 86_400, "day"),
-        };
-        format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+        time_ago(self.saved_at, now)
     }
+}
+
+/// How long before `now` the moment `then` was (both in seconds since
+/// 1970), for the player: "less than a minute ago", "3 minutes ago".
+pub fn time_ago(then: u64, now: u64) -> String {
+    if now < then {
+        return "recently".into();
+    }
+    let secs = now - then;
+    let (n, unit) = match secs {
+        0..60 => return "less than a minute ago".into(),
+        60..3600 => (secs / 60, "minute"),
+        3600..86_400 => (secs / 3600, "hour"),
+        _ => (secs / 86_400, "day"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
 /// Seconds since 1970, now.

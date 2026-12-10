@@ -21,6 +21,9 @@ pub enum MainMenuButtonAction {
     Start,
     /// The demo map (the curriculum road).
     DemoMap,
+    /// The editor with the workspace browser open (the player's saved
+    /// and recent workspaces).
+    Workspaces,
     /// Switch the day and night workshop (the one setting there is; `T`
     /// does the same anywhere).
     Theme,
@@ -115,6 +118,9 @@ fn spawn_main_menu(
                 .spawn(button(MainMenuButtonAction::Start))
                 .with_child(label("Start"));
             parent
+                .spawn(button(MainMenuButtonAction::Workspaces))
+                .with_child(label("My workspaces"));
+            parent
                 .spawn(button(MainMenuButtonAction::DemoMap))
                 .with_child(label("Demo map"));
             parent
@@ -134,6 +140,7 @@ fn main_menu_activate(
     mut exit: MessageWriter<AppExit>,
     mut theme: ResMut<Theme>,
     mut sfx: crate::audio::Sfx,
+    browser: Option<ResMut<crate::editor::browser::WorkspaceBrowser>>,
 ) {
     let Ok(action) = actions.get(activate.entity) else {
         return;
@@ -141,13 +148,21 @@ fn main_menu_activate(
     // Into the game: the start transition plays as the title goes
     // (`audio::cues::TitleCues`), so the button itself is silent.
     match action {
-        MainMenuButtonAction::Start | MainMenuButtonAction::DemoMap => {}
+        MainMenuButtonAction::Start
+        | MainMenuButtonAction::DemoMap
+        | MainMenuButtonAction::Workspaces => {}
         MainMenuButtonAction::Theme => sfx.play(crate::audio::SoundId::MenuClick),
         MainMenuButtonAction::Exit => sfx.play(crate::audio::SoundId::MenuBack),
     }
     match action {
         MainMenuButtonAction::Start => next_state.set(GameState::Simulating),
         MainMenuButtonAction::DemoMap => next_state.set(GameState::DemoMap),
+        MainMenuButtonAction::Workspaces => {
+            if let Some(mut browser) = browser {
+                browser.show();
+            }
+            next_state.set(GameState::Simulating);
+        }
         MainMenuButtonAction::Theme => theme.toggle(),
         MainMenuButtonAction::Exit => {
             exit.write(AppExit::Success);
@@ -243,6 +258,32 @@ mod tests {
         let mut out: Vec<String> = q.iter(app.world()).map(|t| t.0.clone()).collect();
         out.sort();
         out
+    }
+
+    /// "My workspaces" goes to the editor with the workspace browser open.
+    #[test]
+    fn the_workspaces_button_opens_the_browser_in_the_editor() {
+        let mut app = app();
+        app.init_resource::<crate::editor::browser::WorkspaceBrowser>();
+        assert!(labels(&mut app).iter().any(|l| l == "My workspaces"));
+        let button = app
+            .world_mut()
+            .query::<(Entity, &MainMenuButtonAction)>()
+            .iter(app.world())
+            .find(|(_, a)| matches!(a, MainMenuButtonAction::Workspaces))
+            .map(|(e, _)| e)
+            .unwrap();
+        app.world_mut().trigger(Activate { entity: button });
+        app.update();
+        assert!(
+            app.world()
+                .resource::<crate::editor::browser::WorkspaceBrowser>()
+                .open
+        );
+        assert_eq!(
+            app.world().resource::<State<GameState>>().get(),
+            &GameState::Simulating
+        );
     }
 
     /// The menu offers only settings that exist: the theme, which the

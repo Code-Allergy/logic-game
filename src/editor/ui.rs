@@ -999,17 +999,25 @@ pub fn editor_ui_system(
             egui::CollapsingHeader::new(egui::RichText::new("My workspaces").font(heavy(15.0)))
                 .default_open(true)
                 .show(ui, |ui| {
-            if ui.small_button("Refresh").clicked() {
-                editor_state.saved_workspaces = None;
-            }
+            ui.horizontal(|ui| {
+                if chunky_button(ui, &palette, "Browse workspaces…", false)
+                    .on_hover_text("Open, rename, duplicate or delete your workspaces (Ctrl+O)")
+                    .clicked()
+                {
+                    editor_state.browse_requested = true;
+                }
+                if ui.small_button("Refresh").clicked() {
+                    editor_state.saved_workspaces = None;
+                }
+            });
             match editor_state.saved_workspaces.as_deref() {
                 Some([]) | None => {
                     ui.label(list_error.as_deref().unwrap_or("No saved workspaces yet."));
                 }
                 Some(saved) => {
                     for name in saved {
-                        // Only browser storage deletes (and resets
-                        // built-in workspaces); on disk, the file manager.
+                        // Browser storage deletes (and resets built-in
+                        // workspaces); on disk, the folder goes to trash.
                         let origin = store.can_delete().then(|| store.origin(name)).flatten();
                         let confirming = editor_state.confirm_delete.as_deref() == Some(name);
                         ui.horizontal(|ui| {
@@ -1051,7 +1059,11 @@ pub fn editor_ui_system(
                                     let (label, hint) = if reset {
                                         ("Reset", "Delete your saved copy: the built-in workspace comes back")
                                     } else {
-                                        ("Delete", "Delete this workspace from this browser")
+                                        ("Delete", if store.dir().is_some() {
+                                            "Delete this workspace (its folder is moved to the trash folder)"
+                                        } else {
+                                            "Delete this workspace from this browser"
+                                        })
                                     };
                                     if ui.small_button(label).on_hover_text(hint).clicked() {
                                         ask_delete = Some(Some(name.clone()));
@@ -1129,6 +1141,7 @@ pub fn editor_ui_system(
                 "Space: run or pause",
                 "Delete: delete the selected part(s)",
                 "Ctrl+G: make a chip of the selected parts",
+                "Ctrl+S: save · Ctrl+O: browse workspaces",
                 "Ctrl+C / Ctrl+X: copy / cut the selected parts · Ctrl+V: paste · \
                  Ctrl+D: duplicate",
                 "W: wire tool (click source, then sink, choose pins)",
@@ -1172,6 +1185,9 @@ pub fn editor_ui_system(
                         format!("Deleted your saved \"{name}\": the built-in one is back.{keep}")
                     }
                     Deleted::Gone => format!("Deleted \"{name}\" from this browser.{keep}"),
+                    Deleted::Trashed(to) => {
+                        format!("Deleted \"{name}\" (moved to {}).{keep}", to.display())
+                    }
                 });
             }
             Err(err) => editor_state.fail(err),

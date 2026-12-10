@@ -34,6 +34,8 @@
 //!   guard, and messages about browser storage.
 //! - `transfer`: export the open workspace to a file and import one.
 //! - `hide_save`: the web build's save when the page is hidden.
+//! - `browser`: the workspace browser (open, rename, duplicate, export,
+//!   delete), the recent list and the window title.
 //! - `autosave`: the recovery record of unsaved work, and the question
 //!   after a crash.
 //! - `demo_map`: the full-screen demo map ([`crate::GameState::DemoMap`])
@@ -43,6 +45,7 @@
 //! messages of [`crate::sim::authoring`].
 
 pub mod autosave;
+pub mod browser;
 pub mod cartridge;
 pub mod challenge;
 pub mod chips;
@@ -135,6 +138,9 @@ pub struct EditorState {
     /// `status` says that something failed ([`EditorState::fail`]): read
     /// once by the toast, for its sound.
     pub status_failed: bool,
+    /// The workspace browser was asked for (the Library's button): opened
+    /// by [`browser::workspace_browser_system`].
+    pub browse_requested: bool,
 }
 
 impl Default for EditorState {
@@ -167,6 +173,7 @@ impl Default for EditorState {
             confirm_delete: None,
             open_unsaved: false,
             status_failed: false,
+            browse_requested: false,
         }
     }
 }
@@ -227,6 +234,7 @@ impl Plugin for EditorPlugin {
             .init_resource::<crate::storage::StorageStatus>()
             .init_resource::<record::RecordState>()
             .add_message::<transfer::ExportWorkspace>()
+            .init_resource::<browser::WorkspaceBrowser>()
             .add_systems(
                 Update,
                 (
@@ -236,6 +244,8 @@ impl Plugin for EditorPlugin {
                     hide_save::hide_saved_system,
                     record::record_audio_system,
                     clipboard::system_clipboard_write_system,
+                    browser::track_recent_system,
+                    browser::window_title_system,
                 ),
             )
             .add_plugins(romload::RomLoadPlugin)
@@ -261,6 +271,7 @@ impl Plugin for EditorPlugin {
                     clipboard::clipboard_keys_system,
                     chips::selection_card_system,
                     chips::chip_update_prompt_system,
+                    browser::workspace_browser_system.after(editor_ui_system),
                 ),
             );
         // The page-hide save (see `hide_save`): only the web build has
