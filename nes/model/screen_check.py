@@ -73,11 +73,20 @@ def main():
     console = rows_of(words)
     if a.show or model != console:
         print("model:\n" + model + "\nconsole:\n" + console)
-    if model == console:
+    if model != console:
+        print("FAILED: the text differs")
+        return 1
+    expect = os.path.join(ROOT, "nes/tests/screen", os.path.splitext(os.path.basename(a.rom))[0] + ".txt")
+    if os.path.exists(expect):
+        with open(expect) as f:
+            want = f.read().rstrip("\n")
+        if want != console:
+            print("FAILED: the console's text differs from " + expect + ":\n" + want)
+            return 1
+        print(f"PASSED: the console prints {expect} ({len(console.splitlines())} rows), as the model does")
+    else:
         print(f"PASSED: model and console print the same ({len(model.splitlines())} rows)")
-        return 0
-    print("FAILED: the text differs")
-    return 1
+    return 0
 
 
 if __name__ == "__main__":
