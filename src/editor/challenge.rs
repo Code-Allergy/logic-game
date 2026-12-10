@@ -63,6 +63,24 @@ pub struct ActiveChallenge {
 }
 
 impl ActiveChallenge {
+    /// Whether a guided challenge whose steps are `all_met` at workspace
+    /// revision `revision` checks itself now: once per revision, until it
+    /// passes.
+    pub fn checks_by_itself(&self, all_met: bool, revision: u64) -> bool {
+        let passed = self.report.as_ref().is_some_and(|(r, _)| r.passed());
+        all_met && !passed && self.auto_checked != Some(revision)
+    }
+
+    /// "Start over" was confirmed. The starter keeps the root id of saved
+    /// work, so the tracking system does not see another workspace:
+    /// forget the check here, and the revision the guide checked itself
+    /// at (the revision counter starts over too, and would reach it again).
+    pub fn start_over(&mut self) {
+        self.confirm_restart = false;
+        self.report = None;
+        self.auto_checked = None;
+    }
+
     /// The open challenge.
     pub fn challenge(&self) -> Option<&'static Challenge> {
         let id = self.id.as_deref()?;
@@ -230,8 +248,7 @@ pub fn challenge_card_system(
         guide::met(&current.guide, &reader.root_document(), &watch.log)
     };
     let all_met = !met.is_empty() && met.iter().all(|&m| m);
-    let passed = challenge.report.as_ref().is_some_and(|(r, _)| r.passed());
-    let check_by_itself = all_met && !passed && challenge.auto_checked != Some(revision.current);
+    let check_by_itself = challenge.checks_by_itself(all_met, revision.current);
     egui::Area::new(egui::Id::new("hud_challenge"))
         .fixed_pos(egui::pos2(room.min.x, room.min.y))
         .order(Order::Middle)
@@ -419,10 +436,7 @@ pub fn challenge_card_system(
     }
     if restart {
         if challenge.confirm_restart {
-            challenge.confirm_restart = false;
-            // The starter keeps the root id of saved work, so the tracking
-            // system does not see another workspace: forget the check here.
-            challenge.report = None;
+            challenge.start_over();
             open_challenge(current, true, Some(&mut editor), &mut load);
         } else {
             challenge.confirm_restart = true;
@@ -1159,6 +1173,36 @@ mod tests {
         let mut passed = passed;
         assert!(!record_skip(lesson, &mut passed));
         assert_eq!(passed.lesson(), LessonState::Done);
+    }
+
+    /// Codex P2 on #192: a saved lesson passes its check by itself, the
+    /// player starts over (same root id, so tracking keeps the state) and
+    /// rebuilds it the same way, reaching the same revision number: it
+    /// must check itself again.
+    #[test]
+    fn starting_over_lets_the_lesson_check_itself_again() {
+        let mut challenge = ActiveChallenge {
+            id: Some("first_light".into()),
+            ..Default::default()
+        };
+        // Built at revision 7: every step met, it checks itself once.
+        assert!(challenge.checks_by_itself(true, 7));
+        challenge.auto_checked = Some(7);
+        challenge.report = Some((
+            CheckReport {
+                cases: 4,
+                failure: None,
+            },
+            7,
+        ));
+        assert!(!challenge.checks_by_itself(true, 7), "once per revision");
+        assert!(!challenge.checks_by_itself(true, 8), "not after a pass");
+        // Start over, then the same build reaches revision 7 again.
+        challenge.confirm_restart = true;
+        challenge.start_over();
+        assert!(challenge.report.is_none() && !challenge.confirm_restart);
+        assert!(!challenge.checks_by_itself(false, 3), "not while building");
+        assert!(challenge.checks_by_itself(true, 7), "checks itself again");
     }
 
     /// A check says how it went, and only the player's check does: the
