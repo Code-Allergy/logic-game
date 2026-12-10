@@ -75,16 +75,22 @@ impl Series {
             "real_time": self.real_time,
             "skipped": self.skipped,
             "error": self.error,
+            "samples": self.tps.len(),
         })
     }
 
     /// `compile 412 ms (395..430)   2.81 Mticks/s (2.77..2.84)   52.3% real time`
-    fn text(&self) -> String {
+    fn text(&self, rounds: u64) -> String {
+        let n = self.tps.len();
         if let Some(s) = &self.skipped {
             return format!("skipped: {s}");
         }
         if let Some(e) = &self.error {
-            return format!("error: {e}");
+            return if n == 0 {
+                format!("error: {e}")
+            } else {
+                format!("error after {n} sample(s): {e}")
+            };
         }
         let (Some(c), Some(t)) = (spread(&self.compile_ms), spread(&self.tps)) else {
             return "no samples".into();
@@ -100,6 +106,9 @@ impl Series {
         );
         if let Some(rt) = self.real_time {
             out.push_str(&format!("   {:.1}% real time", rt * 100.0));
+        }
+        if (n as u64) < rounds {
+            out.push_str(&format!("   ({n} of {rounds} samples)"));
         }
         out
     }
@@ -204,12 +213,56 @@ fn sample_from(
     })
 }
 
-fn record(series: &mut Series, r: Result<Sample, Result<String, String>>) {
+/// One sample, or why there is none: `Err(Ok(reason))` skipped,
+/// `Err(Err(message))` failed.
+type Outcome = Result<Sample, Result<String, String>>;
+
+fn record(series: &mut Series, r: Outcome) {
     match r {
         Ok(s) => series.push(&s),
         Err(Ok(skipped)) => series.skipped = Some(skipped),
         Err(Err(e)) => series.error = Some(e),
     }
+}
+
+impl Series {
+    /// No more samples will come: it was skipped or failed.
+    fn done(&self) -> bool {
+        self.skipped.is_some() || self.error.is_some()
+    }
+}
+
+/// Up to `rounds` samples of A and, with `b`, of B, alternating the order
+/// each round (A B, B A, ...). A side that is skipped or fails stops; the
+/// other goes on, so what one side does never cuts the other's samples.
+/// `tick` is called after each round.
+fn sample_rounds(
+    rounds: u64,
+    mut a: impl FnMut() -> Outcome,
+    mut b: Option<&mut dyn FnMut() -> Outcome>,
+    mut tick: impl FnMut(),
+) -> (Series, Series) {
+    let (mut sa, mut sb) = (Series::default(), Series::default());
+    for round in 0..rounds {
+        let b_left = b.is_some() && !sb.done();
+        if sa.done() && !b_left {
+            break;
+        }
+        let order = if round % 2 == 0 {
+            [false, true]
+        } else {
+            [true, false]
+        };
+        for is_b in order {
+            match (is_b, b.as_mut()) {
+                (false, _) if !sa.done() => record(&mut sa, a()),
+                (true, Some(b)) if !sb.done() => record(&mut sb, b()),
+                _ => {}
+            }
+        }
+        tick();
+    }
+    (sa, sb)
 }
 
 pub fn bench(rest: &[String], json_out: bool) -> Result<Output, String> {
@@ -248,43 +301,35 @@ pub fn bench(rest: &[String], json_out: bool) -> Result<Output, String> {
             } else {
                 scene.name.clone()
             };
-            let (mut sa, mut sb) = (Series::default(), Series::default());
-            for round in 0..rounds {
-                if sa.skipped.is_some() || sa.error.is_some() {
-                    break;
-                }
-                match &other {
-                    None => match sample_here(scene, runtime) {
-                        Err(skipped) => sa.skipped = Some(skipped),
-                        Ok(r) => record(&mut sa, r.map_err(Err)),
-                    },
-                    Some(b) => {
-                        let order = if round % 2 == 0 {
-                            [false, true]
-                        } else {
-                            [true, false]
-                        };
-                        for is_b in order {
-                            if is_b {
-                                record(&mut sb, sample_from(b, scene, runtime));
-                            } else {
-                                record(&mut sa, sample_from(&this, scene, runtime));
-                            }
-                        }
-                    }
-                }
+            let here = || match sample_here(scene, runtime) {
+                Err(skipped) => Err(Ok(skipped)),
+                Ok(r) => r.map_err(Err),
+            };
+            let progress = || {
                 if !json_out {
                     eprint!(".");
                 }
-            }
+            };
+            let (sa, sb) = match &other {
+                None => sample_rounds(rounds, here, None, progress),
+                Some(b) => {
+                    let mut from_b = || sample_from(b, scene, runtime);
+                    sample_rounds(
+                        rounds,
+                        || sample_from(&this, scene, runtime),
+                        Some(&mut from_b),
+                        progress,
+                    )
+                }
+            };
             if !json_out {
                 // Clear the progress dots.
                 eprint!("\r{:width$}\r", "", width = rounds as usize * 2);
             }
             ok &= sa.error.is_none() && sb.error.is_none();
-            human.push_str(&format!("{label:<28} {}\n", sa.text()));
+            human.push_str(&format!("{label:<28} {}\n", sa.text(rounds)));
             if other.is_some() {
-                human.push_str(&format!("{:<28} {}\n", "  B", sb.text()));
+                human.push_str(&format!("{:<28} {}\n", "  B", sb.text(rounds)));
                 if let (Some(x), Some(y)) = (spread(&sa.tps), spread(&sb.tps)) {
                     human.push_str(&format!("{:<28} B/A {:.3}x\n", "", y.0 / x.0));
                 }
@@ -309,6 +354,56 @@ pub fn bench(rest: &[String], json_out: bool) -> Result<Output, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample(tps: f64) -> Sample {
+        Sample {
+            ticks: 100,
+            compile: std::time::Duration::from_millis(1),
+            run: std::time::Duration::from_millis(1),
+            ticks_per_sec: tps,
+            real_time: None,
+        }
+    }
+
+    /// A side that is skipped does not stop the other: every round still
+    /// samples it, whichever side is A.
+    #[test]
+    fn a_skipped_side_leaves_the_other_its_rounds() {
+        let skip = || -> Outcome { Err(Ok("no JIT".into())) };
+        let mut ok_b = || -> Outcome { Ok(sample(2.0)) };
+        let (a, b) = sample_rounds(5, skip, Some(&mut ok_b), || {});
+        assert_eq!(a.skipped.as_deref(), Some("no JIT"));
+        assert!(a.tps.is_empty());
+        assert_eq!(b.tps.len(), 5);
+        let mut skip_b = || -> Outcome { Err(Ok("no JIT".into())) };
+        let (a, b) = sample_rounds(5, || Ok(sample(1.0)), Some(&mut skip_b), || {});
+        assert_eq!(a.tps.len(), 5);
+        assert!(b.skipped.is_some());
+        // A side that fails after two samples keeps them and says so.
+        let mut calls = 0;
+        let failing = || -> Outcome {
+            calls += 1;
+            if calls > 2 {
+                Err(Err("crashed".into()))
+            } else {
+                Ok(sample(1.0))
+            }
+        };
+        let mut ok_b = || -> Outcome { Ok(sample(2.0)) };
+        let (a, b) = sample_rounds(4, failing, Some(&mut ok_b), || {});
+        assert_eq!(a.tps.len(), 2);
+        assert!(
+            a.text(4).contains("error after 2 sample(s)"),
+            "{}",
+            a.text(4)
+        );
+        assert_eq!(b.tps.len(), 4);
+        // Alone, rounds stop once A is done.
+        let mut rounds = 0;
+        let (a, _) = sample_rounds(5, skip, None, || rounds += 1);
+        assert!(a.skipped.is_some());
+        assert_eq!(rounds, 1);
+    }
 
     #[test]
     fn spread_is_median_min_max() {

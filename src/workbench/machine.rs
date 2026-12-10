@@ -231,6 +231,40 @@ impl Machine {
         Ok(())
     }
 
+    /// Run `ticks` ticks from now while recording the speakers into the
+    /// WAV file `out` ([`super::session::record_audio`]), and time them.
+    /// A recording that reaches its limit of events stops there; the run
+    /// does not: the rest of the ticks run unrecorded, so the timing and
+    /// the state at the end are those of the whole run. Returns the
+    /// recorder's report.
+    pub fn run_recording(
+        &mut self,
+        ticks: u64,
+        speaker_rate: Option<f64>,
+        out: &Path,
+    ) -> Result<(Timed, String), String> {
+        let from = self.rig.tick_count();
+        let start = Instant::now();
+        let mut text =
+            super::session::record_audio(&mut self.rig, None, Some(ticks), speaker_rate, out)?;
+        let recorded = self.rig.tick_count() - from;
+        if recorded < ticks {
+            self.rig.run(ticks - recorded);
+            text.push_str(&format!(
+                "  the recording stopped after {recorded} ticks; the other {} ran unrecorded\n",
+                ticks - recorded
+            ));
+        }
+        let elapsed = start.elapsed();
+        Ok((
+            Timed {
+                ticks: self.rig.tick_count() - from,
+                elapsed,
+            },
+            text,
+        ))
+    }
+
     /// Real-time fraction for a rate of `ticks_per_sec`.
     pub fn real_time(&self, ticks_per_sec: f64) -> Option<f64> {
         self.real_rate
@@ -357,5 +391,32 @@ mod tests {
         assert!(!path.is_empty());
         let info = crate::audio::analysis::png::inspect(&png).expect("a valid PNG");
         assert_eq!((info.width, info.height), (256, 256));
+    }
+
+    /// A recording that reaches its limit of events stops; the run goes on
+    /// to the ticks asked for, and says so.
+    #[test]
+    fn a_recording_at_its_limit_still_runs_every_tick() {
+        let ws = WorkspaceDocument::new(crate::sim::CircuitDocument::new("beeper"));
+        let request = serde_json::json!({"ops": [
+            {"add": [
+                {"name": "clk", "type": "Clock", "period": 2, "duty": 1, "phase": 0},
+                {"name": "spk", "type": "Speaker"}
+            ]},
+            {"wire": [["clk", "spk"]]}
+        ]});
+        let (ws, _) = batch::apply(&ws, &request, &Default::default()).expect("builds");
+        let mut m = Machine::build(&ws, &Setup::default()).expect("compiles");
+        // An event every tick: the limit is reached before the end.
+        let limit = logi_sim::stream::MAX_RECORDED_EVENTS as u64;
+        let ticks = limit + 50_000;
+        let out = std::env::temp_dir().join(format!("gq-rec-limit-{}.wav", std::process::id()));
+        let (timed, text) = m
+            .run_recording(ticks, Some(1_000_000.0), &out)
+            .expect("records");
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(timed.ticks, ticks);
+        assert_eq!(m.rig.tick_count(), ticks);
+        assert!(text.contains("ran unrecorded"), "{text}");
     }
 }

@@ -8,7 +8,7 @@ use gate_quest::editor::workspace::WorkspaceStore;
 use gate_quest::sim::WorkspaceDocument;
 use gate_quest::workbench::machine::{Machine, Runtime, Setup, write_file};
 use gate_quest::workbench::open::{self, Opened};
-use gate_quest::workbench::session::{self, Session};
+use gate_quest::workbench::session::Session;
 use gate_quest::workbench::{batch, suite, testing};
 use serde_json::{Value, json};
 
@@ -205,21 +205,16 @@ fn run(rest: &[String]) -> Result<Output, String> {
                 Some(gate_quest::sim::TickRate::Hz(hz)) => Some(hz),
                 _ => None,
             });
-            let start = std::time::Instant::now();
-            let text =
-                session::record_audio(&mut m.rig, None, Some(ticks), speaker_rate, Path::new(out))?;
+            let (timed, text) = m.run_recording(ticks, speaker_rate, Path::new(out))?;
             audio_text = Some(text);
-            gate_quest::workbench::machine::Timed {
-                ticks,
-                elapsed: start.elapsed(),
-            }
+            timed
         }
     };
     let tps = timed.ticks_per_sec();
     let real = m.real_time(tps);
     human.push_str(&format!(
         "ran {} ticks{} in {:.2} s: {}{}{}\n",
-        grouped(ticks),
+        grouped(timed.ticks),
         frames.map(|f| format!(" ({f} frames)")).unwrap_or_default(),
         timed.elapsed.as_secs_f64(),
         rate(tps),
@@ -249,7 +244,7 @@ fn run(rest: &[String]) -> Result<Output, String> {
             "runtime": setup.runtime.name(),
             "notes": m.notes,
             "compile_ms": m.compile.as_secs_f64() * 1e3,
-            "ticks": ticks,
+            "ticks": timed.ticks,
             "frames": frames,
             "seconds": timed.elapsed.as_secs_f64(),
             "ticks_per_sec": tps,
