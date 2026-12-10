@@ -271,7 +271,9 @@ pub fn challenge_card_system(
                     if let Some(rule) = current.parts_rule() {
                         rule_line(ui, &palette, &rule);
                     }
-                    guide_steps(ui, &palette, current, &met);
+                    if !current.guide.is_empty() {
+                        guide_steps(ui, &palette, current, &met);
+                    }
                     let shown = challenge.hints_shown.min(current.hints.len());
                     for (i, text) in current.hints[..shown].iter().enumerate() {
                         hint_line(ui, &palette, i + 1, current.hints.len(), text);

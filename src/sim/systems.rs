@@ -91,6 +91,17 @@ pub fn sync_bench_theme_system(
 
 type FitGate = (With<GateIdentity>, Without<MainCamera>);
 
+/// Whether the open workspace is a challenge, whose card the editor shows
+/// in the left column (an editable workspace named after one, as
+/// `editor::challenge::challenge_of` has it).
+pub fn shows_challenge_card(active: &crate::sim::ActiveCircuit) -> bool {
+    !active.read_only
+        && crate::sim::demos::catalog()
+            .ok()
+            .and_then(|c| c.challenge_for_workspace(&active.name))
+            .is_some()
+}
+
 /// Fit the camera to the circuit after a workspace load, a view change
 /// or a [`FitView`] request: the circuit is centred in the canvas area
 /// the HUD cards leave free ([`HudLayout::free_area`]).
@@ -124,7 +135,14 @@ pub fn fit_camera_to_circuit_system(
     };
     let screen = window.size();
     let scale = crate::ui_style::ui_scale_for(settings.as_deref(), screen);
-    let free = HudLayout::scaled(screen, scale).free_area_in_window(scale);
+    let layout = HudLayout::scaled(screen, scale);
+    // A challenge shows its card in the left column: fit beside it, so
+    // the card hides none of the starter's ports.
+    let free = if shows_challenge_card(&active) {
+        layout.free_area_beside_left_column_in_window(scale)
+    } else {
+        layout.free_area_in_window(scale)
+    };
     let (centre, wpp) = fit_view_around(content, bounds(true), screen, free, FIT_PADDING);
     if let Projection::Orthographic(ortho) = projection.as_mut() {
         ortho.scale = scale_for_wpp(ortho, screen.y, wpp);
@@ -2146,6 +2164,64 @@ pub fn workspace_io_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bug: at 1280x800 the challenge card covered the starter's inputs.
+    /// Fitted beside the card, no port of any starter is under it, at
+    /// the window sizes a player is likely to have (UI scale on auto).
+    #[test]
+    fn challenge_starters_fit_beside_the_card() {
+        use crate::camera::{FIT_PADDING, fit_view_around, world_to_screen};
+        let catalog = crate::sim::demos::catalog().unwrap();
+        let settings = crate::settings::Settings::in_memory();
+        for (w, h) in [
+            (1280.0, 800.0),
+            (1366.0, 768.0),
+            (1600.0, 1000.0),
+            (1920.0, 1080.0),
+        ] {
+            let screen = Vec2::new(w, h);
+            let scale = crate::ui_style::ui_scale_for(Some(&settings), screen);
+            let layout = HudLayout::scaled(screen, scale);
+            let card = layout.left_column_rect(true);
+            let card_right = card.max.x * scale;
+            let free = layout.free_area_beside_left_column_in_window(scale);
+            assert!(
+                free.min.x >= card_right,
+                "{w}x{h}: the fit area is beside the card"
+            );
+            for c in &catalog.challenges {
+                let rects: Vec<Rect> = c
+                    .starter
+                    .root
+                    .nodes
+                    .iter()
+                    .map(|n| Rect::from_center_size(Vec2::new(n.x, n.y), n.kind.size()))
+                    .collect();
+                let Some(content) = rects.iter().copied().reduce(|a, b| a.union(b)) else {
+                    continue; // the lesson starts empty
+                };
+                let inputs = c
+                    .starter
+                    .root
+                    .nodes
+                    .iter()
+                    .zip(&rects)
+                    .filter(|(n, _)| n.kind.is_input())
+                    .map(|(_, r)| *r)
+                    .reduce(|a, b| a.union(b));
+                let (centre, wpp) = fit_view_around(content, inputs, screen, free, FIT_PADDING);
+                for r in &rects {
+                    let left = world_to_screen(Vec2::new(r.min.x, r.max.y), screen, centre, wpp);
+                    let right = world_to_screen(Vec2::new(r.max.x, r.min.y), screen, centre, wpp);
+                    assert!(
+                        left.x >= card_right && right.x <= w && left.y >= 0.0 && right.y <= h,
+                        "{w}x{h}: a port of {} is at {left}..{right}, the card ends at {card_right}",
+                        c.id
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_click_on_empty_canvas_clears_the_selection() {
