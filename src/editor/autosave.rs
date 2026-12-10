@@ -21,9 +21,12 @@
 //! ```
 //!
 //! The record is cleared when the work it holds is safe: the workspace
-//! was saved (or its changes undone back to the saved state), another
-//! workspace was opened with nothing unsaved, or the game exits cleanly
-//! (which saves first: [`crate::sim::systems::save_on_exit_system`]).
+//! was saved and the store holds the save (in browser storage, once the
+//! IndexedDB write has succeeded), its changes were undone back to the
+//! saved state, another workspace was opened with nothing unsaved, or the
+//! game exits and its save on exit succeeds
+//! ([`crate::sim::systems::save_on_exit_system`]; a failed one keeps the
+//! record). An emptied saved workspace is autosaved like any change.
 //! So a record found at start-up means the game did not close cleanly
 //! (a crash, a killed process, a closed tab). Unless the record holds
 //! exactly what is saved under its name (a page closed after its save on
@@ -47,9 +50,11 @@ use super::workspace::{
     Stored, WorkspaceStore, parse_workspace_text, workspace_to_json, write_atomic,
 };
 use crate::GameState;
-use crate::sim::{CircuitReader, LoadWorkspaceEvent, WorkspaceDocument, WorkspaceRevision};
+use crate::sim::{
+    ActiveCircuit, CircuitReader, LoadWorkspaceEvent, WorkspaceDocument, WorkspaceRevision,
+};
 use crate::storage::SharedSlots;
-use crate::storage::slots::{Slot, StorageState};
+use crate::storage::slots::{Slot, SlotState, StorageState};
 
 pub const AUTOSAVE_FORMAT: &str = "gatequest-autosave";
 pub const AUTOSAVE_VERSION: u32 = 1;
@@ -371,7 +376,17 @@ pub enum AutosaveStep {
 impl AutosaveClock {
     /// The open work is `live` (root, name, revision), `dirty` when it is
     /// editable with unsaved changes; `now` in seconds.
-    pub fn step(&mut self, live: (Uuid, &str, u64), dirty: bool, now: f64) -> AutosaveStep {
+    /// `stored`: the store holds what was saved (in browser storage a
+    /// save is in the mirror at once and stored a moment later, or not
+    /// at all if the write fails); a clean workspace whose save is not
+    /// stored yet keeps its record.
+    pub fn step(
+        &mut self,
+        live: (Uuid, &str, u64),
+        dirty: bool,
+        stored: bool,
+        now: f64,
+    ) -> AutosaveStep {
         if let Some((root, since)) = &mut self.awaiting {
             let since = *since.get_or_insert(now);
             if *root != live.0 && now - since < RESTORE_WAIT {
@@ -382,6 +397,9 @@ impl AutosaveClock {
         if !dirty {
             self.since = None;
             self.written = None;
+            if !stored {
+                return AutosaveStep::Nothing;
+            }
             if std::mem::take(&mut self.stored) {
                 return AutosaveStep::Clear;
             }
@@ -499,10 +517,18 @@ pub fn autosave_system(
     let active = &reader.active;
     let dirty = !active.read_only && revision.is_dirty();
     let live = (active.uuid, active.name.as_str(), revision.current);
-    let step = autosave
-        .bypass_change_detection()
-        .clock
-        .step(live, dirty, time.elapsed_secs_f64());
+    // Browser storage: a save is safe once IndexedDB holds it.
+    let stored = autosave.workspaces.as_ref().is_none_or(|store| {
+        !matches!(
+            store.slot_state(&active.name),
+            Some(SlotState::Pending | SlotState::SessionOnly(_))
+        )
+    });
+    let step =
+        autosave
+            .bypass_change_detection()
+            .clock
+            .step(live, dirty, stored, time.elapsed_secs_f64());
     match step {
         AutosaveStep::Nothing => {}
         AutosaveStep::Clear => {
@@ -515,7 +541,15 @@ pub fn autosave_system(
             // Mark it written even on failure: retried after the next
             // change, not every frame.
             autosave.bypass_change_detection().clock.written(live);
-            if workspace.root.nodes.is_empty() && workspace.definitions.is_empty() {
+            // An empty workspace that was never saved has nothing to
+            // keep; an emptied saved one does (an older record must not
+            // bring its parts back).
+            let empty = workspace.root.nodes.is_empty() && workspace.definitions.is_empty();
+            let saved = autosave
+                .workspaces
+                .as_ref()
+                .is_some_and(|store| store.stored(&active.name) == Stored::Root(active.uuid));
+            if empty && !saved {
                 return;
             }
             match Recovery::of(&active.name, &workspace, now_unix())
@@ -528,13 +562,26 @@ pub fn autosave_system(
     }
 }
 
-/// After the save on exit: the work is safe, the record goes.
-pub fn clear_on_exit_system(mut exit: MessageReader<AppExit>, autosave: Res<Autosave>) {
+/// After the save on exit: the work is safe, the record goes; if the
+/// save failed (the work is still unsaved), it stays for the next start.
+pub fn clear_on_exit_system(
+    mut exit: MessageReader<AppExit>,
+    autosave: Res<Autosave>,
+    active: Option<Res<ActiveCircuit>>,
+    revision: Option<Res<WorkspaceRevision>>,
+) {
     if exit.read().next().is_none() {
         return;
     }
     // Answered or not, a pending offer stays for the next start.
     if autosave.offer.is_some() {
+        return;
+    }
+    // The save on exit marks the work saved when it succeeds: still
+    // unsaved, the record is all there is of it.
+    let unsaved = revision.is_some_and(|r| r.is_dirty()) && active.is_none_or(|a| !a.read_only);
+    if unsaved {
+        warn!("Keeping the autosave: the work was not saved on exit");
         return;
     }
     if let Some(recovery) = &autosave.store
@@ -828,42 +875,50 @@ mod tests {
         let root = Uuid::new_v4();
         let at = |rev| (root, "Adder", rev);
         // Clean: nothing.
-        assert_eq!(clock.step(at(0), false, 0.0), AutosaveStep::Nothing);
+        assert_eq!(clock.step(at(0), false, true, 0.0), AutosaveStep::Nothing);
         // An edit: written once the interval has passed since it began.
-        assert_eq!(clock.step(at(1), true, 1.0), AutosaveStep::Nothing);
-        assert_eq!(clock.step(at(2), true, 20.0), AutosaveStep::Nothing);
+        assert_eq!(clock.step(at(1), true, true, 1.0), AutosaveStep::Nothing);
+        assert_eq!(clock.step(at(2), true, true, 20.0), AutosaveStep::Nothing);
         assert_eq!(
-            clock.step(at(3), true, 1.0 + AUTOSAVE_INTERVAL),
+            clock.step(at(3), true, true, 1.0 + AUTOSAVE_INTERVAL),
             AutosaveStep::Write
         );
         clock.written(at(3));
         // Unchanged since: nothing more, however long.
-        assert_eq!(clock.step(at(3), true, 500.0), AutosaveStep::Nothing);
+        assert_eq!(clock.step(at(3), true, true, 500.0), AutosaveStep::Nothing);
         // Changed again: another interval.
-        assert_eq!(clock.step(at(4), true, 501.0), AutosaveStep::Nothing);
+        assert_eq!(clock.step(at(4), true, true, 501.0), AutosaveStep::Nothing);
         assert_eq!(
-            clock.step(at(4), true, 501.0 + AUTOSAVE_INTERVAL),
+            clock.step(at(4), true, true, 501.0 + AUTOSAVE_INTERVAL),
             AutosaveStep::Write
         );
         clock.written(at(4));
-        // Saved: the record goes, once.
-        assert_eq!(clock.step(at(4), false, 600.0), AutosaveStep::Clear);
-        assert_eq!(clock.step(at(4), false, 601.0), AutosaveStep::Nothing);
+        // Saved but not stored yet (a browser write running): kept.
+        assert_eq!(
+            clock.step(at(4), false, false, 599.0),
+            AutosaveStep::Nothing
+        );
+        // Saved and stored: the record goes, once.
+        assert_eq!(clock.step(at(4), false, true, 600.0), AutosaveStep::Clear);
+        assert_eq!(clock.step(at(4), false, true, 601.0), AutosaveStep::Nothing);
         // A restored record: the frames before the restored workspace
         // opens (another one, clean) leave it; once open, it is kept
         // while unsaved and cleared when saved.
         let restored = Uuid::new_v4();
         clock.restoring(restored);
-        assert_eq!(clock.step(at(4), false, 602.0), AutosaveStep::Nothing);
-        assert_eq!(clock.step(at(4), false, 603.0), AutosaveStep::Nothing);
+        assert_eq!(clock.step(at(4), false, true, 602.0), AutosaveStep::Nothing);
+        assert_eq!(clock.step(at(4), false, true, 603.0), AutosaveStep::Nothing);
         let mine = |rev| (restored, "Adder", rev);
-        assert_eq!(clock.step(mine(0), true, 604.0), AutosaveStep::Nothing);
-        assert_eq!(clock.step(mine(0), false, 700.0), AutosaveStep::Clear);
+        assert_eq!(
+            clock.step(mine(0), true, true, 604.0),
+            AutosaveStep::Nothing
+        );
+        assert_eq!(clock.step(mine(0), false, true, 700.0), AutosaveStep::Clear);
         // A restore that never opens stops holding the clock.
         clock.restoring(Uuid::new_v4());
-        assert_eq!(clock.step(at(4), false, 800.0), AutosaveStep::Nothing);
+        assert_eq!(clock.step(at(4), false, true, 800.0), AutosaveStep::Nothing);
         assert_eq!(
-            clock.step(at(4), false, 800.0 + RESTORE_WAIT),
+            clock.step(at(4), false, true, 800.0 + RESTORE_WAIT),
             AutosaveStep::Clear
         );
     }

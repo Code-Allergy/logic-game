@@ -776,17 +776,25 @@ impl WorkspaceStore {
                 self.save(&to, &workspace).map_err(|e| cannot(&e))?;
             }
             StoreKind::Browser { slots, .. } => {
-                if same_key {
+                let (workspace, _) = label_unlabelled_ports(&workspace);
+                let text = workspace_json(&to, &workspace).map_err(|e| cannot(&e))?;
+                let mut slots = slots.lock();
+                // One write under the new key, with the new spelling (a
+                // change of case only: the same key, replaced in one
+                // write). The old key goes only once the new entry is
+                // stored: a failed write loses nothing.
+                slots
+                    .put(
+                        &name_key(&to),
+                        Slot {
+                            name: to.clone(),
+                            text: text.into(),
+                        },
+                    )
+                    .map_err(|e| cannot(&e))?;
+                if !same_key {
                     slots
-                        .lock()
-                        .remove(&name_key(from))
-                        .map_err(|e| cannot(&e))?;
-                    self.save(&to, &workspace).map_err(|e| cannot(&e))?;
-                } else {
-                    self.save(&to, &workspace).map_err(|e| cannot(&e))?;
-                    slots
-                        .lock()
-                        .remove(&name_key(from))
+                        .remove_once_stored(&name_key(from), &name_key(&to))
                         .map_err(|e| cannot(&e))?;
                 }
             }
@@ -802,7 +810,9 @@ impl WorkspaceStore {
         self.availability().map_err(|e| cannot(&e))?;
         let workspace = self.read(name).map_err(|e| cannot(&e))?;
         let copy_name = self.unique_name(&format!("{} (copy)", name.trim()));
-        let copy = demos::editable_copy(&workspace, &copy_name);
+        let mut copy = demos::editable_copy(&workspace, &copy_name);
+        // Watched signals name parts, whose ids the copy keeps.
+        copy.watches = workspace.watches.clone();
         self.save(&copy_name, &copy).map_err(|e| cannot(&e))?;
         Ok(copy_name)
     }
@@ -1764,6 +1774,130 @@ mod tests {
 
     /// Rename, duplicate and delete, in a folder and in browser storage:
     /// the same rules, and nothing is ever lost or replaced.
+    /// Browser storage whose writes wait for the test, and the storage's
+    /// own contents: the writes that succeeded, applied in order.
+    struct SlowStorage {
+        slots: SharedSlots,
+        persist: crate::storage::slots::tests::ManualPersist,
+        stored: std::collections::BTreeMap<String, String>,
+        done: usize,
+    }
+
+    impl SlowStorage {
+        fn new() -> Self {
+            let persist = crate::storage::slots::tests::ManualPersist::default();
+            let mut slots = Slots::new(Box::new(persist.clone()));
+            slots.loaded(Vec::new());
+            Self {
+                slots: SharedSlots::new(slots),
+                persist,
+                stored: Default::default(),
+                done: 0,
+            }
+        }
+
+        fn store(&self) -> WorkspaceStore {
+            WorkspaceStore::in_browser(self.slots.clone(), &[])
+        }
+
+        /// Finish the writes started since the last call, in order; a
+        /// write of a key in `fail` fails (a full disk).
+        fn finish(&mut self, fail: &[&str]) {
+            let started: Vec<_> = self.persist.started.lock().unwrap()[self.done..].to_vec();
+            self.done += started.len();
+            for (seq, key, slot) in started {
+                let failed = slot.is_some() && fail.contains(&key.as_str());
+                if !failed {
+                    match &slot {
+                        Some(slot) => self.stored.insert(key.clone(), slot.name.clone()),
+                        None => self.stored.remove(&key),
+                    };
+                }
+                let result = if failed {
+                    Err("QuotaExceededError".to_string())
+                } else {
+                    Ok(())
+                };
+                self.slots.lock().finish(seq, result);
+            }
+        }
+    }
+
+    /// A rename in browser storage never leaves the storage without the
+    /// workspace: the old entry goes only once the new one is stored.
+    #[test]
+    fn a_browser_rename_whose_write_fails_keeps_the_workspace() {
+        let mut disk = SlowStorage::new();
+        let store = disk.store();
+        store.save("Adder", &workspace("Adder")).unwrap();
+        disk.finish(&[]);
+
+        // The new entry's write fails: the old one is still stored.
+        store.rename("Adder", "Sum").unwrap();
+        disk.finish(&[&name_key("Sum")]);
+        disk.finish(&[]);
+        assert!(
+            disk.stored.contains_key(&name_key("Adder")),
+            "{:?}",
+            disk.stored
+        );
+        assert!(store.contains("Adder"), "still listed");
+
+        // It works: the old entry goes once the new one is stored.
+        store.rename("Adder", "Total").unwrap();
+        assert!(store.contains("Adder"), "kept until the new one is stored");
+        disk.finish(&[]);
+        disk.finish(&[]);
+        assert!(
+            !disk.stored.contains_key(&name_key("Adder")),
+            "{:?}",
+            disk.stored
+        );
+        assert!(disk.stored.contains_key(&name_key("Total")));
+        assert!(!store.contains("Adder"));
+
+        // A change of case only is one write under the same key: a failed
+        // write leaves the stored entry as it was.
+        store.rename("Total", "TOTAL").unwrap();
+        disk.finish(&[&name_key("TOTAL")]);
+        disk.finish(&[]);
+        assert_eq!(
+            disk.stored.get(&name_key("Total")).map(String::as_str),
+            Some("Total")
+        );
+        store.rename("TOTAL", "TOTAL").unwrap();
+        disk.finish(&[]);
+        assert_eq!(
+            disk.stored.get(&name_key("Total")).map(String::as_str),
+            Some("TOTAL")
+        );
+    }
+
+    /// A duplicate keeps the workspace's watched signals (they name
+    /// parts, whose ids a copy keeps).
+    #[test]
+    fn a_duplicate_keeps_the_watched_signals() {
+        let dir = temp_dir();
+        let store = WorkspaceStore::in_dir(&dir);
+        let mut ws = workspace("Adder");
+        let gate = ws.root.nodes[0].id;
+        ws.watches.push(crate::sim::WatchedSignal {
+            path: Vec::new(),
+            gate,
+            pin: 0,
+            port: None,
+            input: false,
+            label: "A".into(),
+            width: 1,
+        });
+        store.save("Adder", &ws).unwrap();
+        let copy = store.duplicate("Adder").unwrap();
+        let copy = store.read(&copy).unwrap();
+        assert_eq!(copy.watches, ws.watches);
+        assert!(copy.root.nodes.iter().any(|n| n.id == gate));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[test]
     fn workspaces_are_renamed_duplicated_and_deleted_safely() {
         let dir = temp_dir();

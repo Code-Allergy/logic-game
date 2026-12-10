@@ -144,8 +144,10 @@ permissions it has.
   not saved.
 - Autosave: while the open workspace has unsaved changes, they are
   written every 30 seconds to `.autosave.json` in the workspaces folder
-  (in the web build, a hidden record in browser storage). A clean exit or
-  a save removes it. If the game did not close cleanly, the editor offers
+  (in the web build, a hidden record in browser storage). A save removes
+  it once the save is stored (in the web build, once IndexedDB has it),
+  and so does an exit whose save succeeded; if that save fails, the
+  record stays. If the game did not close cleanly, the editor offers
   the work back at the next start: Restore opens it as an unsaved
   workspace (under a free name if a different workspace has its name
   now), Discard puts it aside as `.autosave.discarded.json`.

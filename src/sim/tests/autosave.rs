@@ -16,11 +16,15 @@ use crate::editor::workspace::WorkspaceStore;
 use crate::sim::{ActiveCircuit, WorkspaceRevision};
 
 fn autosave_app(dir: &std::path::Path) -> App {
+    store_app(WorkspaceStore::in_dir(dir))
+}
+
+fn store_app(store: WorkspaceStore) -> App {
     let mut app = app();
     if !app.world().contains_resource::<Time<Real>>() {
         app.init_resource::<Time<Real>>();
     }
-    app.insert_resource(Autosave::new(Some(WorkspaceStore::in_dir(dir))))
+    app.insert_resource(Autosave::new(Some(store)))
         .init_resource::<EditorState>()
         .add_systems(Update, (recovery_check_system, autosave_system).chain());
     app
@@ -151,5 +155,131 @@ fn discarded_work_is_put_aside_and_read_only_demos_are_never_autosaved() {
         "kept aside in case of a wrong click"
     );
     assert!(app.world().resource::<Autosave>().offer.is_none());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// Browser storage whose writes wait until the test finishes them.
+fn slow_browser() -> (
+    WorkspaceStore,
+    crate::storage::SharedSlots,
+    crate::storage::slots::tests::ManualPersist,
+) {
+    use crate::storage::slots::{Slots, tests::ManualPersist};
+    let persist = ManualPersist::default();
+    let mut slots = Slots::new(Box::new(persist.clone()));
+    slots.loaded(Vec::new());
+    let slots = crate::storage::SharedSlots::new(slots);
+    (
+        WorkspaceStore::in_browser(slots.clone(), &[]),
+        slots,
+        persist,
+    )
+}
+
+/// Finish every write started so far, with `result`.
+fn finish_all(
+    slots: &crate::storage::SharedSlots,
+    persist: &crate::storage::slots::tests::ManualPersist,
+    result: Result<(), String>,
+) {
+    let started: Vec<u64> = persist
+        .started
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|w| w.0)
+        .collect();
+    for seq in started {
+        slots.lock().finish(seq, result.clone());
+    }
+}
+
+/// In browser storage a save is in the game at once and in IndexedDB
+/// later: the recovery record stays until the save is stored there.
+#[test]
+fn the_record_stays_until_a_browser_save_is_stored() {
+    use crate::editor::autosave::AUTOSAVE_KEY;
+    let (store, slots, persist) = slow_browser();
+    let mut app = store_app(store.clone());
+    wait(&mut app, 0.0);
+    load(&mut app, editable("Adder"));
+    create_gate(&mut app, GateKind::Not { w: 1 }, "n");
+    wait(&mut app, 0.5);
+    wait(&mut app, AUTOSAVE_INTERVAL);
+    assert!(slots.lock().get(AUTOSAVE_KEY).is_some(), "autosaved");
+
+    // Saved: in the mirror at once, the write still running.
+    let workspace = read_back(&mut app);
+    store.save("Adder", &workspace).unwrap();
+    app.world_mut()
+        .resource_mut::<WorkspaceRevision>()
+        .mark_saved();
+    wait(&mut app, 1.0);
+    assert!(
+        slots.lock().get(AUTOSAVE_KEY).is_some(),
+        "kept while the save is not stored"
+    );
+    // Stored: the record goes.
+    finish_all(&slots, &persist, Ok(()));
+    wait(&mut app, 1.0);
+    assert!(
+        slots.lock().get(AUTOSAVE_KEY).is_none(),
+        "cleared once stored"
+    );
+}
+
+/// The exit's save failed (only logged): the record stays for the next
+/// start. Nothing unsaved: it goes.
+#[test]
+fn the_record_stays_when_the_exit_save_failed() {
+    use crate::editor::autosave::clear_on_exit_system;
+    let dir = temp_dir();
+    let record = dir.join(AUTOSAVE_FILE);
+    let mut app = autosave_app(&dir);
+    app.add_systems(Last, clear_on_exit_system);
+    load(&mut app, editable("Adder"));
+    create_gate(&mut app, GateKind::Not { w: 1 }, "n");
+    wait(&mut app, 0.5);
+    wait(&mut app, AUTOSAVE_INTERVAL);
+    assert!(record.exists());
+    // Exit with the changes still unsaved (the save on exit failed).
+    app.world_mut().write_message(AppExit::Success);
+    app.update();
+    assert!(record.exists(), "kept: the work is only in the record");
+    // Saved, then exit: it goes.
+    app.world_mut()
+        .resource_mut::<WorkspaceRevision>()
+        .mark_saved();
+    app.world_mut().write_message(AppExit::Success);
+    app.update();
+    assert!(!record.exists());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// Deleting every part of a saved workspace is a change like any other:
+/// it is autosaved, so an older record cannot bring the parts back.
+#[test]
+fn emptying_a_saved_workspace_is_autosaved() {
+    let dir = temp_dir();
+    let record = dir.join(AUTOSAVE_FILE);
+    let ws = editable("Adder");
+    WorkspaceStore::in_dir(&dir).save("Adder", &ws).unwrap();
+    let mut app = autosave_app(&dir);
+    load(&mut app, ws);
+    let mut q = app
+        .world_mut()
+        .query_filtered::<Entity, With<GateIdentity>>();
+    let gates: Vec<Entity> = q.iter(app.world()).collect();
+    for entity in gates {
+        app.world_mut().write_message(DeleteGate { entity });
+    }
+    settle(&mut app);
+    assert_eq!(root_node_count(&app), 0);
+    assert!(app.world().resource::<WorkspaceRevision>().is_dirty());
+    wait(&mut app, 0.5);
+    wait(&mut app, AUTOSAVE_INTERVAL);
+    let text = std::fs::read_to_string(&record).expect("the empty workspace is autosaved");
+    let saved = crate::editor::autosave::Recovery::from_json(&text).unwrap();
+    assert!(saved.workspace().unwrap().root.nodes.is_empty());
     std::fs::remove_dir_all(dir).ok();
 }
