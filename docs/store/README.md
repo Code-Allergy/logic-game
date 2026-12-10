@@ -10,7 +10,7 @@ and where each piece is.
 | Steam | [publishing.md](publishing.md#steam) | Checklist only |
 | Short and long description, tags | [descriptions.md](descriptions.md) | Drafted |
 | Capsule, cover, header and banner images | [images.md](images.md) | Sizes and content specified; art not made |
-| Screenshots | [images.md](images.md#screenshots), `docs/store/screenshots/` | Shot list written; captures in the folder where made |
+| Screenshots | [images.md](images.md#screenshots), [screenshots/](screenshots/README.md) | 7 draft captures (1920 x 1080), retake before publishing |
 | Trailer (optional) | [images.md](images.md#trailer-optional) | Shot list |
 | Icon | `src/icon.rs` (drawn in code); `cargo run --example icons -- out/` writes PNGs at 16 to 1024 px, an `.ico` and a macOS `.iconset` | Done |
 | Privacy and data | [descriptions.md](descriptions.md#privacy-and-data) | Drafted: no network, no accounts, no telemetry |
