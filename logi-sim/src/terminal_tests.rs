@@ -293,6 +293,37 @@ fn an_engine_keeps_bytes_across_a_load() {
     assert_eq!(transmitted(&core, term), b"early");
 }
 
+/// Bytes waiting for a terminal that a new program no longer has are
+/// dropped (counted), so nothing keeps the feeds busy.
+#[test]
+fn bytes_for_a_removed_terminal_are_dropped() {
+    let (d, term) = echo();
+    // A design with no terminal at all.
+    let mut other = Design::new("plain");
+    let r = other.root;
+    let mut b = other.builder(r);
+    let a = b.input("a", 1);
+    b.output("y", a);
+    let mut feeds = crate::terminal::TerminalFeeds::default();
+    let mut sim = sim_of(&d, SimOptions::default());
+    // The queue holds 16: the rest waits.
+    feeds.push(target(term), &[b'x'; 40], Some(&mut sim));
+    assert!(feeds.active());
+    // No program yet: still waiting, but nothing can move it.
+    feeds.resolve(None);
+    assert!(!feeds.active());
+    assert_eq!(feeds.dropped, 0);
+    feeds.resolve(Some(&sim));
+    assert!(feeds.active());
+    // A program without that terminal: dropped.
+    let other_sim = sim_of(&other, SimOptions::default());
+    feeds.resolve(Some(&other_sim));
+    assert!(!feeds.active());
+    assert_eq!(feeds.dropped, 40 - 16);
+    feeds.resolve(Some(&sim));
+    assert!(!feeds.active(), "gone for good");
+}
+
 /// The threaded engine: bytes sent from another thread come back out.
 #[test]
 fn a_threaded_engine_takes_bytes() {

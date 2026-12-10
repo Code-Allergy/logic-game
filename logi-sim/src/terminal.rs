@@ -50,9 +50,12 @@ struct Feed {
 }
 
 impl TerminalFeeds {
-    /// Whether any bytes wait.
+    /// Whether any bytes wait for a terminal of the program (bytes for a
+    /// program not there yet do not count: no run can move them).
     pub fn active(&self) -> bool {
-        self.feeds.iter().any(|f| !f.backlog.is_empty())
+        self.feeds
+            .iter()
+            .any(|f| f.port.is_some() && !f.backlog.is_empty())
     }
 
     /// Queue `bytes` for `target` and move what fits now into `sim`.
@@ -94,14 +97,24 @@ impl TerminalFeeds {
         }
     }
 
-    /// Find the terminals in `sim` (a new program); bytes still waiting
-    /// stay, for a terminal that is still there.
+    /// Find the terminals in `sim` (a new program): bytes still waiting
+    /// stay for a terminal that is still there, and are dropped (counted in
+    /// [`Self::dropped`]) for one that is gone. With no program (`None`)
+    /// they all wait for one.
     pub fn resolve(&mut self, sim: Option<&Sim>) {
+        let Some(sim) = sim else {
+            for f in &mut self.feeds {
+                f.port = None;
+            }
+            return;
+        };
         for f in &mut self.feeds {
-            f.port = sim.and_then(|s| Self::port(s, &f.target));
+            f.port = Self::port(sim, &f.target);
+            if f.port.is_none() {
+                self.dropped += f.backlog.len() as u64;
+            }
         }
-        self.feeds
-            .retain(|f| f.port.is_some() || !f.backlog.is_empty());
+        self.feeds.retain(|f| f.port.is_some());
     }
 
     /// Forget every waiting byte (a reset empties the queues too).
