@@ -286,3 +286,281 @@ pub(super) fn plan(p: &Program, bodies: &[BodyRef<'_>], st: &Stream, live_end: &
     }
     Plan { store, used }
 }
+
+/// Profiling aid (`LOGI_JIT_RUN_STATS`, see `tune.rs`): prints to stderr
+/// how the live instructions of a superstep's stream group into runs of
+/// one op of one block (instructions that never read each other), by op,
+/// width, guarded or not and run length; where the operands of runs of 2
+/// or more come from (memory or a register, contiguous slots or not); and
+/// an upper bound of what a slot layout could make vector operations of:
+/// runs whose literal fields agree and whose every operand vector is a
+/// splat, contiguous, aligned with one earlier run's results, or read
+/// only from slots no settle writes. Measured to decide whether SIMD
+/// code generation would pay (it would not, on the NES and Game Boy:
+/// docs/performance.md).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn run_stats(p: &Program, bodies: &[BodyRef<'_>], st: &Stream, pl: &Plan, ticks: u64) {
+    use crate::compile::Op;
+    use std::collections::BTreeMap;
+    let bits = super::bits::SlotBits::of(p);
+    let wclass = |s: u32| -> u32 {
+        let w = 64 - bits.bits(s).leading_zeros();
+        match w {
+            0..=1 => 1,
+            2..=8 => 8,
+            9..=16 => 16,
+            17..=32 => 32,
+            _ => 64,
+        }
+    };
+    // block index of instruction k, per body
+    let block_of: Vec<Vec<u32>> = bodies
+        .iter()
+        .map(|b| {
+            let mut v = vec![u32::MAX; b.instrs.len()];
+            for (bi, bl) in b.blocks.iter().enumerate() {
+                if !bl.packed {
+                    for k in bl.start..bl.start + bl.len {
+                        v[k as usize] = bi as u32;
+                    }
+                }
+            }
+            v
+        })
+        .collect();
+    // One live instruction of the stream.
+    #[derive(Clone)]
+    struct L {
+        op: Op,
+        w: u32,
+        guarded: bool,
+        key: (u32, u32, u32, u32), // chunk, seg, body, block
+        dst: u32,
+        ops: [u32; 3],
+        // operand loaded from memory (not written earlier in this chunk)
+        mem: [bool; 3],
+        stored: bool,
+        // literal fields (slot fields as u32::MAX) and imm
+        lits: [u32; 3],
+        imm: u64,
+    }
+    let mut lives: Vec<L> = Vec::new();
+    let (mut n_items, mut n_dead, mut n_commit, mut n_pack) = (0usize, 0usize, 0usize, 0usize);
+    let mut wi = 0usize;
+    for (ci, ch) in st.chunks.iter().enumerate() {
+        let mut written: foldhash::HashSet<u32> = Default::default();
+        let mut cur = 0;
+        for &(item, seg) in ch {
+            if seg != cur {
+                // leaving a region drops its writes from the cache
+                written.clear();
+                cur = seg;
+            }
+            let mut ws = smallvec::SmallVec::<[u32; 4]>::new();
+            accesses(p, bodies, item, |_| {}, |s| ws.push(s));
+            let w0 = wi;
+            wi += ws.len();
+            match item {
+                SItem::Commit { .. } => {
+                    n_commit += 1;
+                    for s in ws {
+                        written.insert(s);
+                    }
+                }
+                SItem::Settle { body, item, .. } => {
+                    n_items += 1;
+                    match item {
+                        Item::Pack { .. } => n_pack += 1,
+                        Item::Instr { op, k } => {
+                            if !pl.used[w0] {
+                                n_dead += 1;
+                                continue;
+                            }
+                            let b = &bodies[body as usize];
+                            let i = b.instrs[k as usize];
+                            let (sa, sb, sc) = op.slot_operands();
+                            let o = [
+                                if sa { i.a } else { u32::MAX },
+                                if sb { i.b } else { u32::MAX },
+                                if sc { i.c } else { u32::MAX },
+                            ];
+                            let mem = o.map(|s| s != u32::MAX && !written.contains(&s));
+                            lives.push(L {
+                                op,
+                                w: wclass(i.dst),
+                                guarded: seg != 0,
+                                key: (ci as u32, seg, body, block_of[body as usize][k as usize]),
+                                dst: i.dst,
+                                ops: o,
+                                mem,
+                                stored: pl.store[w0],
+                                lits: [
+                                    if sa { u32::MAX } else { i.a },
+                                    if sb { u32::MAX } else { i.b },
+                                    if sc { u32::MAX } else { i.c },
+                                ],
+                                imm: b.imms.get(k as usize).copied().unwrap_or(0),
+                            });
+                            written.insert(i.dst);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // runs: maximal consecutive lives with the same key
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut s = 0;
+    for k in 1..=lives.len() {
+        if k == lives.len() || lives[k].key != lives[s].key {
+            runs.push((s, k));
+            s = k;
+        }
+    }
+    // Layout upper bound: per run >= 2, whether each operand vector is a
+    // splat, already contiguous, aligned lane for lane with one earlier
+    // run's results, or read only from slots no settle writes (state,
+    // inputs, constants: free to lay out); and literal fields equal.
+    {
+        let mut producer: foldhash::HashMap<u32, (usize, usize)> = Default::default();
+        let written_any: foldhash::HashSet<u32> = lives.iter().map(|l| l.dst).collect();
+        let mut cls: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut vec_ok = [0usize; 2];
+        let mut vec_ok_ops: BTreeMap<String, usize> = BTreeMap::new();
+        for (ri, &(a, b)) in runs.iter().enumerate() {
+            let len = b - a;
+            if len >= 2 {
+                let mut ok = lives[a..b]
+                    .iter()
+                    .all(|l| l.lits == lives[a].lits && l.imm == lives[a].imm);
+                if !ok {
+                    *cls.entry("literal fields differ").or_default() += len;
+                }
+                for x in 0..3 {
+                    if lives[a].ops[x] == u32::MAX {
+                        continue;
+                    }
+                    let v: Vec<u32> = lives[a..b].iter().map(|l| l.ops[x]).collect();
+                    let c = if v.iter().all(|&s| s == v[0]) {
+                        "splat"
+                    } else if v.windows(2).all(|w| w[1] == w[0] + 1) {
+                        "contig"
+                    } else if v.iter().all(|s| !written_any.contains(s)) {
+                        "free (not written by the settle)"
+                    } else {
+                        let pr: Vec<Option<(usize, usize)>> =
+                            v.iter().map(|s| producer.get(s).copied()).collect();
+                        if pr.iter().all(|q| q.is_some())
+                            && pr.iter().all(|q| q.unwrap().0 == pr[0].unwrap().0)
+                            && pr
+                                .windows(2)
+                                .all(|w| w[1].unwrap().1 == w[0].unwrap().1 + 1)
+                        {
+                            "aligned with one producer run"
+                        } else {
+                            ok = false;
+                            "scattered"
+                        }
+                    };
+                    *cls.entry(c).or_default() += len;
+                }
+                let g = usize::from(lives[a].guarded);
+                if ok {
+                    vec_ok[g] += len;
+                    *vec_ok_ops
+                        .entry(format!(
+                            "{:?}{}",
+                            lives[a].op,
+                            if g == 1 { " (g)" } else { "" }
+                        ))
+                        .or_default() += len;
+                }
+            }
+            for (j, l) in lives[a..b].iter().enumerate() {
+                producer.insert(l.dst, (ri, j));
+            }
+        }
+        eprintln!("  layout bound, operand vectors of runs >=2 (lanes): {cls:?}");
+        eprintln!(
+            "  runs >=2 with every operand vectorizable by layout: {} unguarded, {} guarded instrs (literal fields and masks equal); {vec_ok_ops:?}",
+            vec_ok[0], vec_ok[1]
+        );
+    }
+    eprintln!(
+        "SIMD stats: superstep of {ticks} ticks, {} chunks: {n_items} settle items ({n_pack} packed, {n_dead} dead), {n_commit} commits, {} live instrs ({} unguarded)",
+        st.chunks.len(),
+        lives.len(),
+        lives.iter().filter(|l| !l.guarded).count()
+    );
+    for guarded in [false, true] {
+        // (op, w) -> [all, >=2, >=4, >=8]
+        let mut by: BTreeMap<(String, u32), [usize; 4]> = BTreeMap::new();
+        let mut tot = [0usize; 4];
+        // run-level operand facts over runs >= 2 (instr counts)
+        let (mut in2, mut opmem, mut opreg, mut contig_op, mut contig_dst, mut stored, mut ops_n) =
+            (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+        let mut hist: BTreeMap<usize, usize> = BTreeMap::new();
+        for &(a, b) in &runs {
+            if lives[a].guarded != guarded {
+                continue;
+            }
+            let len = b - a;
+            *hist.entry(len.min(64)).or_default() += len;
+            // split by width within the run
+            for l in &lives[a..b] {
+                let e = by.entry((format!("{:?}", l.op), l.w)).or_default();
+                e[0] += 1;
+                tot[0] += 1;
+                for (j, m) in [2, 4, 8].into_iter().enumerate() {
+                    if len >= m {
+                        e[j + 1] += 1;
+                        tot[j + 1] += 1;
+                    }
+                }
+            }
+            if len >= 2 {
+                in2 += len;
+                for (j, l) in lives[a..b].iter().enumerate() {
+                    stored += usize::from(l.stored);
+                    if j > 0 && l.dst == lives[a + j - 1].dst + 1 {
+                        contig_dst += 1;
+                    }
+                    for x in 0..3 {
+                        if l.ops[x] == u32::MAX {
+                            continue;
+                        }
+                        ops_n += 1;
+                        if l.mem[x] {
+                            opmem += 1;
+                        } else {
+                            opreg += 1;
+                        }
+                        if j > 0 && l.ops[x] == lives[a + j - 1].ops[x].wrapping_add(1) {
+                            contig_op += 1;
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "  {}: {} instrs; in runs >=2 {}, >=4 {}, >=8 {}",
+            if guarded { "guarded" } else { "unguarded" },
+            tot[0],
+            tot[1],
+            tot[2],
+            tot[3]
+        );
+        eprintln!(
+            "    runs>=2: operands {ops_n} ({opmem} from memory, {opreg} in registers), {contig_op} operand lanes contiguous with the previous lane; dsts {in2}: {contig_dst} contiguous, {stored} stored"
+        );
+        eprintln!("    instrs by run length: {hist:?}");
+        let mut v: Vec<_> = by.into_iter().collect();
+        v.sort_by_key(|(_, c)| std::cmp::Reverse(c[0]));
+        for ((op, w), c) in v.into_iter().take(30) {
+            eprintln!(
+                "    {op:>9} w<={w:<2}: {:5} | >=2 {:5} >=4 {:5} >=8 {:5}",
+                c[0], c[1], c[2], c[3]
+            );
+        }
+    }
+}

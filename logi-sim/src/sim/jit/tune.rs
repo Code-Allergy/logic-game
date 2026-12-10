@@ -19,6 +19,9 @@
 //! - `LOGI_JIT_REMAT`: native code loads a slot's value again once it went
 //!   unused for more than this many items (`0`: never), see
 //!   [`super::REMAT`].
+//! - `LOGI_JIT_RUN_STATS`: `1` prints, for every superstep compiled
+//!   natively, how its instructions group into runs of one op that could
+//!   be vector operations (`superstep::run_stats`).
 //!
 //! The superstep's chunk is a `SimOptions` field
 //! (`SimOptions::superstep_chunk`); the benches read it from
@@ -40,6 +43,8 @@ pub struct Tune {
     pub narrow: bool,
     #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
     pub remat: u32,
+    #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
+    pub run_stats: bool,
 }
 
 fn env<T: std::str::FromStr>(name: &str) -> Option<T> {
@@ -63,5 +68,6 @@ pub fn get() -> &'static Tune {
         settle_entry: env::<u8>("LOGI_JIT_ENTRY").map_or(super::SETTLE_ENTRY, |v| v != 0),
         narrow: env::<u8>("LOGI_JIT_NARROW").is_none_or(|v| v != 0),
         remat: env("LOGI_JIT_REMAT").unwrap_or(super::REMAT),
+        run_stats: env::<u8>("LOGI_JIT_RUN_STATS").is_some_and(|v| v != 0),
     })
 }
