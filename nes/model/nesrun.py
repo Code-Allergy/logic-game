@@ -81,6 +81,9 @@ class Machine:
 
     # ── one CPU cycle's bookkeeping ─────────────────────────────────────
     def _tick(self, w=None, r=None):
+        # The CPU samples the interrupt line as it stood when the cycle began
+        # (before the APU's update in this cycle), as the circuit does.
+        self.cpu.irq = bool(self.apu.irq)
         self.apu.cycle(w, r)
         d = self.apu.dmc
         if d.want_dma:
@@ -97,8 +100,7 @@ class Machine:
             self._mix = self.apu.out
             self.events.append((self.cycle, self._mix))
         self.cycle += 1
-        # the next cycle's inputs: the interrupt line and the frame's vertical blank
-        self.cpu.irq = bool(self.apu.irq)
+        # the next cycle's frame vertical blank
         t = self.cycle % FRAME
         if t == 0:
             self.vbl = True

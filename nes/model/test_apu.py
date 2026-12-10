@@ -211,5 +211,30 @@ class TriangleNoise(unittest.TestCase):
         self.assertLess(len(short), 100)               # mode 1: a 93-step sequence
 
 
+def blank_machine():
+    """A model machine on an empty NROM cartridge (16 KiB of NOPs, reset at $8000)."""
+    import nesrun
+    prg = bytearray([0xEA]) * 0x4000
+    prg[0x3FFC:0x3FFE] = b"\x00\x80"
+    return nesrun.Machine(b"NES\x1a\x01\x01\x00\x00" + bytes(8) + bytes(prg) + bytes(0x2000))
+
+
+class Machine(unittest.TestCase):
+    def test_irq_line_sampled_at_cycle_start(self):
+        """The CPU sees the interrupt line as it stood before the APU's update in
+        the cycle, as the circuit does: the cycle in which the frame IRQ flag
+        is set still presents a clear line, the next one the set line."""
+        m = blank_machine()
+        m._tick((0x4017, 0))
+        for _ in range(40000):
+            m._tick()
+            if m.apu.irq:
+                self.assertFalse(m.cpu.irq)
+                m._tick()
+                self.assertTrue(m.cpu.irq)
+                return
+        self.fail("the frame IRQ never rose")
+
+
 if __name__ == "__main__":
     unittest.main()
