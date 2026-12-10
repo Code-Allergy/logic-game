@@ -57,6 +57,7 @@ the terminal part when the run reaches the tick; the backslash escapes
 `\r`, `\n`, `\t`, `\e` and `\xHH` give control bytes. `--text` prints the
 terminal's text at the end, and `--terminal` writes its screen as a PNG
 (see [terminal.md](terminal.md)).
+`--type` and `--audio` do not go together (a recording runs in one piece).
 `--audio` records the circuit's speakers over the run, as the MCP
 `record_audio` tool does (the timing then includes the recording).
 `--jit` needs a build with `--features jit`.

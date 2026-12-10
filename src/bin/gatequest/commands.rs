@@ -164,6 +164,14 @@ fn run(rest: &[String]) -> Result<Output, String> {
         ],
         &["jit", "interp", "text"],
     )?;
+    if a.value("audio").is_some() && !a.all("type").is_empty() {
+        // A recording runs in one piece: the typing would be lost.
+        return Err(
+            "--type cannot be used with --audio: a recording runs without \
+                    stopping to type, so the typing would be lost"
+                .into(),
+        );
+    }
     let opened = one_workspace(&a, "run")?;
     let setup = Setup {
         circuit: a.value("circuit").map(str::to_string),
@@ -721,4 +729,19 @@ fn unescape(text: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_while_recording_is_refused() {
+        let args: Vec<String> = ["ws", "--audio", "out.wav", "--type", "100:ls\\r"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let e = run(&args).err().expect("refused");
+        assert!(e.contains("--type cannot be used with --audio"), "{e}");
+    }
 }
