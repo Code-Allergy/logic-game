@@ -11,6 +11,9 @@
 #   lists read-only beside the player's (builtin_workspaces_dir).
 # - licenses/: THIRD-PARTY.txt (what ships and under which licence) and
 #   the fonts' licences (SIL OFL; they are embedded in the executable).
+#   With CRATE_LICENSES set (the release workflow), that file too: the
+#   Rust crates' licences, from `cargo about generate --fail --locked
+#   about.hbs -o CRATE-LICENSES.txt` (about.toml); without it, a note.
 #
 # The executable itself is copied by the caller (its name and place differ
 # per platform; on macOS this folder is the bundle's Contents/Resources).
@@ -35,5 +38,14 @@ for name in gb riscv; do
     cp "$manifest" "$dest/assets/workspaces/$name/manifest.json"
 done
 cp "$root/THIRD-PARTY.txt" "$dest/licenses/"
+if [ -n "${CRATE_LICENSES:-}" ]; then
+    if [ ! -s "$CRATE_LICENSES" ]; then
+        echo "stage-release: no crate licences at $CRATE_LICENSES" >&2
+        exit 1
+    fi
+    cp "$CRATE_LICENSES" "$dest/licenses/CRATE-LICENSES.txt"
+else
+    echo "stage-release: CRATE_LICENSES not set: the Rust crates' licences are not included" >&2
+fi
 cp "$root"/assets/fonts/OFL-*.txt "$dest/licenses/"
 echo "Staged release files in $dest"

@@ -61,5 +61,6 @@ Libraries
 ---------
 
 The executable is built from Rust crates (Bevy, egui and their
-dependencies) under permissive licences, mostly MIT and/or Apache-2.0;
-see each crate's licence in the GateQuest sources' Cargo.lock.
+dependencies) under permissive licences. Each crate, its licence and the
+licence texts are listed in licenses/CRATE-LICENSES.txt, generated for
+every release by cargo-about (about.toml in the GateQuest sources).

@@ -5,8 +5,11 @@ name: release-flow
 # tag.
 #
 # Every package ships the executable, assets/audio (the only files the
-# game reads at run time; Git LFS, hence `lfs: true`) and the font
-# licences (scripts/stage-release.sh). The version shown in the game, in
+# game reads at run time; Git LFS, hence `lfs: true`), the built-in
+# console workspaces and licenses/ (scripts/stage-release.sh): the
+# third-party notice, the fonts' licences, and the Rust crates' licences,
+# generated once by the crate-licenses job with cargo-about (about.toml;
+# a crate under a licence not accepted there fails the release). The version shown in the game, in
 # the Windows file properties and in the macOS bundle is the tag without
 # its `v` (GATEQUEST_VERSION; see GAME_VERSION in src/lib.rs).
 
@@ -24,6 +27,9 @@ on:
         type: string
 
 env:
+  # scripts/stage-release.sh ships this file (from the crate-licenses job)
+  # and fails without it.
+  CRATE_LICENSES: CRATE-LICENSES.txt
   # Pinned web build tools (bump deliberately, not via `latest`).
   TRUNK_VERSION: v0.22.2
   BINARYEN_VERSION: version_123
@@ -60,9 +66,32 @@ jobs:
       # 1.2.3: what the game and the packages show.
       number: ${{ steps.tag.outputs.number }}
 
+  crate-licenses:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_ABOUT_VERSION: 0.9.3
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Install rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      # A tool for this job only, not a dependency of the game.
+      - name: Install cargo-about
+        run: cargo install --locked --features cli cargo-about --version "$CARGO_ABOUT_VERSION"
+      - name: Generate the crates' licences
+        # --fail: a crate whose licence cannot be worked out fails too.
+        run: cargo about generate --fail --locked about.hbs -o CRATE-LICENSES.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crate-licenses
+          path: CRATE-LICENSES.txt
+          retention-days: 7
+
   build-linux:
     runs-on: ubuntu-latest
-    needs: get-version
+    needs: [get-version, crate-licenses]
     env:
       VERSION: ${{ needs.get-version.outputs.version }}
       GATEQUEST_VERSION: ${{ needs.get-version.outputs.number }}
@@ -82,6 +111,10 @@ jobs:
         run: sudo apt-get update; sudo apt-get install pkg-config libx11-dev libasound2-dev libudev-dev
       - name: Build release
         run: cargo build --profile dist --bin ${{ env.GAME_EXECUTABLE_NAME }}
+      - name: Get the crates' licences
+        uses: actions/download-artifact@v4
+        with:
+          name: crate-licenses
       - name: Prepare release
         run: |
           mkdir -p pkg/GateQuest
@@ -102,7 +135,7 @@ jobs:
 
   build-windows:
     runs-on: windows-latest
-    needs: get-version
+    needs: [get-version, crate-licenses]
     defaults:
       run:
         shell: bash
@@ -122,6 +155,10 @@ jobs:
       # executable its icon and version (rc.exe from the Windows SDK).
       - name: Build release
         run: cargo build --profile dist --bin ${{ env.GAME_EXECUTABLE_NAME }}
+      - name: Get the crates' licences
+        uses: actions/download-artifact@v4
+        with:
+          name: crate-licenses
       - name: Prepare release
         run: |
           mkdir -p pkg/GateQuest
@@ -141,7 +178,7 @@ jobs:
 
   build-macos:
     runs-on: macos-latest
-    needs: get-version
+    needs: [get-version, crate-licenses]
     env:
       VERSION: ${{ needs.get-version.outputs.version }}
       GATEQUEST_VERSION: ${{ needs.get-version.outputs.number }}
@@ -163,6 +200,10 @@ jobs:
         run: |
           cargo build --profile dist --bin ${{ env.GAME_EXECUTABLE_NAME }} --target aarch64-apple-darwin
           cargo build --profile dist --bin ${{ env.GAME_EXECUTABLE_NAME }} --target x86_64-apple-darwin
+      - name: Get the crates' licences
+        uses: actions/download-artifact@v4
+        with:
+          name: crate-licenses
       - name: Make the app bundle
         run: |
           app="pkg/${{ env.GAME_OSX_APP_NAME }}.app"
@@ -201,7 +242,7 @@ jobs:
 
   build-web:
     runs-on: ubuntu-latest
-    needs: get-version
+    needs: [get-version, crate-licenses]
     env:
       VERSION: ${{ needs.get-version.outputs.version }}
       GATEQUEST_VERSION: ${{ needs.get-version.outputs.number }}
@@ -244,6 +285,14 @@ jobs:
           done
       - name: Check the built page's sound files
         run: scripts/check-audio-assets.sh dist/assets/audio
+      - name: Get the crates' licences
+        uses: actions/download-artifact@v4
+        with:
+          name: crate-licenses
+      - name: Add the licences
+        run: |
+          mkdir -p dist/licenses
+          cp CRATE-LICENSES.txt THIRD-PARTY.txt assets/fonts/OFL-*.txt dist/licenses/
       - name: Zip release
         # index.html at the top of the zip.
         run: cd dist && zip -r ../${{ env.GAME_EXECUTABLE_NAME }}_web.zip .
