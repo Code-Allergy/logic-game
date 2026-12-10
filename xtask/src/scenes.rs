@@ -30,12 +30,17 @@ fn path_str(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// Build the `scenes` binary of the checkout at `dir` and copy it to
-/// `<target>/perf/bins/<id>/scenes` (every build writes the same file in
-/// the shared target directory).
-fn build(dir: &Path, id: &str) -> Result<PathBuf, String> {
-    eprintln!("perf: building scenes in {}", dir.display());
+/// Build the `scenes` binary of the checkout at `dir` into the target
+/// directory `target` and copy it to `<target>/perf/bins/<id>/scenes`
+/// (every build writes the same file in its target directory).
+fn build(dir: &Path, id: &str, target: &Path) -> Result<PathBuf, String> {
+    eprintln!(
+        "perf: building scenes in {} (target {})",
+        dir.display(),
+        target.display()
+    );
     let mut c = util::cargo(dir);
+    c.env("CARGO_TARGET_DIR", target);
     c.args([
         "build",
         "--profile",
@@ -50,7 +55,7 @@ fn build(dir: &Path, id: &str) -> Result<PathBuf, String> {
         c.args(["--features", "jit"]);
     }
     util::run(&mut c)?;
-    let built = util::target_dir().join("profiling").join("scenes");
+    let built = target.join("profiling").join("scenes");
     let out = util::perf_dir().join("bins").join(id).join("scenes");
     std::fs::create_dir_all(out.parent().expect("has a parent")).map_err(|e| e.to_string())?;
     std::fs::copy(&built, &out).map_err(|e| format!("{}: {e}", built.display()))?;
@@ -70,7 +75,7 @@ pub fn cmd(args: &[String]) -> Result<ExitCode, String> {
         Some("ab") => ab(rest),
         Some("web") => web(rest),
         Some(c @ ("list" | "calibrate" | "merge")) => {
-            let bin = build(&util::repo_root(), "head")?;
+            let bin = build(&util::repo_root(), "head", &util::target_dir())?;
             let mut cmd = Command::new(bin);
             cmd.arg(c).args(rest).current_dir(util::repo_root());
             util::run(&mut cmd)?;
@@ -87,7 +92,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         &["require-roms"],
     )?;
     let root = util::repo_root();
-    let bin = build(&root, "head")?;
+    let bin = build(&root, "head", &util::target_dir())?;
     let tier = a.opt("tier").unwrap_or("quick").to_string();
     let (rev, dirty) = util::git_state(&root);
     let rev = rev.map_or_else(|| "norev".into(), |r| r[..r.len().min(10)].to_string());
@@ -151,7 +156,7 @@ fn compare(args: &[String]) -> Result<ExitCode, String> {
         [b, h] => (resolve(b, tier)?, resolve(h, tier)?),
         _ => return Err("compare takes <base> [<head>]: result files or revisions".into()),
     };
-    let bin = build(&util::repo_root(), "head")?;
+    let bin = build(&util::repo_root(), "head", &util::target_dir())?;
     let mut c = Command::new(bin);
     c.arg("compare").arg(&base).arg(&head);
     if let Some(f) = a.opt("floor") {
@@ -379,7 +384,13 @@ fn prepare(
     overlay_on: bool,
     worktrees: &mut Vec<PathBuf>,
 ) -> Result<(String, PathBuf, PathBuf), String> {
-    let dir = match rev {
+    // A checkout of another revision builds into a target directory of its
+    // own: cargo reuses a build script's binary between checkouts that
+    // share one, and the build script of a revision from before f20944b
+    // bakes its checkout's path in, which breaks every later build of the
+    // main checkout once the worktree is gone. The price is a full build
+    // per revision, kept for the next run against it (docs/performance.md).
+    let (dir, target) = match rev {
         Some(r) => {
             let sha = util::git(root, &["rev-parse", r])?;
             let wt = util::perf_dir().join("worktrees").join(&sha[..10]);
@@ -392,11 +403,14 @@ fn prepare(
                 overlay(root, &wt)?;
             }
             link_roms(root, &wt)?;
-            wt
+            let target = util::perf_dir()
+                .join("targets")
+                .join(format!("{label}-{}", &sha[..10]));
+            (wt, target)
         }
-        None => root.to_path_buf(),
+        None => (root.to_path_buf(), util::target_dir()),
     };
-    let bin = build(&dir, label)?;
+    let bin = build(&dir, label, &target)?;
     Ok((label.to_string(), dir, bin))
 }
 

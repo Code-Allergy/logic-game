@@ -242,7 +242,13 @@ test is each checkout's own. The runner reaches the game crate only
 through `crate::sim` and `crate::mcp::{memfile, suite}`, which older
 revisions have too, and the overlay declares its module in the base
 (`src/workbench/mod.rs`, or an inline `workbench` module in `src/lib.rs`
-before there was one).
+before there was one). Each revision given by name is checked out in a worktree and built
+into a target directory of its own, `<target>/perf/targets/<side>-<sha>`,
+never the main one: a build script of an older revision can bake its
+checkout's path into a binary that cargo would otherwise reuse for the main
+checkout. That costs a full profiling build per revision the first time
+(several GB of disk each, kept so that the next run against the same
+revision is incremental); `rm -rf target/perf/targets` reclaims it.
 
 ### Where results are kept
 
