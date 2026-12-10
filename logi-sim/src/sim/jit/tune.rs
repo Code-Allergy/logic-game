@@ -22,6 +22,12 @@
 //! - `LOGI_JIT_RUN_STATS`: `1` prints, for every superstep compiled
 //!   natively, how its instructions group into runs of one op that could
 //!   be vector operations (`superstep::run_stats`).
+//! - `LOGI_JIT_CLIF`: Cranelift settings for native code, as
+//!   `name=value` pairs separated by commas, applied after the defaults
+//!   of `clif::new_module` (e.g. `opt_level=speed`,
+//!   `regalloc_algorithm=single_pass`, `preserve_frame_pointers=true`,
+//!   `unwind_info=false`); an ISA flag (`has_avx2=false`) applies to the
+//!   host's.
 //!
 //! The superstep's chunk is a `SimOptions` field
 //! (`SimOptions::superstep_chunk`); the benches read it from
@@ -45,6 +51,8 @@ pub struct Tune {
     pub remat: u32,
     #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
     pub run_stats: bool,
+    #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
+    pub clif: Option<&'static str>,
 }
 
 fn env<T: std::str::FromStr>(name: &str) -> Option<T> {
@@ -69,5 +77,8 @@ pub fn get() -> &'static Tune {
         narrow: env::<u8>("LOGI_JIT_NARROW").is_none_or(|v| v != 0),
         remat: env("LOGI_JIT_REMAT").unwrap_or(super::REMAT),
         run_stats: env::<u8>("LOGI_JIT_RUN_STATS").is_some_and(|v| v != 0),
+        clif: std::env::var("LOGI_JIT_CLIF")
+            .ok()
+            .map(|s| &*Box::leak(s.into_boxed_str())),
     })
 }

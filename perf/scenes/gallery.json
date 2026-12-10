@@ -1,0 +1,32 @@
+{
+  "format": "gatequest-scene",
+  "version": 1,
+  "_comment": "Gallery and demo circuits, small and large. `stim` drives random inputs every tick (combinational circuits have nothing to run otherwise); the rest are free-running. `cpu16` (gates) and `cpu16_rtl` (word primitives) run the same program: the gate-level vs RTL twin.",
+  "defaults": {"runtime": "interp", "measure": {"ticks": 2000000}, "warmup": {"ticks": 0}, "reps": 5},
+  "scenes": [
+    {"name": "gallery.cpu16.interp", "about": "16-bit CPU of gates, interpreter, default options", "workspace": "demo:cpu16", "measure": {"ticks": 1100000}, "halt": "Halted"},
+    {"name": "gallery.cpu16.editor", "about": "the same with the editor's options (Options::debug)", "workspace": "demo:cpu16", "preset": "editor", "measure": {"ticks": 1200000}, "halt": "Halted"},
+    {"name": "gallery.cpu16.jit", "about": "the same on the JIT", "workspace": "demo:cpu16", "runtime": "jit", "measure": {"ticks": 8600000}, "halt": "Halted"},
+    {"name": "gallery.cpu16_rtl.interp", "about": "16-bit CPU of word primitives (RTL twin), interpreter", "workspace": "demo:cpu16_rtl", "measure": {"ticks": 970000}, "halt": "Halted"},
+    {"name": "gallery.cpu16_rtl.editor", "about": "RTL twin with the editor's options", "workspace": "demo:cpu16_rtl", "preset": "editor", "measure": {"ticks": 960000}, "halt": "Halted"},
+    {"name": "gallery.cpu16_rtl.jit", "about": "RTL twin on the JIT", "workspace": "demo:cpu16_rtl", "runtime": "jit", "measure": {"ticks": 8200000}, "halt": "Halted"},
+    {"name": "gallery.cpu_fibonacci.interp", "about": "a CPU running a program, driving a display", "workspace": "demo:cpu_fibonacci", "measure": {"ticks": 3400000}},
+    {"name": "gallery.screen_text.stim", "about": "text on a screen from a ROM font, random inputs", "workspace": "demo:screen_text", "measure": {"ticks": 8000000}, "stim": true},
+    {"name": "gallery.screen_bars.interp", "about": "a screen drawn by a counter", "workspace": "demo:screen_bars", "measure": {"ticks": 2700000}},
+    {"name": "gallery.screen_plotter.interp", "about": "a plotter circuit on a screen", "workspace": "demo:screen_plotter", "measure": {"ticks": 4600000}},
+    {"name": "gallery.screen_xor.interp", "about": "an xor pattern on a screen", "workspace": "demo:screen_xor", "measure": {"ticks": 9500000}},
+    {"name": "gallery.multiplier.stim", "about": "a multiplier, random inputs", "workspace": "demo:multiplier", "measure": {"ticks": 2600000}, "stim": true},
+    {"name": "gallery.music_box.interp", "about": "a speaker playing a tune from a ROM", "workspace": "demo:music_box", "measure": {"ticks": 2600000}},
+    {"name": "gallery.lfsr.interp", "about": "tiny: a linear feedback shift register (per-tick overhead)", "workspace": "demo:lfsr", "measure": {"ticks": 10000000}},
+    {"name": "gallery.bcd_counter.interp", "about": "tiny: a BCD counter", "workspace": "demo:bcd_counter", "measure": {"ticks": 3500000}},
+    {"name": "gallery.clock_divider.interp", "about": "tiny: a clock divider", "workspace": "demo:clock_divider", "measure": {"ticks": 20000000}},
+    {"name": "gallery.pwm.interp", "about": "tiny: pulse-width modulation", "workspace": "demo:pwm", "measure": {"ticks": 16000000}},
+    {"name": "gallery.johnson_counter.interp", "about": "tiny: a Johnson counter", "workspace": "demo:johnson_counter", "measure": {"ticks": 17000000}},
+    {"name": "gallery.cla_adder.stim", "about": "combinational: a carry-lookahead adder, random inputs every tick", "workspace": "demo:cla_adder", "measure": {"ticks": 11000000}, "stim": true},
+    {"name": "gallery.barrel_shifter.stim", "about": "combinational: a barrel shifter, random inputs", "workspace": "demo:barrel_shifter", "measure": {"ticks": 14000000}, "stim": true},
+    {"name": "gallery.priority_encoder.stim", "about": "combinational: a priority encoder, random inputs", "workspace": "demo:priority_encoder", "measure": {"ticks": 4500000}, "stim": true},
+    {"name": "gallery.compile.cpu16", "about": "compile the gate-level CPU, defaults", "workspace": "demo:cpu16", "kind": "compile", "reps": 7},
+    {"name": "gallery.compile.cpu16_rtl", "about": "compile the RTL twin, defaults", "workspace": "demo:cpu16_rtl", "kind": "compile", "reps": 9},
+    {"name": "gallery.compile.cpu16_editor", "about": "compile the gate-level CPU with the editor's options", "workspace": "demo:cpu16", "preset": "editor", "kind": "compile", "reps": 7}
+  ]
+}

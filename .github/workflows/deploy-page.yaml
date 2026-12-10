@@ -14,6 +14,10 @@ env:
 jobs:
   build-web:
     runs-on: ubuntu-latest
+    # One writer of gh-pages at a time (perf.yml's perf-history job shares it).
+    concurrency:
+      group: gh-pages-push
+      cancel-in-progress: false
 
     steps:
       - name: Checkout repository
@@ -66,3 +70,5 @@ jobs:
         with:
           branch: gh-pages
           folder: dist
+          # /perf/ is published by perf.yml (docs/performance.md, "Perf history").
+          clean-exclude: perf

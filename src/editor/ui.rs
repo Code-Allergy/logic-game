@@ -357,14 +357,18 @@ fn cartridge_ui(
     ui: &mut egui::Ui,
     palette: &crate::theme::Palette,
     console: &romload::Slot,
-    plugged: String,
+    library: &CircuitLibrary,
     editable: bool,
     at_root: bool,
     editor_state: &mut EditorState,
 ) {
     let gb = matches!(console, romload::Slot::Gb(_));
     ui.label(caption(palette, console.caption()));
-    ui.label(plugged);
+    ui.label(console.describe(library));
+    // The built-in NES ships with no game: say what to do.
+    if console.is_empty(library) {
+        ui.colored_label(egui_color(palette.on_text), console.empty_hint());
+    }
     let can = editable && at_root;
     let hint = if gb {
         "A Game Boy ROM (.gb): ROM only, MBC1, MBC3 or MBC5, up to 2 MiB. It replaces the \
@@ -417,7 +421,7 @@ fn cartridge_ui(
     };
     ui.label(
         egui::RichText::new(note)
-            .size(12.0)
+            .size(13.0)
             .color(egui_color(palette.text_secondary)),
     );
 }
@@ -559,7 +563,7 @@ pub fn file_card(
 
 /// The file card (top left), the Library drawer it opens, the wire
 /// builder (in wire mode) and placement of the armed part by click.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn editor_ui_system(
     mut contexts: EguiContexts,
     mut editor_state: ResMut<EditorState>,
@@ -577,11 +581,12 @@ pub fn editor_ui_system(
     mut seen_active: Local<Option<(Uuid, String)>>,
     mut undo: super::undo::UndoControls,
     // Grouped: a system takes at most 16 parameters.
-    (progress, active_challenge, mut settings, mut sound): (
+    (progress, active_challenge, mut settings, mut sound, mut app_exit): (
         Res<super::demo_map::progress::DemoProgress>,
         Res<super::challenge::ActiveChallenge>,
         Option<ResMut<Settings>>,
         SoundPanel,
+        MessageWriter<AppExit>,
     ),
 ) -> Result<(), BevyError> {
     if game_state.get() != &GameState::Simulating {
@@ -919,7 +924,7 @@ pub fn editor_ui_system(
                     ui,
                     &palette,
                     console,
-                    console.describe(&library),
+                    &library,
                     !active.read_only,
                     views.view.is_root(),
                     &mut editor_state,
@@ -987,7 +992,7 @@ pub fn editor_ui_system(
 
             egui::CollapsingHeader::new(egui::RichText::new("Challenges").font(heavy(15.0)))
                 .show(ui, |ui| {
-                    ui.label(egui::RichText::new("Build it yourself: each opens the ports ready to wire, and Check tests your circuit.").size(12.0));
+                    ui.label(egui::RichText::new("Build it yourself: each opens the ports ready to wire, and Check tests your circuit.").size(13.0));
                     open_challenge = super::challenge::library_list(
                         ui,
                         &palette,
@@ -999,18 +1004,27 @@ pub fn editor_ui_system(
             egui::CollapsingHeader::new(egui::RichText::new("My workspaces").font(heavy(15.0)))
                 .default_open(true)
                 .show(ui, |ui| {
-            if ui.small_button("Refresh").clicked() {
-                editor_state.saved_workspaces = None;
-            }
+            ui.horizontal(|ui| {
+                if chunky_button(ui, &palette, "Browse workspaces…", false)
+                    .on_hover_text("Open, rename, duplicate or delete your workspaces (Ctrl+O)")
+                    .clicked()
+                {
+                    editor_state.browse_requested = true;
+                }
+                if ui.small_button("Refresh").clicked() {
+                    editor_state.saved_workspaces = None;
+                }
+            });
             match editor_state.saved_workspaces.as_deref() {
                 Some([]) | None => {
                     ui.label(list_error.as_deref().unwrap_or("No saved workspaces yet."));
                 }
                 Some(saved) => {
                     for name in saved {
-                        // Only browser storage deletes (and resets
-                        // built-in workspaces); on disk, the file manager.
-                        let origin = store.can_delete().then(|| store.origin(name)).flatten();
+                        // Browser storage deletes (and resets built-in
+                        // workspaces); on disk, the folder goes to trash.
+                        let origin = store.origin(name);
+                        let deletable = store.can_delete();
                         let confirming = editor_state.confirm_delete.as_deref() == Some(name);
                         ui.horizontal(|ui| {
                             if ui.button(format!("Load {name}")).clicked() {
@@ -1038,7 +1052,7 @@ pub fn editor_ui_system(
                                 Some(Origin::Builtin) => {
                                     ui.label(caption(&palette, "built in"));
                                 }
-                                Some(Origin::Saved | Origin::SavedOverBuiltin) if confirming => {
+                                Some(Origin::Saved | Origin::SavedOverBuiltin) if deletable && confirming => {
                                     ui.label(if reset { "Reset to the built-in one?" } else { "Delete it?" });
                                     if ui.small_button("Yes").clicked() {
                                         delete_saved = Some(name.clone());
@@ -1047,17 +1061,21 @@ pub fn editor_ui_system(
                                         ask_delete = Some(None);
                                     }
                                 }
-                                Some(Origin::Saved | Origin::SavedOverBuiltin) => {
+                                Some(Origin::Saved | Origin::SavedOverBuiltin) if deletable => {
                                     let (label, hint) = if reset {
                                         ("Reset", "Delete your saved copy: the built-in workspace comes back")
                                     } else {
-                                        ("Delete", "Delete this workspace from this browser")
+                                        ("Delete", if store.dir().is_some() {
+                                            "Delete this workspace (its folder is moved to the trash folder)"
+                                        } else {
+                                            "Delete this workspace from this browser"
+                                        })
                                     };
                                     if ui.small_button(label).on_hover_text(hint).clicked() {
                                         ask_delete = Some(Some(name.clone()));
                                     }
                                 }
-                                None => {}
+                                _ => {}
                             }
                         });
                     }
@@ -1086,6 +1104,12 @@ pub fn editor_ui_system(
                 .show(ui, |ui| {
                     if let Some(settings) = settings.as_deref_mut() {
                         display_settings(ui, &palette, settings, window.size());
+                        ui.add_space(6.0);
+                        accessibility_settings(ui, &palette, settings);
+                        if VIDEO_SETTINGS_AVAILABLE {
+                            ui.add_space(6.0);
+                            video_settings(ui, &palette, settings);
+                        }
                     }
                 });
 
@@ -1129,16 +1153,30 @@ pub fn editor_ui_system(
                 "Space: run or pause",
                 "Delete: delete the selected part(s)",
                 "Ctrl+G: make a chip of the selected parts",
+                "Ctrl+S: save · Ctrl+O: browse workspaces",
                 "Ctrl+C / Ctrl+X: copy / cut the selected parts · Ctrl+V: paste · \
                  Ctrl+D: duplicate",
                 "W: wire tool (click source, then sink, choose pins)",
                 "F: fit the circuit · R: reset to tick 0",
                 "Esc: drop the armed part or wire tool, else deselect",
                 "T: day or night workshop",
+                "F11 or Alt+Enter: fullscreen (desktop)",
             ] {
                 ui.label(egui::RichText::new(tip).size(13.0));
             }
                 });
+
+            // Quitting saves the open workspace first, as closing the
+            // window does (`save_on_exit_system`). Not in the web build.
+            if crate::title::QUIT_AVAILABLE {
+                ui.separator();
+                if chunky_button(ui, &palette, "Quit", false)
+                    .on_hover_text("Close the game (your work is saved)")
+                    .clicked()
+                {
+                    app_exit.write(AppExit::Success);
+                }
+            }
                         });
                 });
             });
@@ -1172,6 +1210,9 @@ pub fn editor_ui_system(
                         format!("Deleted your saved \"{name}\": the built-in one is back.{keep}")
                     }
                     Deleted::Gone => format!("Deleted \"{name}\" from this browser.{keep}"),
+                    Deleted::Trashed(to) => {
+                        format!("Deleted \"{name}\" (moved to {}).{keep}", to.display())
+                    }
                 });
             }
             Err(err) => editor_state.fail(err),
@@ -1442,6 +1483,31 @@ pub fn editor_ui_system(
     Ok(())
 }
 
+/// Whether the build has window settings (not the web build: the page
+/// decides the canvas).
+pub const VIDEO_SETTINGS_AVAILABLE: bool = cfg!(not(target_arch = "wasm32"));
+
+/// The window part of the Display section: fullscreen and vsync.
+pub fn video_settings(ui: &mut egui::Ui, palette: &crate::theme::Palette, settings: &mut Settings) {
+    ui.label(caption(palette, "Window"));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        let video = settings.video;
+        if chip(ui, palette, "Fullscreen", video.fullscreen)
+            .on_hover_text("F11 or Alt+Enter")
+            .clicked()
+        {
+            settings.video.fullscreen = !video.fullscreen;
+        }
+        if chip(ui, palette, "VSync", video.vsync)
+            .on_hover_text("Wait for the display between frames (smoother, less power)")
+            .clicked()
+        {
+            settings.video.vsync = !video.vsync;
+        }
+    });
+}
+
 /// The armed part's name beside the cursor over the canvas.
 /// The Display section of the library drawer: the UI scale (Auto and
 /// the presets), and what is in effect when the window limits it.
@@ -1476,6 +1542,51 @@ pub fn display_settings(
             .size(13.0)
             .color(egui_color(palette.text_secondary)),
     );
+}
+
+/// The Display section's accessibility switches: colour-blind-safe
+/// signal colours and "Reduce motion".
+pub fn accessibility_settings(
+    ui: &mut egui::Ui,
+    palette: &crate::theme::Palette,
+    settings: &mut Settings,
+) {
+    use crate::theme::SignalColors;
+    ui.label(caption(palette, "Signal colours"));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        for (choice, label, tip) in [
+            (
+                SignalColors::Standard,
+                "Standard",
+                "Marigold on, slate off, teal buses, tomato faults",
+            ),
+            (
+                SignalColors::ColourBlindSafe,
+                "Colour-blind safe",
+                "Orange on, slate off, blue buses, brick-red faults: told apart with any \
+                 colour vision",
+            ),
+        ] {
+            if chip(ui, palette, label, settings.signals == choice)
+                .on_hover_text(tip)
+                .clicked()
+                && settings.signals != choice
+            {
+                settings.signals = choice;
+            }
+        }
+    });
+    ui.add_space(4.0);
+    if crate::ui_style::toggle_chip(ui, palette, "Reduce motion", settings.reduce_motion)
+        .on_hover_text(
+            "No interface animations; a running circuit's wires and readouts change at most \
+             three times a second",
+        )
+        .clicked()
+    {
+        settings.reduce_motion = !settings.reduce_motion;
+    }
 }
 
 /// What the player did in [`sound_settings`] this frame.
@@ -1739,6 +1850,25 @@ mod tests {
     /// The Display section's chips wrap inside the library drawer, in
     /// both layouts, at every setting.
     #[test]
+    fn accessibility_settings_fit_the_library_drawer() {
+        for theme in [Theme::day(), Theme::night()] {
+            let ctx = crate::ui_style::test_ui::ctx(&theme);
+            for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+                let layout = HudLayout::new(Vec2::new(w, h));
+                let room = layout.library_width - 2.0 * 14.0;
+                let mut settings = Settings::in_memory();
+                let rect = crate::ui_style::test_ui::measure(&ctx, |ui| {
+                    ui.set_max_width(room);
+                    accessibility_settings(ui, &theme.palette, &mut settings);
+                });
+                assert!(rect.width() <= room + 0.5, "{} at {w}x{h}", rect.width());
+                assert!(rect.height() < 120.0, "{} at {w}x{h}", rect.height());
+                assert_eq!(settings, Settings::in_memory(), "drawing changes nothing");
+            }
+        }
+    }
+
+    #[test]
     fn display_settings_fit_the_library_drawer() {
         let theme = Theme::night();
         let ctx = crate::ui_style::test_ui::ctx(&theme);
@@ -1757,6 +1887,30 @@ mod tests {
                 assert!(rect.width() <= room + 0.5, "{} at {w}x{h}", rect.width());
                 assert!(rect.height() < 160.0, "{} at {w}x{h}", rect.height());
                 assert_eq!(settings.ui_scale, choice, "drawing changes nothing");
+            }
+        }
+    }
+
+    /// The Window chips (fullscreen, vsync) stay inside the library
+    /// drawer, in both layouts, and drawing alone changes nothing.
+    #[test]
+    fn video_settings_fit_the_library_drawer() {
+        use crate::settings::VideoSettings;
+        let theme = Theme::day();
+        let ctx = crate::ui_style::test_ui::ctx(&theme);
+        for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+            let layout = HudLayout::new(Vec2::new(w, h));
+            let room = layout.library_width - 2.0 * 14.0;
+            for (fullscreen, vsync) in [(false, true), (true, false)] {
+                let mut settings = Settings::in_memory();
+                settings.video = VideoSettings { fullscreen, vsync };
+                let rect = crate::ui_style::test_ui::measure(&ctx, |ui| {
+                    ui.set_max_width(room);
+                    video_settings(ui, &theme.palette, &mut settings);
+                });
+                assert!(rect.width() <= room + 0.5, "{} at {w}x{h}", rect.width());
+                assert!(rect.height() < 80.0, "{} at {w}x{h}", rect.height());
+                assert_eq!(settings.video, VideoSettings { fullscreen, vsync });
             }
         }
     }

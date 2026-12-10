@@ -1,3 +1,7 @@
+// Release builds on Windows are a GUI program: no console window beside
+// the game (debug builds keep it, for the log).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::env;
 
 use bevy::prelude::*;
@@ -9,7 +13,7 @@ use bevy_inspector_egui::quick::WorldInspectorPlugin;
 use gate_quest::audio::GameAudioPlugin;
 use gate_quest::configure_camera_scaling;
 use gate_quest::editor::EditorPlugin;
-use gate_quest::settings::SettingsPlugin;
+use gate_quest::settings::{Settings, SettingsPlugin};
 use gate_quest::sim::SimulationPlugin;
 use gate_quest::storage::StoragePlugin;
 use gate_quest::temp::GateComponentSelectionEvent;
@@ -32,6 +36,12 @@ fn main() {
 
     let mut app = App::new();
 
+    // The saved settings, read now so the window opens in the saved mode
+    // (fullscreen, vsync); `SettingsPlugin` keeps this resource.
+    let settings = Settings::for_player();
+    let video = settings.video;
+    app.insert_resource(settings);
+
     // The game has no gamepad input, so Bevy is built without gilrs (see
     // Cargo.toml): an unplugged pad with rumble can't flood the log with
     // force-feedback errors every 50 ms.
@@ -50,6 +60,12 @@ fn main() {
                     canvas: Some(GAME_WEB_TAG.to_owned()),
                     fit_canvas_to_parent: true,
                     prevent_default_event_handling: true,
+                    mode: if cfg!(target_arch = "wasm32") {
+                        bevy::window::WindowMode::Windowed
+                    } else {
+                        video.window_mode()
+                    },
+                    present_mode: video.present_mode(),
                     ..default()
                 }),
                 ..default()
@@ -59,6 +75,7 @@ fn main() {
             // host that answers a missing file with a page breaks the
             // load).
             .set(AssetPlugin {
+                file_path: asset_folder(),
                 meta_check: bevy::asset::AssetMetaCheck::Never,
                 ..default()
             })
@@ -95,6 +112,7 @@ fn main() {
         .add_systems(
             Startup,
             (
+                || info!("{GAME_TITLE} {}", gate_quest::GAME_VERSION),
                 initial_startup_system.before(configure_camera_scaling),
                 configure_camera_scaling,
             ),
@@ -108,12 +126,62 @@ fn main() {
         app = app.add_systems(bevy_egui::EguiPrimaryContextPass, update_ui_pointer_state);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app = app.add_systems(Update, set_window_icon);
+    }
+
     #[cfg(feature = "mcp")]
     if env::args().any(|arg| arg == "--mcp") {
         serve_mcp(app);
     }
 
     app.run();
+}
+
+/// Give the primary window the game's icon (`gate_quest::icon`), once its
+/// winit window exists: the title bar and the taskbar on Windows and X11.
+/// (macOS takes the bundle's icon and Wayland the desktop file's; winit
+/// ignores the call there.) Runs on the main thread, where winit wants it.
+#[cfg(not(target_arch = "wasm32"))]
+fn set_window_icon(
+    mut done: Local<bool>,
+    windows: Query<Entity, With<bevy::window::PrimaryWindow>>,
+    _main_thread: bevy::ecs::system::NonSendMarker,
+) {
+    if *done {
+        return;
+    }
+    let Ok(entity) = windows.single() else {
+        return;
+    };
+    bevy::winit::WINIT_WINDOWS.with_borrow(|winit_windows| {
+        let Some(window) = winit_windows.get_window(entity) else {
+            return;
+        };
+        const SIZE: u32 = 64;
+        match winit::window::Icon::from_rgba(gate_quest::icon::rgba(SIZE), SIZE, SIZE) {
+            Ok(icon) => window.set_window_icon(Some(icon)),
+            Err(e) => warn!("Window icon: {e}"),
+        }
+        *done = true;
+    });
+}
+
+/// The assets folder: `assets` beside the executable (Bevy's default;
+/// under `cargo run`, the package's), except in a macOS `.app` bundle,
+/// where it is `Contents/Resources/assets` (the release workflow puts it
+/// there: `Contents/MacOS` is for code).
+fn asset_folder() -> String {
+    #[cfg(target_os = "macos")]
+    if let Some(resources) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/assets")))
+        .filter(|dir| dir.is_dir())
+    {
+        return resources.to_string_lossy().into_owned();
+    }
+    "assets".to_string()
 }
 
 /// `--mcp`: serve the MCP tools on the open workspace, over HTTP on this

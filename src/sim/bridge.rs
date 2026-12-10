@@ -2212,14 +2212,26 @@ pub fn drive_local_engine_system(bridge: Res<SimBridge>) {
 }
 
 /// Copy the latest probe frame into [`GateValues`] and [`WireState`].
+#[allow(clippy::too_many_arguments)]
 pub fn project_probes_system(
     bridge: Res<SimBridge>,
     mut last: Local<Option<(u64, u64, u64, u32)>>,
+    mut last_shown: Local<f64>,
     mut gates: Query<(&GateProbes, &mut GateValues)>,
     mut wires: Query<&mut WireState>,
     work: Option<Res<EntityWorkCounter>>,
+    settings: Option<Res<crate::settings::Settings>>,
+    time: Option<Res<Time<Real>>>,
 ) {
     let generation = bridge.binding_generation();
+    let now = time.as_ref().map_or(0.0, |t| t.elapsed_secs_f64());
+    // Without a clock (headless tools) every frame is shown.
+    let reduce = time.is_some() && settings.as_ref().is_some_and(|s| s.reduce_motion);
+    let min_interval = if reduce {
+        1.0 / crate::settings::REDUCED_MOTION_HZ
+    } else {
+        0.0
+    };
     bridge.with_frame(|frame| {
         // The epoch too: a view switch while paused brings a frame with
         // the same revision and tick for other probes.
@@ -2227,7 +2239,11 @@ pub fn project_probes_system(
         if *last == Some(key) {
             return;
         }
+        if !shows_now(*last, key, now - *last_shown, min_interval) {
+            return;
+        }
         *last = Some(key);
+        *last_shown = now;
         EntityWorkCounter::add(&work, gates.iter().len() + wires.iter().len());
         let read = |p: &Option<u32>| {
             p.and_then(|i| frame.values.get(i as usize).copied())
@@ -2250,6 +2266,24 @@ pub fn project_probes_system(
             }
         }
     });
+}
+
+/// Whether a new frame `key` (revision, tick, binding generation, epoch)
+/// is shown now, `since` seconds after the last one shown (`last`). Ticks
+/// alone (the simulation running) are shown at most once every
+/// `min_interval` seconds ("Reduce motion": no fast flashing); an edit, a
+/// load or another view always at once.
+pub fn shows_now(
+    last: Option<(u64, u64, u64, u32)>,
+    key: (u64, u64, u64, u32),
+    since: f64,
+    min_interval: f64,
+) -> bool {
+    let Some((revision, _, generation, epoch)) = last else {
+        return true;
+    };
+    let ticks_only = (revision, generation, epoch) == (key.0, key.2, key.3);
+    !ticks_only || since >= min_interval
 }
 
 /// Forward tick-rate changes to the engine.

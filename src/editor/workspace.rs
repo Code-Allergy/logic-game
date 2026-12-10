@@ -259,7 +259,8 @@ impl Saved {
 pub enum Origin {
     /// Saved by the player.
     Saved,
-    /// Built into the web build ([`WEB_WORKSPACES`]), not saved.
+    /// Built in, not saved: in the web build [`WEB_WORKSPACES`], natively
+    /// the folders in [`builtin_workspaces_dir`].
     Builtin,
     /// Saved by the player under the name of a built-in workspace, which
     /// it hides: deleting the saved copy brings the built-in one back.
@@ -267,11 +268,28 @@ pub enum Origin {
 }
 
 /// What a delete did (see [`WorkspaceStore::delete`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Deleted {
     Gone,
     /// The built-in workspace of that name is listed again.
     BuiltinBack,
+    /// Its folder was moved here (in the hidden trash folder of the
+    /// workspaces folder), from where it can be put back by hand.
+    Trashed(PathBuf),
+}
+
+/// The hidden folder deleted workspaces are moved to, in the workspaces
+/// folder.
+pub const TRASH_DIR: &str = ".trash";
+
+/// What the workspace browser shows about a saved workspace besides its
+/// name (see [`WorkspaceStore::info`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorkspaceInfo {
+    /// When it was last saved, in seconds since 1970 (natively only).
+    pub modified: Option<u64>,
+    /// The size of its manifest.
+    pub bytes: Option<u64>,
 }
 
 /// A save worked out and serialized, not written yet (see
@@ -290,9 +308,12 @@ pub struct PreparedSave {
 ///
 /// Natively, a folder of workspace folders, plus, read-only, the folder
 /// older versions used (`./workspaces` in the launch folder) so that
-/// nothing saved there goes missing. Workspaces are always written to the
-/// main folder; one found only in the old folder is moved over by its
-/// next save (the old copy stays where it is).
+/// nothing saved there goes missing, and the built-in workspaces shipped
+/// with the game ([`builtin_workspaces_dir`]). Workspaces are always
+/// written to the main folder; one found only in the old folder is moved
+/// over by its next save (the old copy stays where it is), and a saved
+/// built-in one hides the built-in one of the same name (which comes back
+/// if the saved folder is removed).
 ///
 /// In the web build, the manifests in the browser's storage
 /// ([`crate::storage::slots`]), plus, read-only, the workspaces built into
@@ -308,6 +329,8 @@ enum StoreKind {
     Files {
         dir: PathBuf,
         legacy: Option<PathBuf>,
+        /// Read-only built-in workspaces, listed under the saved ones.
+        builtin: Option<PathBuf>,
     },
     Browser {
         slots: SharedSlots,
@@ -319,12 +342,17 @@ impl PartialEq for WorkspaceStore {
     fn eq(&self, other: &Self) -> bool {
         match (&self.kind, &other.kind) {
             (
-                StoreKind::Files { dir, legacy },
+                StoreKind::Files {
+                    dir,
+                    legacy,
+                    builtin,
+                },
                 StoreKind::Files {
                     dir: d2,
                     legacy: l2,
+                    builtin: b2,
                 },
-            ) => dir == d2 && legacy == l2,
+            ) => dir == d2 && legacy == l2 && builtin == b2,
             (
                 StoreKind::Browser { slots, builtins },
                 StoreKind::Browser {
@@ -350,6 +378,7 @@ impl WorkspaceStore {
             kind: StoreKind::Files {
                 dir: dir.into(),
                 legacy: None,
+                builtin: None,
             },
         }
     }
@@ -360,8 +389,20 @@ impl WorkspaceStore {
             kind: StoreKind::Files {
                 dir: dir.into(),
                 legacy: Some(legacy.into()),
+                builtin: None,
             },
         }
+    }
+
+    /// This folder store with the read-only built-in workspaces in
+    /// `builtin` (a folder of workspace folders), listed under the saved
+    /// ones. (No change to a browser store, whose built-ins are in the
+    /// page.)
+    pub fn with_builtins(mut self, builtin: impl Into<PathBuf>) -> Self {
+        if let StoreKind::Files { builtin: b, .. } = &mut self.kind {
+            *b = Some(builtin.into());
+        }
+        self
     }
 
     /// The workspaces kept in `slots` (browser storage, or memory in the
@@ -394,7 +435,7 @@ impl WorkspaceStore {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn player() -> Self {
         let old = Path::new(crate::WORKSPACE_DIR);
-        match player_data_dir() {
+        let store = match player_data_dir() {
             Some(data) => {
                 let dir = data.join("workspaces");
                 // An explicit data folder (tests, tools) stands alone.
@@ -407,6 +448,18 @@ impl WorkspaceStore {
                 }
             }
             None => Self::in_dir(old),
+        };
+        match builtin_workspaces_dir() {
+            Some(builtin) => store.with_builtins(builtin),
+            None => store,
+        }
+    }
+
+    /// The built-in workspaces' folder, if this store has one.
+    pub fn builtin_dir(&self) -> Option<&Path> {
+        match &self.kind {
+            StoreKind::Files { builtin, .. } => builtin.as_deref(),
+            StoreKind::Browser { .. } => None,
         }
     }
 
@@ -453,11 +506,10 @@ impl WorkspaceStore {
         }
     }
 
-    /// Whether workspaces can be deleted from the game (browser storage,
-    /// which the player cannot reach otherwise; on disk, the file manager
-    /// does that).
+    /// Whether workspaces can be deleted from the game: always (browser
+    /// storage deletes them, a folder moves them to its trash folder).
     pub fn can_delete(&self) -> bool {
-        matches!(self.kind, StoreKind::Browser { .. })
+        true
     }
 
     /// Browser storage that has not been read yet: the mirror is empty
@@ -472,12 +524,25 @@ impl WorkspaceStore {
         io::Error::new(io::ErrorKind::WouldBlock, STORAGE_OPENING)
     }
 
+    /// The folders of saved workspaces: the main one, then the old one.
     fn dirs(&self) -> impl Iterator<Item = &Path> {
         let (dir, legacy) = match &self.kind {
-            StoreKind::Files { dir, legacy } => (Some(dir.as_path()), legacy.as_deref()),
+            StoreKind::Files { dir, legacy, .. } => (Some(dir.as_path()), legacy.as_deref()),
             StoreKind::Browser { .. } => (None, None),
         };
         dir.into_iter().chain(legacy)
+    }
+
+    /// The built-in workspace `name` in the built-in folder: its folder
+    /// path and its name on disk.
+    fn find_builtin(&self, name: &str) -> Option<(PathBuf, String)> {
+        let dir = self.builtin_dir()?;
+        let key = name_key(name);
+        list_workspaces_in(dir)
+            .ok()?
+            .into_iter()
+            .find(|entry| name_key(entry) == key)
+            .map(|entry| (dir.join(&entry), entry))
     }
 
     /// Workspace names, sorted; a name in both folders (or saved and
@@ -490,7 +555,9 @@ impl WorkspaceStore {
         let mut names = Vec::new();
         if let StoreKind::Browser { slots, builtins } = &self.kind {
             let slots = slots.lock();
-            for (key, slot) in slots.entries() {
+            // Keys with a leading dot are the game's own records (the
+            // autosave), never a workspace name.
+            for (key, slot) in slots.entries().filter(|(key, _)| !key.starts_with('.')) {
                 if keys.insert(key.clone()) {
                     names.push(slot.name.clone());
                 }
@@ -509,6 +576,15 @@ impl WorkspaceStore {
                 Err(_) if i > 0 => continue,
                 Err(e) => return Err(e),
             };
+            for name in listed {
+                if keys.insert(name_key(&name)) {
+                    names.push(name);
+                }
+            }
+        }
+        // The built-in folder ships with the game: a problem with it is
+        // not the player's either.
+        if let Some(listed) = self.builtin_dir().and_then(|d| list_workspaces_in(d).ok()) {
             for name in listed {
                 if keys.insert(name_key(&name)) {
                     names.push(name);
@@ -551,7 +627,14 @@ impl WorkspaceStore {
     /// is none.
     pub fn origin(&self, name: &str) -> Option<Origin> {
         match &self.kind {
-            StoreKind::Files { .. } => self.find(name).map(|_| Origin::Saved),
+            StoreKind::Files { .. } => {
+                match (self.find(name).is_some(), self.find_builtin(name).is_some()) {
+                    (true, true) => Some(Origin::SavedOverBuiltin),
+                    (true, false) => Some(Origin::Saved),
+                    (false, true) => Some(Origin::Builtin),
+                    (false, false) => None,
+                }
+            }
             StoreKind::Browser { slots, builtins } => {
                 let key = name_key(name);
                 let saved = slots.lock().get(&key).is_some();
@@ -570,7 +653,10 @@ impl WorkspaceStore {
     /// under `name`.
     pub fn contains(&self, name: &str) -> bool {
         match &self.kind {
-            StoreKind::Files { .. } => self.find(name).is_some(),
+            StoreKind::Files { .. } => self
+                .find(name)
+                .or_else(|| self.find_builtin(name))
+                .is_some(),
             StoreKind::Browser { .. } => self.find_in_browser(name).is_some(),
         }
     }
@@ -583,7 +669,7 @@ impl WorkspaceStore {
             ))
         };
         match &self.kind {
-            StoreKind::Files { .. } => match self.find(name) {
+            StoreKind::Files { .. } => match self.find(name).or_else(|| self.find_builtin(name)) {
                 Some((folder, entry)) => read_workspace_at(&folder, &entry),
                 None => Err(not_found()),
             },
@@ -663,15 +749,14 @@ impl WorkspaceStore {
         }
     }
 
-    /// Delete the saved workspace `name` (browser storage only: see
-    /// [`WorkspaceStore::can_delete`]). A built-in workspace of that name
-    /// is listed again; a built-in one alone cannot be deleted.
+    /// Delete the saved workspace `name`. In browser storage it is gone
+    /// (a built-in workspace of that name is listed again; a built-in one
+    /// alone cannot be deleted); on disk its folder is moved to the
+    /// hidden [`TRASH_DIR`] of the workspaces folder, so a wrong click
+    /// loses nothing.
     pub fn delete(&self, name: &str) -> Result<Deleted, String> {
         let StoreKind::Browser { slots, builtins } = &self.kind else {
-            return Err(format!(
-                "Workspaces are files: delete \"{name}\" in {}.",
-                self.location()
-            ));
+            return self.move_to_trash(name);
         };
         let key = name_key(name);
         match slots.lock().remove(&key)? {
@@ -680,6 +765,165 @@ impl WorkspaceStore {
             false => Err(format!(
                 "\"{name}\" is not a saved workspace (built-in ones cannot be deleted)."
             )),
+        }
+    }
+
+    fn move_to_trash(&self, name: &str) -> Result<Deleted, String> {
+        let cannot = |e: &dyn fmt::Display| format!("Cannot delete \"{name}\": {e}");
+        let StoreKind::Files { dir, .. } = &self.kind else {
+            return Err(cannot(&"not a folder of workspaces"));
+        };
+        let (folder, entry) = self
+            .find(name)
+            .ok_or_else(|| cannot(&"it is not a saved workspace"))?;
+        let trash = dir.join(TRASH_DIR);
+        create_private_dir_all(&trash).map_err(|e| cannot(&e))?;
+        let stamp = crate::editor::autosave::now_unix();
+        let mut target = trash.join(format!("{entry} {stamp}"));
+        let mut n = 2;
+        while target.exists() {
+            target = trash.join(format!("{entry} {stamp} {n}"));
+            n += 1;
+        }
+        // A legacy single-file workspace is a file beside the folders.
+        let source = if folder.is_dir() {
+            folder
+        } else {
+            folder.with_file_name(format!("{entry}{DEFAULT_WORKSPACE_EXT}"))
+        };
+        fs::rename(&source, &target).map_err(|e| cannot(&e))?;
+        Ok(Deleted::Trashed(target))
+    }
+
+    /// Rename the saved workspace `from` to `to` (made safe as a folder
+    /// name; the same workspace, its root id kept). Returns the name it
+    /// is saved under now. A name that holds another workspace is
+    /// refused; a change of case only is allowed. A built-in workspace
+    /// cannot be renamed (save a copy of it instead).
+    pub fn rename(&self, from: &str, to: &str) -> Result<String, String> {
+        let cannot = |e: &dyn fmt::Display| format!("Cannot rename \"{from}\": {e}");
+        if to.trim().is_empty() {
+            return Err(cannot(&"type a new name first"));
+        }
+        let to = sanitize_workspace_name(to.trim());
+        if self.still_opening() {
+            return Err(cannot(&STORAGE_OPENING));
+        }
+        self.availability().map_err(|e| cannot(&e))?;
+        let same_key = name_key(&to) == name_key(from);
+        if !same_key && self.contains(&to) {
+            return Err(cannot(&format_args!(
+                "a workspace named \"{to}\" already exists"
+            )));
+        }
+        if self.origin(from) == Some(Origin::Builtin) {
+            return Err(cannot(&"it is built in: copy it first"));
+        }
+        let mut workspace = self.read(from).map_err(|e| cannot(&e))?;
+        workspace.root.name = to.clone();
+        match &self.kind {
+            StoreKind::Files { dir, .. } => {
+                let (folder, _) = self
+                    .find(from)
+                    .ok_or_else(|| cannot(&"it is not a saved workspace"))?;
+                if folder.parent() == Some(dir.as_path()) {
+                    let target = workspace_path_in(dir, &to);
+                    // Something that is not this workspace (a folder
+                    // without a manifest, a file) is in the way: refused
+                    // before anything moves. On a case-insensitive disk
+                    // the new spelling is this same folder.
+                    let same_folder =
+                        fs::canonicalize(&target).ok() == fs::canonicalize(&folder).ok();
+                    if target.exists() && !same_folder {
+                        return Err(cannot(&format_args!(
+                            "{} is in the way: move it first",
+                            target.display()
+                        )));
+                    }
+                    if same_key {
+                        // Case-insensitive file systems: through a
+                        // temporary name.
+                        let step = dir.join(format!(".rename-{}", Uuid::new_v4()));
+                        move_through(&folder, &step, &target).map_err(|e| cannot(&e))?;
+                    } else {
+                        fs::rename(&folder, &target).map_err(|e| cannot(&e))?;
+                    }
+                }
+                // The manifest takes the new name (in the main folder: a
+                // workspace only in the old folder is saved there anew,
+                // the old copy left as it is).
+                self.save(&to, &workspace).map_err(|e| cannot(&e))?;
+            }
+            StoreKind::Browser { slots, .. } => {
+                let (workspace, _) = label_unlabelled_ports(&workspace);
+                let text = workspace_json(&to, &workspace).map_err(|e| cannot(&e))?;
+                let mut slots = slots.lock();
+                // One write under the new key, with the new spelling (a
+                // change of case only: the same key, replaced in one
+                // write). The old key goes only once the new entry is
+                // stored: a failed write loses nothing.
+                slots
+                    .put(
+                        &name_key(&to),
+                        Slot {
+                            name: to.clone(),
+                            text: text.into(),
+                        },
+                    )
+                    .map_err(|e| cannot(&e))?;
+                if !same_key {
+                    slots
+                        .remove_once_stored(&name_key(from), &name_key(&to))
+                        .map_err(|e| cannot(&e))?;
+                }
+            }
+        }
+        Ok(to)
+    }
+
+    /// Save a copy of the saved workspace `name` under fresh ids (a
+    /// workspace of its own) as `"<name> (copy)"`, or the next free name.
+    /// Returns the copy's name.
+    pub fn duplicate(&self, name: &str) -> Result<String, String> {
+        let cannot = |e: &dyn fmt::Display| format!("Cannot duplicate \"{name}\": {e}");
+        self.availability().map_err(|e| cannot(&e))?;
+        let workspace = self.read(name).map_err(|e| cannot(&e))?;
+        let copy_name = self.unique_name(&format!("{} (copy)", name.trim()));
+        let mut copy = demos::editable_copy(&workspace, &copy_name);
+        // Watched signals name parts, whose ids the copy keeps.
+        copy.watches = workspace.watches.clone();
+        self.save(&copy_name, &copy).map_err(|e| cannot(&e))?;
+        Ok(copy_name)
+    }
+
+    /// When the workspace `name` was saved and how large it is, as far as
+    /// the store knows.
+    pub fn info(&self, name: &str) -> WorkspaceInfo {
+        match &self.kind {
+            StoreKind::Files { .. } => {
+                let Some((folder, _)) = self.find(name).or_else(|| self.find_builtin(name)) else {
+                    return WorkspaceInfo::default();
+                };
+                let Ok(meta) = fs::metadata(folder.join(WORKSPACE_MANIFEST_FILE)) else {
+                    return WorkspaceInfo::default();
+                };
+                WorkspaceInfo {
+                    modified: meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs()),
+                    bytes: Some(meta.len()),
+                }
+            }
+            StoreKind::Browser { .. } => WorkspaceInfo {
+                modified: None,
+                bytes: match self.find_in_browser(name) {
+                    Some(Found::Saved(slot)) => Some(slot.text.len() as u64),
+                    Some(Found::Builtin(_, text)) => Some(text.len() as u64),
+                    None => None,
+                },
+            },
         }
     }
 
@@ -833,6 +1077,18 @@ impl WorkspaceStore {
     }
 }
 
+/// Move `from` to `to` through `step` (a change of case on a
+/// case-insensitive disk). When the second move fails, the first is
+/// undone, so nothing is left under the temporary name.
+fn move_through(from: &Path, step: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, step)?;
+    if let Err(e) = fs::rename(step, to) {
+        fs::rename(step, from)?;
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// `base`, or the first name after it that `taken` does not hold:
 /// `"base (2)"`, `"base (3)"`, ...; a name ending in `" (copy)"` goes on
 /// `" (copy 2)"`, `" (copy 3)"`.
@@ -897,7 +1153,8 @@ pub fn exit_save_plan(
 /// Workspaces built into the web build: listed and opened like saved ones,
 /// read-only underneath (saving one keeps the player's copy, which hides
 /// it until deleted; see [`WorkspaceStore::in_browser`]). The NES is the
-/// committed `nes` workspace, with nestest in its NROM cartridge; the Game
+/// committed `nes` workspace, its cartridges empty (the player inserts a
+/// game; see `romload::empty_cartridge_notice_system`); the Game
 /// Boy the committed `gb` workspace, with Libbet in its slot; `riscv` is
 /// the RISC-V computer (`riscv/README.md`), with a game in its ROM.
 #[cfg(target_arch = "wasm32")]
@@ -908,6 +1165,35 @@ pub const WEB_WORKSPACES: &[(&str, &str)] = &[
 ];
 #[cfg(not(target_arch = "wasm32"))]
 pub const WEB_WORKSPACES: &[(&str, &str)] = &[];
+
+/// The folder of the workspaces built into a native build (the console
+/// workspaces, staged by `scripts/stage-release.sh`): `workspaces` in the
+/// game's assets folder, found as Bevy finds that folder (beside the
+/// executable, `BEVY_ASSET_ROOT` or, under `cargo run`, the package's), or
+/// in a macOS bundle's `Contents/Resources/assets`. `None` when there is
+/// no such folder (a development checkout that has not staged them).
+pub fn builtin_workspaces_dir() -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let base = std::env::var_os("BEVY_ASSET_ROOT")
+        .or_else(|| std::env::var_os("CARGO_MANIFEST_DIR"))
+        .map(PathBuf::from)
+        .or_else(|| exe_dir.clone());
+    let bundle = exe_dir
+        .filter(|_| cfg!(target_os = "macos"))
+        .and_then(|dir| Some(dir.parent()?.join("Resources/assets/workspaces")));
+    bundle
+        .into_iter()
+        .chain(base.map(|b| b.join("assets").join("workspaces")))
+        .find(|dir| dir.is_dir())
+}
+
+/// The console workspaces a native release ships as built-ins (staged
+/// from `<name>/workspace` by `scripts/stage-release.sh`; see
+/// `THIRD-PARTY.txt`): the NES (cartridges empty), the Game Boy (Libbet
+/// in its slot) and the RISC-V computer.
+pub const NATIVE_BUILTINS: [&str; 3] = ["nes", "gb", "riscv"];
 
 /// The player's saved workspace names (see [`WorkspaceStore::player`]).
 pub fn load_saved_workspace_names() -> io::Result<Vec<String>> {
@@ -1602,8 +1888,383 @@ mod tests {
         assert_eq!(store.delete("mine"), Ok(Deleted::Gone));
         assert!(!store.contains("mine"));
         assert!(store.delete("mine").is_err());
-        // Folders are not deleted from the game.
+        // Nothing saved under the name: nothing to delete, in a folder
+        // either.
         assert!(WorkspaceStore::in_dir(temp_dir()).delete("x").is_err());
+    }
+
+    /// Rename, duplicate and delete, in a folder and in browser storage:
+    /// the same rules, and nothing is ever lost or replaced.
+    /// Browser storage whose writes wait for the test, and the storage's
+    /// own contents: the writes that succeeded, applied in order.
+    struct SlowStorage {
+        slots: SharedSlots,
+        persist: crate::storage::slots::tests::ManualPersist,
+        stored: std::collections::BTreeMap<String, String>,
+        done: usize,
+    }
+
+    impl SlowStorage {
+        fn new() -> Self {
+            let persist = crate::storage::slots::tests::ManualPersist::default();
+            let mut slots = Slots::new(Box::new(persist.clone()));
+            slots.loaded(Vec::new());
+            Self {
+                slots: SharedSlots::new(slots),
+                persist,
+                stored: Default::default(),
+                done: 0,
+            }
+        }
+
+        fn store(&self) -> WorkspaceStore {
+            WorkspaceStore::in_browser(self.slots.clone(), &[])
+        }
+
+        /// Finish the writes started since the last call, in order; a
+        /// write of a key in `fail` fails (a full disk).
+        fn finish(&mut self, fail: &[&str]) {
+            let started: Vec<_> = self.persist.started.lock().unwrap()[self.done..].to_vec();
+            self.done += started.len();
+            for (seq, key, slot) in started {
+                let failed = slot.is_some() && fail.contains(&key.as_str());
+                if !failed {
+                    match &slot {
+                        Some(slot) => self.stored.insert(key.clone(), slot.name.clone()),
+                        None => self.stored.remove(&key),
+                    };
+                }
+                let result = if failed {
+                    Err("QuotaExceededError".to_string())
+                } else {
+                    Ok(())
+                };
+                self.slots.lock().finish(seq, result);
+            }
+        }
+    }
+
+    /// A rename in browser storage never leaves the storage without the
+    /// workspace: the old entry goes only once the new one is stored.
+    #[test]
+    fn a_browser_rename_whose_write_fails_keeps_the_workspace() {
+        let mut disk = SlowStorage::new();
+        let store = disk.store();
+        store.save("Adder", &workspace("Adder")).unwrap();
+        disk.finish(&[]);
+
+        // The new entry's write fails: the old one is still stored.
+        store.rename("Adder", "Sum").unwrap();
+        disk.finish(&[&name_key("Sum")]);
+        disk.finish(&[]);
+        assert!(
+            disk.stored.contains_key(&name_key("Adder")),
+            "{:?}",
+            disk.stored
+        );
+        assert!(store.contains("Adder"), "still listed");
+
+        // It works: the old entry goes once the new one is stored.
+        store.rename("Adder", "Total").unwrap();
+        assert!(store.contains("Adder"), "kept until the new one is stored");
+        disk.finish(&[]);
+        disk.finish(&[]);
+        assert!(
+            !disk.stored.contains_key(&name_key("Adder")),
+            "{:?}",
+            disk.stored
+        );
+        assert!(disk.stored.contains_key(&name_key("Total")));
+        assert!(!store.contains("Adder"));
+
+        // A change of case only is one write under the same key: a failed
+        // write leaves the stored entry as it was.
+        store.rename("Total", "TOTAL").unwrap();
+        disk.finish(&[&name_key("TOTAL")]);
+        disk.finish(&[]);
+        assert_eq!(
+            disk.stored.get(&name_key("Total")).map(String::as_str),
+            Some("Total")
+        );
+        store.rename("TOTAL", "TOTAL").unwrap();
+        disk.finish(&[]);
+        assert_eq!(
+            disk.stored.get(&name_key("Total")).map(String::as_str),
+            Some("TOTAL")
+        );
+    }
+
+    /// A workspace saved again under its old name while its rename's
+    /// write is still running is a newer version: the rename must not
+    /// delete it when that write finishes.
+    #[test]
+    fn a_save_under_the_old_name_during_a_rename_is_kept() {
+        let mut disk = SlowStorage::new();
+        let store = disk.store();
+        store.save("Adder", &workspace("Adder")).unwrap();
+        disk.finish(&[]);
+        store.rename("Adder", "Sum").unwrap();
+        // Still listed while the new entry is written: opened, edited and
+        // saved again.
+        let mut newer = store.read("Adder").unwrap();
+        newer
+            .root
+            .add(DocNode::labeled(GateKind::Output { w: 1 }, Vec2::ZERO, "Y"));
+        store.save("Adder", &newer).unwrap();
+        disk.finish(&[]);
+        disk.finish(&[]);
+        assert!(
+            disk.stored.contains_key(&name_key("Adder")),
+            "{:?}",
+            disk.stored
+        );
+        assert_eq!(store.read("Adder").unwrap().root.nodes.len(), 2);
+        assert!(disk.stored.contains_key(&name_key("Sum")));
+    }
+
+    /// A change of case on a case-sensitive disk, where a folder of the
+    /// new spelling that is not a workspace is in the way: refused, and
+    /// the workspace stays where it was (never left hidden under a
+    /// temporary name). If the second move fails anyway, the first is
+    /// undone.
+    #[test]
+    fn a_blocked_case_rename_leaves_the_workspace_in_place() {
+        let dir = temp_dir();
+        let store = WorkspaceStore::in_dir(&dir);
+        store.save("Sum", &workspace("Sum")).unwrap();
+        let blocker = dir.join("SUM");
+        let case_sensitive = !blocker.exists();
+        if case_sensitive {
+            fs::create_dir_all(&blocker).unwrap();
+            fs::write(blocker.join("notes.txt"), "not a workspace").unwrap();
+            let err = store.rename("Sum", "SUM").unwrap_err();
+            assert!(err.contains("in the way"), "{err}");
+        }
+        assert!(store.contains("Sum"));
+        assert!(store.read("Sum").is_ok());
+        let hidden: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".rename-"))
+            .collect();
+        assert!(hidden.is_empty(), "{hidden:?}");
+
+        // The two-step move itself: a failing second step puts it back.
+        let from = dir.join("Sum");
+        let step = dir.join(".rename-test");
+        let blocked = dir.join("Blocked");
+        fs::create_dir_all(&blocked).unwrap();
+        fs::write(blocked.join("x"), "x").unwrap();
+        assert!(move_through(&from, &step, &blocked).is_err());
+        assert!(from.join(WORKSPACE_MANIFEST_FILE).is_file(), "moved back");
+        assert!(!step.exists());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The desktop's built-in workspaces are never moved, renamed or
+    /// trashed from the game; they can be duplicated, and the browser
+    /// shows their size.
+    #[test]
+    fn built_in_folders_are_only_copied() {
+        let builtin = temp_dir();
+        WorkspaceStore::in_dir(&builtin)
+            .save("gb", &workspace("gb"))
+            .unwrap();
+        let saved = temp_dir();
+        let store = WorkspaceStore::in_dir(&saved).with_builtins(&builtin);
+        assert_eq!(store.origin("gb"), Some(Origin::Builtin));
+        assert!(store.delete("gb").is_err());
+        let err = store.rename("gb", "mine").unwrap_err();
+        assert!(err.contains("built in"), "{err}");
+        assert_eq!(store.duplicate("gb").unwrap(), "gb (copy)");
+        assert!(store.info("gb").bytes.is_some());
+        assert!(builtin.join("gb").join(WORKSPACE_MANIFEST_FILE).is_file());
+        fs::remove_dir_all(&builtin).ok();
+        fs::remove_dir_all(&saved).ok();
+    }
+
+    /// A duplicate keeps the workspace's watched signals (they name
+    /// parts, whose ids a copy keeps).
+    #[test]
+    fn a_duplicate_keeps_the_watched_signals() {
+        let dir = temp_dir();
+        let store = WorkspaceStore::in_dir(&dir);
+        let mut ws = workspace("Adder");
+        let gate = ws.root.nodes[0].id;
+        ws.watches.push(crate::sim::WatchedSignal {
+            path: Vec::new(),
+            gate,
+            pin: 0,
+            port: None,
+            input: false,
+            label: "A".into(),
+            width: 1,
+        });
+        store.save("Adder", &ws).unwrap();
+        let copy = store.duplicate("Adder").unwrap();
+        let copy = store.read(&copy).unwrap();
+        assert_eq!(copy.watches, ws.watches);
+        assert!(copy.root.nodes.iter().any(|n| n.id == gate));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn workspaces_are_renamed_duplicated_and_deleted_safely() {
+        let dir = temp_dir();
+        let nes = workspace("nes");
+        for store in [WorkspaceStore::in_dir(&dir), browser(builtins("nes", &nes))] {
+            let ws = workspace("Adder");
+            store.save("Adder", &ws).unwrap();
+            store.save("Other", &workspace("Other")).unwrap();
+
+            // Rename: the same workspace under the new name.
+            assert_eq!(store.rename("Adder", "Sum").unwrap(), "Sum");
+            assert!(!store.contains("Adder"));
+            let renamed = store.read("Sum").unwrap();
+            assert_eq!(renamed.root.id, ws.root.id);
+            assert_eq!(renamed.root.name, "Sum");
+            // Case only.
+            assert_eq!(store.rename("Sum", "SUM").unwrap(), "SUM");
+            assert!(
+                store.list().unwrap().iter().any(|n| n == "SUM"),
+                "{:?}",
+                store.list()
+            );
+            // Never over another workspace, never to nothing, never a
+            // built-in one, never one that is not there.
+            let err = store.rename("SUM", "other").unwrap_err();
+            assert!(err.contains("already exists"), "{err}");
+            assert!(store.rename("SUM", "  ").is_err());
+            assert!(store.rename("missing", "x").is_err());
+            if store.dir().is_none() {
+                let err = store.rename("nes", "mine").unwrap_err();
+                assert!(err.contains("built in"), "{err}");
+            }
+            // Unsafe names are made safe.
+            let safe = sanitize_workspace_name("../a:b");
+            assert_eq!(store.rename("SUM", "../a:b").unwrap(), safe);
+            assert!(!safe.contains('/') && !safe.starts_with('.'), "{safe}");
+            store.rename(&safe, "Sum").unwrap();
+
+            // Duplicate: a workspace of its own, under a free name.
+            assert_eq!(store.duplicate("Sum").unwrap(), "Sum (copy)");
+            assert_eq!(store.duplicate("Sum").unwrap(), "Sum (copy 2)");
+            let copy = store.read("Sum (copy)").unwrap();
+            assert_ne!(copy.root.id, ws.root.id);
+            assert_eq!(copy.root.name, "Sum (copy)");
+            assert_eq!(copy.root.nodes.len(), ws.root.nodes.len());
+            assert!(store.info("Sum").bytes.unwrap() > 0);
+
+            // Delete.
+            let deleted = store.delete("Sum (copy 2)").unwrap();
+            assert!(!store.contains("Sum (copy 2)"));
+            match (store.dir(), deleted) {
+                // On disk the folder is kept in the trash folder, hidden
+                // from the list.
+                (Some(dir), Deleted::Trashed(to)) => {
+                    assert!(to.starts_with(dir.join(TRASH_DIR)), "{}", to.display());
+                    assert!(to.join(WORKSPACE_MANIFEST_FILE).is_file());
+                    assert!(store.info("Sum").modified.is_some());
+                }
+                (None, Deleted::Gone) => {}
+                (dir, other) => panic!("{dir:?}: {other:?}"),
+            }
+            let mut listed = store.list().unwrap();
+            listed.retain(|n| n != "nes");
+            assert_eq!(listed, ["Other", "Sum", "Sum (copy)"]);
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Natively, the built-in workspaces are folders shipped with the game
+    /// (`assets/workspaces`), read-only and listed under the saved ones,
+    /// with the same rules as the web build's: a save of one is the
+    /// player's copy, which hides it, and nothing is written to the
+    /// built-in folder.
+    #[test]
+    fn a_folder_store_lists_built_in_workspaces_under_the_saved_ones() {
+        let builtin = temp_dir();
+        let gb = workspace("gb");
+        WorkspaceStore::in_dir(&builtin).save("gb", &gb).unwrap();
+        let before = fs::read_to_string(builtin.join("gb/manifest.json")).unwrap();
+        let saved = temp_dir();
+        let store = WorkspaceStore::in_dir(&saved).with_builtins(&builtin);
+        assert_eq!(store.builtin_dir(), Some(builtin.as_path()));
+        assert_eq!(store.list().unwrap(), ["gb"]);
+        assert_eq!(store.origin("GB"), Some(Origin::Builtin));
+        assert!(store.contains("gb"));
+        assert_eq!(store.stored("gb"), Stored::Root(gb.root.id));
+        assert_eq!(store.read("gb").unwrap().root.id, gb.root.id);
+        // The player's folders go to the trash folder from the game; a
+        // built-in one is never deleted.
+        assert!(
+            store.delete("gb").is_err(),
+            "a built-in folder is never deleted from the game"
+        );
+        assert!(builtin.join("gb/manifest.json").is_file());
+
+        // Editing and saving it: the player's copy, in the player's folder.
+        let mut edited = store.read("gb").unwrap();
+        edited
+            .root
+            .add(DocNode::labeled(GateKind::Output { w: 1 }, Vec2::ZERO, "Y"));
+        store
+            .save_open("gb", "gb", edited, OnConflict::Refuse)
+            .unwrap();
+        assert_eq!(store.list().unwrap(), ["gb"], "listed once");
+        assert_eq!(store.origin("gb"), Some(Origin::SavedOverBuiltin));
+        assert_eq!(store.read("gb").unwrap().root.nodes.len(), 2);
+        assert!(saved.join("gb/manifest.json").is_file());
+        assert_eq!(
+            fs::read_to_string(builtin.join("gb/manifest.json")).unwrap(),
+            before,
+            "the built-in folder is never written"
+        );
+        // A different workspace cannot take a built-in name.
+        let err = store
+            .save_open("gb", "x", workspace("x"), OnConflict::Refuse)
+            .unwrap_err();
+        assert!(err.contains("different workspace"), "{err}");
+        assert_eq!(store.unique_name("gb"), "gb (2)");
+
+        // The saved copy removed (by the player, in the file manager): the
+        // built-in one is back.
+        fs::remove_dir_all(saved.join("gb")).unwrap();
+        assert_eq!(store.origin("gb"), Some(Origin::Builtin));
+        assert_eq!(store.read("gb").unwrap().root.nodes.len(), 1);
+        // A missing built-in folder is no error.
+        let none = WorkspaceStore::in_dir(&saved).with_builtins(saved.join("nowhere"));
+        assert!(none.list().unwrap().is_empty());
+        fs::remove_dir_all(&builtin).unwrap();
+        fs::remove_dir_all(&saved).unwrap();
+    }
+
+    /// The console workspaces a native release ships, laid out as
+    /// `scripts/stage-release.sh` stages them (`assets/workspaces/<name>`),
+    /// are listed and open.
+    #[test]
+    fn the_staged_console_workspaces_list_and_open() {
+        let builtin = temp_dir();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for name in NATIVE_BUILTINS {
+            let folder = builtin.join(name);
+            fs::create_dir_all(&folder).unwrap();
+            fs::copy(
+                root.join(name).join("workspace/manifest.json"),
+                folder.join("manifest.json"),
+            )
+            .unwrap();
+        }
+        let store = WorkspaceStore::in_dir(temp_dir()).with_builtins(&builtin);
+        let mut expected = NATIVE_BUILTINS.to_vec();
+        expected.sort_unstable();
+        assert_eq!(store.list().unwrap(), expected);
+        for name in NATIVE_BUILTINS {
+            assert_eq!(store.origin(name), Some(Origin::Builtin));
+            let ws = store.read(name).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(!ws.root.nodes.is_empty(), "{name}");
+        }
+        fs::remove_dir_all(&builtin).unwrap();
     }
 
     #[test]
