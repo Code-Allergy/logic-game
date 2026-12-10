@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use crate::editor::workspace::{WorkspaceStore, parse_workspace_text, read_workspace_at};
-use crate::sim::WorkspaceDocument;
+use crate::sim::{CircuitDocument, WorkspaceDocument};
 
 /// An opened workspace and the name it goes by.
 #[derive(Debug, Clone)]
@@ -14,9 +14,20 @@ pub struct Opened {
     pub workspace: WorkspaceDocument,
 }
 
-/// `demo:<id>`, a path (a folder holding `manifest.json`, the manifest, or
-/// any workspace file), or the name of a workspace in `store`.
+/// `demo:<id>`, `new:<name>` (an empty workspace), a path (a folder
+/// holding `manifest.json`, the manifest, or any workspace file), or the
+/// name of a workspace in `store`.
 pub fn workspace(spec: &str, store: &WorkspaceStore) -> Result<Opened, String> {
+    if let Some(name) = spec.strip_prefix("new:") {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("new:<name> needs a name".into());
+        }
+        return Ok(Opened {
+            name: name.to_string(),
+            workspace: WorkspaceDocument::new(CircuitDocument::new(name)),
+        });
+    }
     if let Some(id) = spec.strip_prefix("demo:") {
         return Ok(Opened {
             name: id.to_string(),
@@ -43,9 +54,9 @@ pub fn workspace(spec: &str, store: &WorkspaceStore) -> Result<Opened, String> {
 /// An editable copy of the built-in demo or gallery item `id`.
 pub fn demo(id: &str) -> Result<WorkspaceDocument, String> {
     let catalog = crate::sim::demos::catalog().map_err(str::to_string)?;
-    let demo = catalog
-        .get(id)
-        .ok_or_else(|| format!("no demo \"{id}\" (`gatequest info demo:<id>`; ids are in assets/demos)"))?;
+    let demo = catalog.get(id).ok_or_else(|| {
+        format!("no demo \"{id}\" (`gatequest info demo:<id>`; ids are in assets/demos)")
+    })?;
     Ok(crate::sim::demos::editable_copy(&demo.workspace, id))
 }
 
@@ -75,10 +86,9 @@ pub fn path(p: &Path) -> Result<(String, WorkspaceDocument), String> {
             let name = p
                 .file_stem()
                 .map_or_else(|| "workspace".into(), |n| n.to_string_lossy().into_owned());
-            let text =
-                std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
-            let ws = parse_workspace_text(&name, &text)
-                .map_err(|e| format!("{}: {e}", p.display()))?;
+            let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            let ws =
+                parse_workspace_text(&name, &text).map_err(|e| format!("{}: {e}", p.display()))?;
             Ok((name, ws))
         }
     }
@@ -103,6 +113,9 @@ mod tests {
         let counter = workspace("demo:counter", &store()).expect("a demo");
         assert_eq!(counter.name, "counter");
         assert!(workspace("demo:nope", &store()).is_err());
+        let empty = workspace("new:adders", &store()).expect("a new workspace");
+        assert_eq!(empty.workspace.root.name, "adders");
+        assert!(empty.workspace.root.nodes.is_empty());
         assert!(workspace("no-such-workspace-anywhere", &store()).is_err());
     }
 }
