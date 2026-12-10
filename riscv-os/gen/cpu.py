@@ -13,10 +13,10 @@ made again here with the new chips:
     legality       is this an instruction at all?
     align_check    a load or store at an address its size does not divide
     csr_alu        the value a CSR instruction writes
-    csr_index      which CSR a number names, whether it exists, is read-only
+    csr_index      which CSR a number names (a ROM), whether it exists, is read-only
     csr_regs       mstatus, mie, mtvec, mscratch, mepc, mcause, mtval
     counters       mcycle and minstret, 64 bits each
-    csr_read       the value of the CSR an instruction names
+    csr_read       the value of the CSR an instruction names: a tree of muxes
     csr_file       the last four together
     trap_unit      whether this instruction traps, the cause, mtval
 
@@ -217,34 +217,54 @@ CSR_NAMES = {m.MSTATUS: "mstatus", m.MISA: "misa", m.MIE: "mie", m.MTVEC: "mtvec
              m.INSTRETH: "instreth", m.MVENDORID: "mvendorid", m.MARCHID: "marchid", m.MIMPID: "mimpid",
              m.MHARTID: "mhartid", m.MCONFIGPTR: "mconfigptr"}
 assert sorted(CSR_NAMES) == sorted(m.CSRS)
-# The ones whose value is not 0 (the rest only exist).
-READ = ["mstatus", "misa", "mie", "mtvec", "mscratch", "mepc", "mcause", "mtval", "mip",
-        "mcycle", "mcycleh", "minstret", "minstreth", "cycle", "cycleh", "time", "timeh", "instret", "instreth"]
+# The value each CSR reads, for those that are not 0 (the rest only exist).
+VALUES = {"mstatus": "mstatus", "misa": "misa_value", "mie": "mie", "mtvec": "mtvec", "mscratch": "mscratch",
+          "mepc": "mepc", "mcause": "mcause", "mtval": "mtval", "mip": "mip",
+          "mcycle": "cycle:0..32", "mcycleh": "cycle:32..64", "cycle": "cycle:0..32", "cycleh": "cycle:32..64",
+          "minstret": "instret:0..32", "minstreth": "instret:32..64", "instret": "instret:0..32",
+          "instreth": "instret:32..64", "time": "mtime:0..32", "timeh": "mtime:32..64"}
+# The ones an instruction writes (a register of csr_regs or counters).
 WRITTEN = ["mstatus", "mie", "mtvec", "mscratch", "mepc", "mcause", "mtval", "mcycle", "mcycleh",
            "minstret", "minstreth"]
-assert set(WRITTEN) <= set(READ)
-INDEX_OUT = [f"is_{n}" for n in READ]
-parts = [(0, 12, inp("csr", 12))]
-wires = []
-matches = []
-for i, (n, name) in enumerate(CSR_NAMES.items()):
-    col, row = 1 + 2 * (i // 13), i % 13 * 1.8
-    parts += [(col, row, const(f"number_{name}", n, 12)), (col + 1, row, part(f"match_{name}", "Eq", 12))]
-    wires += [["csr", f"match_{name}.a"], [f"number_{name}", f"match_{name}.b"]]
-    matches.append(f"match_{name}")
-    if f"is_{name}" in INDEX_OUT:
-        wires.append([f"match_{name}", f"is_{name}"])
-or_chain(parts, wires, "exists_any", matches, 5, 0, 0.12, 0.95)
-parts += [(9, 2, part("top_bits", "And")), (10, 0, out("exists")), (10, 2, out("read_only"))]
-parts += [(10, 4 + i * 0.95, out(n)) for i, n in enumerate(INDEX_OUT)]
-wires += [["exists_any", "exists"], ["csr:10", "top_bits.a"], ["csr:11", "top_bits.b"], ["top_bits", "read_only"]]
+assert set(WRITTEN) <= set(VALUES)
+# One ROM, indexed by the CSR number, holds everything about it:
+#   bits 4..0   the code csr_read picks its value by: 1 + its place in VALUES, 0 for a CSR that reads 0
+#   bit 5       it exists
+#   bits 6..16  one bit per CSR of WRITTEN, set for that one
+CODE_BITS = 5
+EXISTS_BIT = CODE_BITS
+WRITTEN_BIT = CODE_BITS + 1
+assert len(VALUES) < 1 << CODE_BITS
+
+
+def index_word(n):
+    name = CSR_NAMES.get(n)
+    if name is None:
+        return 0
+    word = (list(VALUES).index(name) + 1 if name in VALUES else 0) | 1 << EXISTS_BIT
+    if name in WRITTEN:
+        word |= 1 << (WRITTEN_BIT + WRITTEN.index(name))
+    return word
+
+
+INDEX_TABLE = [index_word(n) for n in range(max(CSR_NAMES) + 1)]
+INDEX_OUT = [f"is_{n}" for n in WRITTEN]
+parts = [(0, 0, inp("csr", 12)),
+         (1, 0, part("table", "Rom", WRITTEN_BIT + len(WRITTEN), addr_bits=12, contents=INDEX_TABLE)),
+         (1, 2, part("top_bits", "And")),
+         (3, 0, out("code", CODE_BITS)), (3, 1, out("exists")), (3, 2, out("read_only"))]
+parts += [(3, 3 + i * 0.95, out(n)) for i, n in enumerate(INDEX_OUT)]
+wires = [["csr", "table.addr"], [f"table.data:0..{CODE_BITS}", "code"], [f"table.data:{EXISTS_BIT}", "exists"],
+         ["csr:10", "top_bits.a"], ["csr:11", "top_bits.b"], ["top_bits", "read_only"]]
+wires += [[f"table.data:{WRITTEN_BIT + i}", o] for i, o in enumerate(INDEX_OUT)]
 rows = []
 for n in list(m.CSRS) + [0x000, 0x302, 0x303, 0x306, 0x320, 0x3A0, 0x7A0, 0x180, 0xB01, 0xB03, 0xC03, 0xF10, 0xFFF,
-                         0x100, 0x744]:
-    rows.append([n, int(m.csr_exists(n)), int(m.csr_read_only(n))] +
-                [int(CSR_NAMES.get(n) == o[3:]) for o in INDEX_OUT])
+                         0x100, 0x744, 0xF16]:
+    name = CSR_NAMES.get(n)
+    rows.append([n, index_word(n) & ((1 << CODE_BITS) - 1), int(m.csr_exists(n)), int(m.csr_read_only(n))] +
+                [int(name == o[3:]) for o in INDEX_OUT])
 chip("csr_index", place(parts), wires,
-     [table("every CSR", ["csr"], ["exists", "read_only"] + INDEX_OUT, rows), unopt()])
+     [table("every CSR", ["csr"], ["code", "exists", "read_only"] + INDEX_OUT, rows), unopt()])
 
 # ── counters: mcycle and minstret ────────────────────────────────────────
 # cycle counts every tick, instret every instruction that retires. A CSR
@@ -426,58 +446,49 @@ for i, s in enumerate(_script):
 chip("csr_regs", place(parts), wires, [sequence("writes, traps and mret", _steps)])
 
 # ── csr_read: the value of the CSR an instruction names ──────────────────
-# Each CSR puts its value on the bus (a Switch) when it is the one named;
-# an OR of all of them is the value. CSRs that read 0 are not on the bus.
-VALUES = {"mstatus": "mstatus", "misa": "misa_value", "mie": "mie", "mtvec": "mtvec", "mscratch": "mscratch",
-          "mepc": "mepc", "mcause": "mcause", "mtval": "mtval", "mip": "mip",
-          "mcycle": "cycle:0..32", "mcycleh": "cycle:32..64", "cycle": "cycle:0..32", "cycleh": "cycle:32..64",
-          "minstret": "instret:0..32", "minstreth": "instret:32..64", "instret": "instret:0..32",
-          "instreth": "instret:32..64", "time": "mtime:0..32", "timeh": "mtime:32..64"}
+# A tree of muxes picks it by csr_index's code: 1 + the CSR's place in
+# VALUES, 0 for one that reads 0. Level k is steered by bit k of the code;
+# where both sides are 0 there is no mux at all.
 parts = [(0, i, inp(n, 32)) for i, n in enumerate(["mstatus", "mie", "mtvec", "mscratch", "mepc", "mcause", "mtval",
                                                      "mip"])]
 # The 64-bit ones are cut in halves next to them: two rows each.
-parts += [(0, 8, inp("cycle", 64)), (0, 10, inp("instret", 64)), (0, 12, inp("mtime", 64))]
-parts += [(0, 14 + i * 0.6, inp(f"is_{n}")) for i, n in enumerate(VALUES)]
-parts += [(1, 8.5, const("misa_value", m.MISA_VALUE, 32))]
+parts += [(0, 8, inp("cycle", 64)), (0, 10, inp("instret", 64)), (0, 12, inp("mtime", 64)),
+          (0, 15, inp("code", CODE_BITS)), (1, 14, const("misa_value", m.MISA_VALUE, 32)),
+          (1, 15, const("zero", 0, 32))]
 wires = []
-for i, (n, src) in enumerate(VALUES.items()):
-    parts.append((2, i * 1.05, part(f"on_bus_{n}", "Switch", 32)))
-    wires += [[src, f"on_bus_{n}.d"], [f"is_{n}", f"on_bus_{n}.en"]]
-names = [f"on_bus_{n}" for n in VALUES]
-# A tree of ORs, five levels.
-level, depth = names, 0
-while len(level) > 1:
+leaves = [None] + list(VALUES.values()) + [None] * ((1 << CODE_BITS) - 1 - len(VALUES))
+# A mux sits level with the middle of the leaves under it (a leaf's row is
+# its code).
+level = leaves
+for bit in range(CODE_BITS):
     nxt = []
-    for i in range(0, len(level) - 1, 2):
-        g = f"or_{depth}_{i // 2}" if len(level) > 2 else "value"
-        parts.append((3 + depth, 0, part(g, "Or", 32)))  # its row is set below
-        wires += [[level[i], f"{g}.a"], [level[i + 1], f"{g}.b"]]
+    for i in range(0, len(level), 2):
+        a_, b_ = level[i], level[i + 1]
+        if a_ is None and b_ is None:
+            nxt.append(None)
+            continue
+        g = f"pick_{bit}_{i // 2}" if bit < CODE_BITS - 1 else "value"
+        span = 2 << bit
+        first = i // 2 * span
+        used = [k for k in range(first, first + span) if leaves[k]]
+        _row = (used[0] + used[-1]) / 2 * 0.7
+        parts.append((2 + bit, _row, part(g, "Mux", 32)))
+        wires += [[a_ or "zero", f"{g}.a"], [b_ or "zero", f"{g}.b"], [f"code:{bit}", f"{g}.sel"]]
         nxt.append(g)
-    if len(level) % 2:
-        nxt.append(level[-1])
-    level, depth = nxt, depth + 1
-parts.append((3 + depth, 0, out("rdata", 32)))
-wires.append([level[0], "rdata"])
-# Spread the tree: each level's gates sit beside the two they join.
-_rows_of = {}
-for c, r, p in parts:
-    _rows_of[p["name"]] = r
-_fixed = []
-for c, r, p in parts:
-    if p["name"].startswith("or_") or p["name"] == "value":
-        srcs = [w[0] for w in wires if w[1] in (p["name"] + ".a", p["name"] + ".b")]
-        r = sum(_rows_of[s] for s in srcs) / len(srcs)
-        _rows_of[p["name"]] = r
-    _fixed.append((c, r, p))
-parts = _fixed
+    level = nxt
+parts.append((2 + CODE_BITS, _row, out("rdata", 32)))
+wires.append(["value", "rdata"])
+# Several leaves read the same half of a counter: one wire list per source.
+_by_src = {}
+for w in wires:
+    _by_src.setdefault(w[0], []).extend(w[1:])
+wires = [[src] + sinks for src, sinks in _by_src.items()]
 r = lib.rng(15)
 rows = []
 cols = ["mstatus", "mie", "mtvec", "mscratch", "mepc", "mcause", "mtval", "mip", "cycle", "instret", "mtime"]
-for n in list(VALUES) + ["misa", "none"]:
+for n in list(VALUES) + ["none"]:
     vals = {c: r.getrandbits(64 if c in ("cycle", "instret", "mtime") else 32) for c in cols}
-    sel = {f"is_{k}": int(k == n) for k in VALUES}
-    if n == "misa":
-        sel["is_misa"] = 1
+    code = list(VALUES).index(n) + 1 if n in VALUES else 0
     src = VALUES.get(n)
     if src is None:
         expect = 0
@@ -489,9 +500,9 @@ for n in list(VALUES) + ["misa", "none"]:
         expect = vals[base] >> lo & M32
     else:
         expect = vals[src]
-    rows.append([vals[c] for c in cols] + [sel[f"is_{k}"] for k in VALUES] + [expect])
+    rows.append([vals[c] for c in cols] + [code, expect])
 chip("csr_read", place(parts), wires,
-     [table("each CSR", cols + [f"is_{k}" for k in VALUES], ["rdata"], rows), unopt()])
+     [table("each CSR", cols + ["code"], ["rdata"], rows), unopt()])
 
 # ── csr_file: the CSRs ───────────────────────────────────────────────────
 parts = [(0, 0, inp("csr", 12)), (0, 1, inp("wdata", 32)), (0, 2, inp("write")), (0, 3, inp("retire")),
@@ -515,7 +526,7 @@ wires = [["csr", "index.csr"], ["wdata", "regs.wdata", "count.wdata"], ["write",
          *[[f"index.is_{n}", f"regs.is_{n}"] for n in ["mstatus", "mie", "mtvec", "mscratch", "mepc", "mcause",
                                                        "mtval"]],
          *[[f"index.is_{n}", f"count.is_{n}"] for n in ["mcycle", "mcycleh", "minstret", "minstreth"]],
-         *[[f"index.is_{n}", f"bus.is_{n}"] for n in VALUES],
+         ["index.code", "bus.code"],
          *[[f"regs.{n}", f"bus.{n}"] for n in ["mstatus", "mie", "mtvec", "mscratch", "mepc", "mcause", "mtval"]],
          ["count.cycle_out", "bus.cycle"], ["count.instret_out", "bus.instret"], ["mtime", "bus.mtime"],
          ["zeros_3", "mip_word.a0", "mip_word.a2", "mip_word.a4"], ["msip", "mip_word.a1", "pending_bits.a0"],
