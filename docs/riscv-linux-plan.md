@@ -31,9 +31,23 @@ The simulator needs no new engine for any of it. Three things are new:
 - a compact way to save big memory contents;
 - optionally, a higher cap on memory size.
 
+**A lighter route exists**: Apache NuttX with its shell, NSH. It needs
+less than Linux on every axis, so it can come first, on the way to
+Linux, or instead of it
+([section 1b](#1b-lighter-alternatives-with-busybox-like-tools)).
+
+- NSH has 112 built-in commands: `ls`, `cat`, `cp`, `mv`, `rm`, `mkdir`,
+  `ps`, `free`, `mount`, `df`, `hexdump`, `kill`, `top`, ...
+- It runs on RV32IM, without the A extension.
+- It needs no user mode and no MMU, and a few hundred KiB of memory.
+- It boots in well under a second, even at 1 MHz.
+- It is Apache-2.0, so a built-in image can ship and work out of the
+  box.
+
 This is a plan only: nothing in it is built yet.
 
 - [1. What the hardware must gain](#1-what-the-hardware-must-gain)
+- [1b. Lighter alternatives with busybox-like tools](#1b-lighter-alternatives-with-busybox-like-tools)
 - [2. Boot time](#2-boot-time)
 - [3. How to build it in this project's style](#3-how-to-build-it-in-this-projects-style)
 - [4. Keyboard capture: terminal focus](#4-keyboard-capture-terminal-focus)
@@ -157,7 +171,192 @@ memory protection. It is a stretch goal, not a requirement.
 
 So (a) is also the smallest *Unix*: nommu Linux asks for less hardware
 than xv6. **Recommendation: (a), with the stage S4 monitor as a stepping
-stone. (b) is optional.**
+stone. (b) is optional.** Section 1b compares the lighter options,
+including NuttX, on the same terms.
+
+## 1b. Lighter alternatives with busybox-like tools
+
+The user asked: "Is there a lighter weight alternative that includes
+some busybox tools?" These are the options, compared on the same terms
+as Linux nommu.
+
+**Not measured here.** The permission layer refused running NuttX's
+configure and build scripts, as it refused running the Linux image. The
+NuttX facts below come from reading its source (apache/nuttx and
+apache/nuttx-apps, shallow clones from GitHub, December 2026). The
+sizes and boot counts are estimates, labelled as such.
+
+### Apache NuttX with NSH
+
+NuttX is a POSIX RTOS: tasks, `pthread`s, a VFS with `procfs`, `romfs`,
+`tmpfs` and FAT, `/dev`, file descriptors, `waitpid` and `posix_spawn`.
+Its shell, NSH, comes from `apps/nshlib`.
+
+- **Commands**: the command table (`nsh_command.c`) has **112 built-in
+  commands**, each switchable in Kconfig: `ls cat cp mv rm rmdir mkdir ln
+  echo printf cd pwd test expr basename dirname cmp md5 hexdump xd dd df du
+  mount umount ps kill pkill pidof top free uptime uname date sleep
+  usleep time env set export unset alias source exec wait truncate
+  readlink chmod chown whoami poweroff reboot dmesg mkrd mkfatfs`, and
+  more.
+- **Pipes**: NSH has redirection, `if`/`while` scripting and background
+  `&`, but no pipes between built-ins.
+- **Extra programs** in nuttx-apps: `vi`, `grep`, `dd`, `hexed` and a
+  **Toybox port** (`apps/system/toybox`, an Apache-2.0 wrapper that
+  downloads and patches 0BSD Toybox and builds it as one built-in
+  application, `toybox ls`, `toybox sed`, ...).
+
+That is close to a busybox session, without `fork` or protection.
+
+**Hardware needed**, checked in the source:
+
+| | NuttX needs | Linux nommu needs |
+|---|---|---|
+| ISA | **RV32IM** + Zicsr. The A extension is optional: `ARCH_CHIP_QEMU_RV_ISA_A`, `_M` and `_C` all `default n` (`arch/risc-v/src/qemu-rv/Kconfig:44-57`). The ESP32-C3 port selects only M and C (`arch/risc-v/Kconfig`). Without A, atomics fall back to `libs/libc/machine/arch_atomic.c`. Built for `rv32im`, no C. | RV32IMA + Zicsr + Zifencei |
+| Privilege | **M-mode only** in the flat build (`rv-virt:nsh` runs with `-bios none`). No U-mode, no MMU. | M and U |
+| Traps | ECALL (context switches go through a software interrupt), timer interrupt, external interrupt, `mret` | the same, plus illegal-instruction and misaligned emulation |
+| Timer | `riscv_mtimer`: `mtime`/`mtimecmp` (`qemu_rv_timerisr.c:69`) | CLINT, the same |
+| Interrupt controller | The qemu-rv port uses a PLIC (`QEMU_RV_PLIC_BASE`) for the UART. Our own small board port would take the UART line straight to MEIP, or use a one-source PLIC subset (claim/complete). | none, polled |
+| UART | NuttX's `16550` driver (`CONFIG_16550_UART0_BASE=0x10000000` in `rv-virt/configs/nsh/defconfig`), interrupt-driven | 16550 subset, polled |
+| Memory | `rv-virt:nsh` sets `CONFIG_RAM_SIZE=32 MiB`, far more than needed. A trimmed NSH image is an **estimated 200 to 400 KiB** of code; RISC-V without C is about 25% larger. It needs **under 256 KiB of RAM** for heap, stacks and buffers. | 12 to 16 MiB |
+| Harvard ROM | **Can stay.** NuttX runs from flash (execute in place) on microcontrollers, with `.data` copied to RAM at start. Our `rom_port` already lets code read constants from ROM (2 ticks). Only loading ELF programs at run time needs code in RAM, and built-in apps avoid it. | must become one memory |
+| Device tree | not needed: the board port is compiled in | needed |
+
+So on top of today's `riscv` computer, NuttX needs:
+
+- **CPU**: CSRs, traps and interrupts (stage S1 without U-mode, the A
+  extension or misaligned emulation);
+- **devices**: CLINT and a UART with an interrupt line, and the RX FIFO
+  of section 4;
+- **memory**: a larger ROM (2^17 words, 512 KiB) and RAM (2^16 words,
+  256 KiB). That is within the simulator's limits, and the existing save
+  format can hold it: about 13 MB of JSON for a full 512 KiB ROM.
+  Compact encoding is still welcome.
+- **a board port**: one out-of-tree NuttX board, "gatequest", about 500
+  to 1 000 lines of C, mostly copied from `qemu-rv`: start-up, IRQ
+  dispatch, timer and memory map.
+
+**Boot cost (estimate)**: NuttX start-up does the following:
+
+- clears `.bss` and copies `.data`;
+- sets up one heap;
+- starts the idle task and the init task;
+- NSH mounts `procfs` and a `romfs` `/etc`, runs `rcS`, and prints the
+  banner and the `nsh>` prompt.
+
+That is an estimated **3 x 10^5 to 3 x 10^6 instructions**. Stack
+colouring fills each stack with a pattern, a few KiB each; turn it off
+to save some.
+
+| Rate | Time to `nsh>` (estimated) |
+|---|---|
+| native, "Max", 15 to 20 M ticks/s | **0.02 to 0.2 s** |
+| web, "Max" | 0.02 to 0.5 s |
+| the `riscv` workspace's 1 MHz | **0.3 to 3 s** |
+
+NuttX works at the existing workspace's 1 MHz. Set
+`CONFIG_USEC_PER_TICK=10000` (100 Hz) or tickless mode; the default
+1 kHz tick would spend a large share of 1 MHz in the timer handler.
+
+**Licence**: Apache-2.0, both NuttX and nuttx-apps. A built-in image
+**can ship in the workspace and the web build**, like the Game Boy's
+zlib-licensed Libbet. Add NuttX's `LICENSE` and `NOTICE` to
+`THIRD-PARTY.txt`. NuttX's `LICENSE` also lists files under other
+permissive licences (BSD, MIT), so the ones a given config links must be
+listed too: one pass over the build's object list. There is no source
+offer to maintain. (The repository declares no licence of its own today;
+Apache-2.0 content is fine to ship beside anything.) If the Toybox port
+is included, add Toybox's 0BSD notice, which needs nothing more.
+
+**Effort**: S1-lite (no U-mode or A: about 3 to 4 days) + S3 (CLINT,
+UART, terminal, keyboard: 4 to 6 days) + the board port and image build
+(2 to 3 days). That is **about 2 weeks** to an `nsh>` prompt, against 3 to
+5 weeks for Linux. The work is not wasted if Linux follows:
+
+- S1-lite is a subset of S1;
+- S3 is the same;
+- only the board port is NuttX-specific.
+
+### Linux nommu with Toybox instead of busybox
+
+- **Hardware, RAM, boot**: the same as section 1. Toybox is smaller than
+  busybox, but the kernel is 3 x 10^7 of the 4 x 10^7 instructions to a
+  shell, so boot changes little. Expect 3 to 5 s native.
+- **Toybox**: 0BSD. It supports nommu (`TOYBOX_FORCE_NOMMU`, using
+  `vfork`; its FAQ says musl's nommu `fork()` always fails with ENOSYS).
+- **Its shell, `toysh`, is still in `toys/pending/`** (`toys/pending/sh.c`
+  in the current tree), and its own news calls nommu background jobs
+  work in progress. A Toybox-only userland would have a less mature shell
+  than busybox `ash`.
+- **libc**: musl is MIT, so the userland is entirely permissive.
+- **Licence**: it **does not remove the GPL obligation**. The kernel is
+  still GPL-2.0-only, so a shipped image still needs the kernel's
+  complete source or a written offer (section 5). It only removes
+  busybox's own source from what must be offered. Shipping stays option
+  5.1 or 5.2.
+- **Effort**: as Linux, plus about 1 day to configure Toybox + musl for
+  rv32 nommu. Toybox's `mkroot` builds riscv32 only with an MMU today
+  (`mkroot/mkroot.sh:273-284`), so the nommu build is ours to write.
+
+### A tiny custom monitor and shell (stage S4, grown)
+
+A program of our own in C for this machine:
+
+- a line editor on the UART;
+- a RAM filesystem (a flat table of named files in RAM);
+- about 15 commands: `ls cat echo > rm cp mv hexdump peek poke free
+  ticks run help clear`;
+- `run` starts a program stored as a file.
+
+| | |
+|---|---|
+| Hardware | **today's RV32IM**, plus a UART RX (or the Terminal part's FIFO read as a register) and more RAM (256 KiB to 1 MiB). No traps, CSRs or timer interrupt: it polls. |
+| Size | 10 to 30 KiB; fits today's 64 KiB ROM |
+| Boot | about 10^4 to 10^5 instructions: **instant** (under 0.1 s at 1 MHz) |
+| Licence | ours; ships built in |
+| Effort | 3 to 5 days, most of it the shell and the filesystem |
+| Experience | busybox-like commands, but not POSIX: no processes, no real filesystem semantics, programs built for it only. The "least real" option. |
+
+### Others considered
+
+- **Zephyr** (Apache-2.0) runs on rv32imc with the same timer and trap
+  needs as NuttX. Its shell is a device and debugging console (`kernel
+  threads`, `device list`), not a Unix userland, and it has no
+  file-utility command set like NSH's. Less busybox-like for the same
+  hardware.
+- **RT-Thread** (Apache-2.0) with the `msh` shell: similar to NuttX in
+  needs and feel. It has a smaller POSIX layer and fewer RV32 ports
+  without A in the main tree. NuttX is the better documented choice.
+- **xv6 on rv32**: community ports exist. They need S-mode and Sv32
+  (section 1(b)), so they are heavier than Linux nommu, for a teaching
+  shell with about 20 programs.
+- **FreeRTOS + FreeRTOS-CLI**: a command interpreter only, with no
+  filesystem tools.
+
+### Ranking: busybox-like experience per unit of hardware and boot time
+
+| Rank | Option | Hardware beyond today | RAM | Instructions to a prompt | Native / web / 1 MHz | Licence | Effort | Experience |
+|---|---|---|---|---|---|---|---|---|
+| **1** | **NuttX + NSH** | CSRs, M-mode traps and interrupts, CLINT, UART with IRQ; Harvard ROM stays | ROM 256–512 KiB, RAM ≤ 256 KiB | ~3×10^5 – 3×10^6 (estimate) | 0.02–0.2 s / ≤ 0.5 s / 0.3–3 s | Apache-2.0: **ships built in** | ~2 weeks | 112 commands, scripts, `vi`, optional Toybox; POSIX tasks; no `fork`, no pipes |
+| 2 | Custom monitor | UART RX only | 64 KiB – 1 MiB | ~10^4 – 10^5 | instant everywhere | ours | 3–5 days | a dozen commands; not POSIX |
+| 3 | Linux nommu + busybox | everything in section 1 (A, U-mode, 16 MiB unified) | 16 MiB | ~4×10^7 (published) | 3–5 s / 3–11 s / ~1 min | GPL-2.0: image not shipped, or shipped with source | 3–5 weeks | real Linux, `ash`, `/proc`, `vfork` |
+| 3= | Linux nommu + Toybox | the same | 16 MiB | ~4×10^7 | the same | kernel still GPL | 3–5 weeks + 1 day | as busybox, with a less mature shell |
+| 5 | xv6 rv32 / Linux with MMU | plus S-mode, Sv32, TLB | 16 MiB+ | more (unmeasured) | | MIT (xv6) / GPL | 6+ weeks | `fork`, protection |
+
+The custom monitor is the cheapest, but NuttX gives far more Unix per
+unit of hardware, so it ranks first.
+
+**Recommendation**: take the NuttX route first, as a fork in the staged
+plan:
+
+1. S1-lite: CSRs, M-mode traps and interrupts, no A or U-mode.
+2. S3: CLINT, UART, Terminal part and keyboard capture.
+3. **S4-N**: a NuttX board port, NSH shipped built in.
+
+That gives a shell with busybox-like tools in about two weeks, in a
+workspace that works out of the box and at the existing 1 MHz. Linux
+nommu stays the follow-on (S1-full, S2, S5) if the user wants "real
+Linux". Question 8 asks which.
 
 ## 2. Boot time
 
@@ -566,6 +765,18 @@ Effort is in focused working days for one person or session, rough.
 Total to a Linux prompt (S0 to S5): **about 3 to 5 weeks** of focused
 work. S1 and S3 are the largest stages.
 
+**The NuttX route** (section 1b) reorders this to reach a shell sooner:
+
+| Order | Stage | Days |
+|---|---|---|
+| 1 | **S1-lite**: CSRs, M-mode traps and interrupts; no A or U-mode | 3 to 4 |
+| 2 | **S3**: CLINT, UART with an interrupt line, Terminal part and keyboard capture | 4 to 6 |
+| 3 | **S4-N**: a NuttX board port; an NSH image built by a script and shipped in a 512 KiB ROM; a boot-to-`nsh>` suite | 2 to 3 |
+| 4 (optional, for Linux) | S1-full (A, U-mode, misaligned), S2 (16 MiB unified memory, compact saves), S5 | |
+
+That is about 2 weeks to a prompt. S4-N measures what section 1b
+estimates: image size, instructions to `nsh>` and ticks/s.
+
 ### Risks
 
 - **Instruction count**: the 4 x 10^7 figure is one external measurement
@@ -638,7 +849,18 @@ work. S1 and S3 are the largest stages.
      so guest time runs 10x fast);
    - (c) 1 MHz like `riscv`, where boot takes about a minute.
 
-   *Recommended: (a).* Linux has no real-time needs here.
+   *Recommended: (a).* Linux has no real-time needs here. On the NuttX
+   route, 1 MHz is fine (under 3 s to `nsh>`).
+8. **Which system first?**
+   - (a) NuttX + NSH first, shipped built in; Linux nommu later if
+     wanted;
+   - (b) straight to Linux nommu + busybox;
+   - (c) the custom monitor only;
+   - (d) Linux nommu + Toybox.
+
+   *Recommended: (a).* It gives the most busybox-like shell per unit of
+   hardware and boot time. It ships out of the box under Apache-2.0, and
+   its hardware is a subset of what Linux needs.
 
 ## Sources and method
 
@@ -664,6 +886,18 @@ work. S1 and S3 are the largest stages.
 - **NEORV32 Linux**: github.com/14sea/see_neorv32_run_linux (vanilla
   6.18.60 nommu on RV32IMAC + U at 50 MHz, 32 MB, CLINT, polled UART,
   `CONFIG_HZ_100`, Image 1.7 MB, about 4 s kernel start to shell).
+- **NuttX**: shallow clones of github.com/apache/nuttx and
+  apache/nuttx-apps, read only. Sources: `arch/risc-v/Kconfig`,
+  `arch/risc-v/src/qemu-rv/{Kconfig,hardware/qemu_rv_memorymap.h,qemu_rv_timerisr.c}`,
+  `boards/risc-v/qemu-rv/rv-virt/configs/nsh/defconfig`,
+  `libs/libc/machine/arch_atomic.c`, `apps/nshlib/nsh_command.c` (112
+  commands) and `apps/system/toybox/Kconfig`. Running
+  `tools/configure.sh` to build and size an image was refused by this
+  session's permission layer.
+- **Toybox**: a shallow clone of github.com/landley/toybox (`LICENSE`,
+  0BSD; `toys/pending/sh.c`; `mkroot/mkroot.sh`;
+  `scripts/mcm-buildall.sh` on musl's nommu `fork`). The FAQ and news
+  pages at landley.net cover its nommu support.
 - **RISC-V nommu origin**: Christoph Hellwig's "RISC-V nommu support"
   series (LWN, 2019; Linux 5.5).
 - **Measuring here**: I cloned mini-rv32ima and its prebuilt images from
