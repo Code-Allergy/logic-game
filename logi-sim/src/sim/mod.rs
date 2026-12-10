@@ -958,13 +958,43 @@ impl Sim {
                 offset: i + 1,
             });
         }
-        // Read after a superstep before anything writes them: what any
-        // commit reads, and every state slot.
+        // Read after a superstep before anything writes them: every state
+        // slot, what the commits of its last settle read (the fused body
+        // of phase 0, committed first by whatever runs next), and what
+        // the other bodies' commits read that their own settle, which
+        // comes before them, does not write. (A fused body is pruned to
+        // its commits' cone, so that last part is only state, inputs and
+        // constants, which no superstep stores; it is kept in case a body
+        // ever leaves a commit's operand to another phase.)
+        let last = self.fused[0] as usize;
+        let p = &*self.program;
         let mut live_end = Vec::new();
-        let mut seen = vec![false; self.program.slot_count as usize];
-        for b in bodies {
+        let mut seen = vec![false; p.slot_count as usize];
+        let mut writes = vec![false; p.slot_count as usize];
+        for (k, b) in bodies.iter().enumerate() {
+            if k != last {
+                writes.fill(false);
+                for bl in b.blocks {
+                    for j in bl.start..bl.start + bl.len {
+                        if bl.packed {
+                            let pk = &p.packs[j as usize];
+                            writes[pk.dst as usize] = true;
+                            let s0 = pk.scatter_start as usize;
+                            for x in &p.scatters[s0..s0 + pk.scatter_len as usize] {
+                                writes[x.slot as usize] = true;
+                            }
+                        } else {
+                            writes[b.instrs[j as usize].dst as usize] = true;
+                        }
+                    }
+                }
+            }
             for c in b.commits {
-                let mut reads = c.reads().to_vec();
+                let mut reads: Vec<u32> = c
+                    .reads()
+                    .into_iter()
+                    .filter(|&s| k == last || !writes[s as usize])
+                    .collect();
                 if let Commit::Copy { state, .. } = *c {
                     reads.push(state);
                 }

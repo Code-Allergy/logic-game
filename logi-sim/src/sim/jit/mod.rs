@@ -524,7 +524,7 @@ fn define_superstep(
     s: &SuperRef<'_>,
 ) -> Result<(backend::FnId, SuperInfo), JitError> {
     let mut super_bytes = 0usize;
-    let st = superstep::stream(bodies, s);
+    let st = superstep::stream(p, bodies, s);
     let plan = superstep::plan(p, bodies, &st, s.live_end);
     #[cfg(not(target_arch = "wasm32"))]
     if tune::get().run_stats {

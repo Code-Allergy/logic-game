@@ -548,7 +548,7 @@ register (`rorx`, `and`). Measured 2026-12-10 against `dev/sim-v2`:
 
 | | NES | Game Boy | RISC-V |
 |---|---|---|---|
-| Static code of the NES superstep | 13 101 to 12 821 instructions (-2.1%) | | |
+| Static code of the NES superstep | 12 724 to 12 450 instructions (-2.2%) | | |
 | Executed instructions per tick (valgrind, both programs) | 4 946 to 4 852 (-1.9%) | 9 771 to 9 633 (-1.4%) | 2 042 to 1 998 (-2.2%) |
 | k ticks/s, median of 5 interleaved runs (range) | 7 171 (6 951-7 258) to 7 238 (6 422-7 399), +0.9% | 2 304 (2 266-2 411) to 2 380 (2 266-2 425), +3.3% | 21 986 (20 996-22 778) to 23 375 (22 674-23 420), +6.3% |
 | The same on the NES workspace with APU stage B (`dev/sim-v2` at `dd5b06f`): executed per tick | 5 117 to 5 001 (-2.3%) | | |
@@ -559,7 +559,51 @@ this host resolve only on the RISC-V computer.
 
 Tried and dropped: computing `Mux` in 64 bits so that a stored result
 needs no zero extension after its 32-bit `cmov` (325 such `mov`s in the
-NES superstep): extending its operands cost more (13 347 instructions).
+NES superstep): extending its operands cost more (13 027 instructions).
+
+(Static counts are instructions in `objdump -D` of the superstep's
+functions, from a temporary dump of Cranelift's code buffers; the first
+figures published here counted objdump's continuation lines too.)
+
+### Commits in the superstep
+
+A register's commit (`Commit::Copy`, `state = next`) ran after its
+body's settle, but `next` is computed somewhere in the settle, mostly in
+an earlier chunk: it was stored there and loaded back by the commit, and
+the commit stored the state. In the NES superstep 135 of 159 copies
+loaded their `next` (Game Boy: 183 of 217). Inside the superstep's
+stream, each copy of a settle whose commits follow it now goes right
+after the later of the last write of its `next` and the last read of
+its state (`superstep::early_copies`; never inside a guarded range), so
+that `next` is usually still in a register (NES: 111 of 159, Game Boy:
+143 of 217). And the slots stored at the end of a superstep (`live_end`)
+are now every state slot and what the commits of its last settle read,
+not every commit's reads: the other phases' commits read what their own
+settle writes first.
+
+Measured 2026-12-10 against the rorx change alone, NES workspace with
+APU stage B:
+
+| | NES | Game Boy | RISC-V |
+|---|---|---|---|
+| Static code of the superstep | 14 817 to 14 547 (-1.8%) | 31 847 to 31 886 (+0.1%; where the chunks cut guarded ranges moves it by more: 31 400 to 31 886 for chunks of 120 to 136 items) | 1 222, unchanged (its copies all commit phase 0, at the start) |
+| Executed instructions per tick (valgrind) | 5 002 to 4 865 (-2.8%) | 9 633 to 9 544 (-0.9%) | 1 998, unchanged |
+| k ticks/s, interleaved, median (range) | 14 rounds: 6 826 (5 987-7 048) to 7 040 (5 944-7 268), +3.1% | 6 rounds: 2 269 (2 157-2 315) to 2 244 (2 080-2 347), -1.1% | 4 rounds: 19 280 (18 066-21 736) to 20 784 (20 485-22 578), +7.8%, with identical code: the noise |
+
+### 32-bit stores: not safe
+
+A 32-bit `cmov` result is zero-extended (`mov r32, r32`) before its
+64-bit store: 325 such moves in the NES superstep. Storing 32 bits would
+leave the slot's upper half as it was, which is safe only if no writer
+ever leaves bits there. Known-bits fused bodies (`SimOptions::known_bits`,
+on by default) break that: they compute values exact only on the bits
+their readers demand (`compile::spec`, "Exactness"), and the interpreter
+writes them unmasked whenever it runs them (before the JIT is installed,
+on a key's fallback, after a ROM write). Today the JIT's 64-bit stores
+clear such bits; with 32-bit stores they would stay, and `Sim::read`
+would show them after a full settle wrote the slot. A `Mux` in 64 bits
+only when both operands are already 64 bits (or constants) never applies
+on the three consoles (identical code).
 
 `ticks` cases: the gated ones (`cpu16`, `cpu16_rtl`, `testkit_cpu`,
 `dag32_10k`, `gates1_100k`) and the profiling-only `gates1_1m` and
