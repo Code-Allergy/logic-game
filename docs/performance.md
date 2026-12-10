@@ -74,7 +74,7 @@ integer additions per settle.)
 | app | `history/undo_redo/cpu16` | undo + redo of one step |
 | app | `challenges/check/adder8` | the Check of a challenge |
 | app | `chip/plan/<id>` | `plan_chip` of every part of a root circuit |
-| mcp | `mcp/{build,edit,outline,make_chip,expand,test}` | the MCP server's document tools on one circuit of 10,000 parts (`src/mcp`): the request that makes it, a small edit, its outline, a chip of 1,000 of its parts, a 64-bit adder expanded to gates, a stored test |
+| mcp | `mcp/{build,edit,outline,make_chip,expand,test}` | the MCP server's document tools on one circuit of 10,000 parts (`src/workbench`): the request that makes it, a small edit, its outline, a chip of 1,000 of its parts, a 64-bit adder expanded to gates, a stored test |
 | frame | `frame/idle/<id>` | one `App::update` of a large circuit, paused |
 | frame | `frame/drag/cpu16` | a frame while dragging a part |
 | frame | `frame/running/{cpu16,cpu16_rtl}` | a frame while the CPU runs unlimited on the worker thread |
@@ -347,6 +347,53 @@ above it is where the time is spent itself (for the simulator usually
 for the sample count, click to zoom, Ctrl+F to highlight a name. For the
 tick loop, compare the gate and word CPUs: the gate CPU spends its time in
 1-bit `seq` blocks, the word CPU in fewer, wider instructions.
+
+## Enable guards: why no static threshold fits every design
+
+The compiler skips the cone of a mux arm when the select picks the other
+arm (`logi-sim/src/compile/guard.rs`; the JIT turns each guarded range
+into a test and a branch). What it keeps is tuned by two sizes: the
+fewest instructions of a region (`MIN_REGION`, 12) and of a guarded
+range (`MIN_RANGE`, 8: a region with nested regions or shared values is
+cut into several ranges, and the ones under 8 instructions run
+unguarded). Both were measured on the NES console and the Game Boy, and
+they pull in opposite directions:
+
+- On the Game Boy (Libbet, 1.05 to 1.5 M ticks/s) the ranges under 8
+  instructions were 267 of the 337 in the fused phase that clocks the
+  machine, and running them unguarded was 40% faster. Their conditions
+  (the CPU's and the sound channels' enables) toggle every few ticks, so
+  their branches mispredict, though they skip often (0.7 to 0.9).
+- On the NES (`nes_bench`, `JIT: run(n), variants + fusion`) every
+  variant that keeps fewer, larger ranges lost 8 to 22%: merging
+  adjacent small ranges under their common conditions, folding a small
+  range into a neighbour, a larger size for nested regions, and merging
+  only ranges under 16 or 40 instructions (the last: Libbet +6 to 9%,
+  `nes_bench` median 4450 to 3972 k ticks/s). Its small guards guard
+  idle units with predictable conditions, so their branches are nearly
+  free.
+
+What separates the two is the toggle rate of a guard's condition, not
+its size, its depth or its static skip rate, so a single static value (or
+rule) trades one console against the other. The machine-independent part
+(`MIN_RANGE`) is the one that is right for both, and is what is built.
+
+Not built: a profiled layout. Sample the guards' condition slots over a
+few thousand fused ticks (the specialization window already collects
+settled slot rows), estimate each condition's toggle rate, run
+`guard_with` again with a cost per condition (keep a range only when its
+skip rate times its size exceeds the branch's cost times the toggle rate)
+and install the bodies as the specialization layer does
+(`sim/spec.rs`). It touches `sim/mod.rs`, `sim/spec.rs` and the JIT
+rebuild; the expected gain is the 6 to 9% the merges gave on the Game Boy,
+with the NES left as it is. The JIT's own knobs (`LOGI_JIT_REMAT`,
+`LOGI_JIT_CHUNK`, 32-bit narrowing) sit on a plateau on Libbet. What is
+left of the Game Boy's sound cost is mostly instructions no guard can
+skip: about 700 of the 2,300 unguarded instructions of the fused phase are
+the sound channels' next-state logic, whose nested `if` structure is
+what gets cut into small ranges; rewriting the Verilog (decoding the write
+strobes inside an arm, a read port of its own for the wave RAM, per-byte
+enables for it) changed the executed operations by -1% to +1%.
 
 ## Adding a benchmark
 
