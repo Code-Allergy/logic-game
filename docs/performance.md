@@ -183,6 +183,7 @@ Beside the headline the JSON keeps every repetition and extras: setup time
 | `nes.json` | 22 | NES console: committed cartridge, nestest, the seeded APU register-script ROM; interpreter, JIT, guards/superstep/fusion off, M3 baseline, 4 threads, editor options, a game starting (Start held), the threaded engine (tiered JIT, adaptive spec), `LocalEngine`; compile (default, editor, unoptimized), JIT compile, first frame |
 | `gb.json` | 9 | Game Boy: Libbet title and playing, blargg `cpu_instrs` 01, interpreter and JIT, threaded engine, compile |
 | `riscv.json` | 8 | RISC-V computer: snake, plasma, tune; interpreter and JIT; compile and JIT compile |
+| `riscv-os.json` | 4 | the RISC-V computer with CSRs, traps and the CLINT (riscv-os): riscv's plasma, interpreter and JIT, to compare with `riscv.plasma.*`; compile and JIT compile |
 | `gallery.json` | 24 | `cpu16` (gates) against `cpu16_rtl` (word primitives), each interpreter / editor options / JIT; fibonacci CPU, screens, tiny sequential circuits (per-tick overhead), combinational circuits driven by random inputs; compile times |
 | `demos.json` | 3 | curriculum ALU, register file, small CPU |
 | `stress.json` | 29 | generated shapes (below), the testkit's random DAGs, compile time against size (1M gates), JIT compile time against size |
