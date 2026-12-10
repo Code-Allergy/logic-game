@@ -362,6 +362,7 @@ for any reader, so a reader that wants to run the catalog must know them):
 | `reps`, `rep_ms` | repetitions (the result is their median); wall time of a repetition of an engine scene |
 | `gen` | instead of `workspace`: a generated design, `{"kind": "chain", "len": 2000, "w": 32}` |
 | `load` | ROM images into parts: `{"circuit": "cart_nrom", "part": "prg_rom", "file": "../../nes/roms/other/nestest.nes", "skip": 16, "length": 16384, "at": 0}` (the part is the node labelled `part` in the circuit named `circuit`; `file` as in the MCP memory-file format) |
+| `type` | text typed into the root's terminal part at a tick: `[{"tick": 300000, "text": "ls\r"}]` (or `frame`; `"terminal"` names the part when the root has several); it goes in as the circuit takes it, like the app's typing ([terminal.md](terminal.md)) |
 | `preset`, `off`, `pack`, `partitions` | compiler options: `default`, `editor` (`Options::debug`), `unoptimized`; `off` is a list of `Options` fields to turn off |
 | `sim` | `SimOptions` overrides by field name (`guard`, `fuse`, `superstep`, `threads`, `known_bits`, `spec`: `off`/`default`/`interactive`, ...) |
 | `stim` | random root inputs every tick (combinational circuits and the simulator's throughput benchmarks) |
@@ -376,7 +377,8 @@ press after the warm-up gives its tick explicitly. The `local`, `engine`
 and `wave` runtimes set inputs between frames, not at a tick: a held
 press lands at the first frame boundary at or after its tick, and a press
 with a length (`ticks`, `frames`) is refused there (it could start and end
-within one frame); use the `interp` or `jit` runtime for those.
+within one frame); use the `interp` or `jit` runtime for those. Typed text
+lands the same way, at the first boundary at or after its tick.
 
 ### The browser tier
 

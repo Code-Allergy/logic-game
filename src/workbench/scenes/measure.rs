@@ -9,6 +9,7 @@ use logi_sim::compile::{Program, compile, compile_cached};
 use logi_sim::engine::{Engine, EngineEvent, LocalEngine, Probe, Rate, Watch};
 use logi_sim::netlist::{Design, NodeId, NodeKind, mask};
 use logi_sim::sim::{Sim, SimOptions};
+use logi_sim::terminal::{TerminalFeeds, TerminalTarget};
 
 use crate::workbench::scenes::model::{Ctx, options_of, sim_options_of};
 use crate::workbench::scenes::spec::{Backend, Measure, Scene};
@@ -235,18 +236,68 @@ fn held_presses(scene: &Scene, design: &Design) -> Result<Vec<(u64, NodeId, u64)
         .map_err(Fail::from)
 }
 
+/// Text a scene types (`type`), as (tick, terminal, bytes), in order.
+fn typed_events(
+    scene: &Scene,
+    design: &Design,
+) -> Result<Vec<(u64, TerminalTarget, Vec<u8>)>, String> {
+    use crate::workbench::scenes::spec::Span;
+    let root = design.root_def();
+    let mut ev = Vec::new();
+    for t in &scene.setup.typed {
+        let Span::Ticks(at) = t.at else { continue };
+        let found: Vec<_> = root
+            .nodes
+            .iter()
+            .filter(|(id, n)| {
+                matches!(n.kind, NodeKind::Terminal { .. })
+                    && t.terminal
+                        .as_deref()
+                        .is_none_or(|want| root.names.get(*id).is_some_and(|n| n == want))
+            })
+            .collect();
+        let (node, n) = match (found.as_slice(), &t.terminal) {
+            ([one], _) => *one,
+            ([], Some(name)) => return Err(format!("no root terminal \"{name}\"")),
+            ([], None) => return Err("type: the root has no terminal".into()),
+            (_, _) => {
+                return Err("type: the root has several terminals; name one (\"terminal\")".into());
+            }
+        };
+        let NodeKind::Terminal { rx_bits, .. } = n.kind else {
+            unreachable!("filtered on terminals")
+        };
+        let target = TerminalTarget {
+            path: Vec::new(),
+            node,
+            rx_bits,
+        };
+        ev.push((at, target, t.text.as_bytes().to_vec()));
+    }
+    ev.sort_by_key(|e| e.0);
+    Ok(ev)
+}
+
+/// Ticks a run goes on while typed bytes wait, between moving them into
+/// the terminal's queue (as the rig and the engines do after a run).
+const TYPE_CHUNK: u64 = 1024;
+
 /// Advances a `Sim`: batches, random inputs, restarts at a halt, and the
-/// scene's presses at their ticks (counted from the start of the sim).
+/// scene's presses and typed text at their ticks (counted from the start
+/// of the sim).
 struct Driver {
     stim: Option<Stim>,
     halt: Option<Halt>,
     events: Vec<(u64, usize, u64)>,
     next: usize,
+    typed: Vec<(u64, TerminalTarget, Vec<u8>)>,
+    next_typed: usize,
+    feeds: TerminalFeeds,
     at: u64,
 }
 
 impl Driver {
-    fn new(sim: &mut Sim, p: &Program, scene: &Scene) -> Result<Driver, String> {
+    fn new(sim: &mut Sim, p: &Program, design: &Design, scene: &Scene) -> Result<Driver, String> {
         for (name, v) in &scene.setup.inputs {
             check_input(p, name)?;
             sim.set(name, *v);
@@ -265,6 +316,9 @@ impl Driver {
             halt,
             events,
             next: 0,
+            typed: typed_events(scene, design)?,
+            next_typed: 0,
+            feeds: TerminalFeeds::default(),
             at: 0,
         })
     }
@@ -282,7 +336,22 @@ impl Driver {
                     break;
                 }
             }
+            while let Some((t, target, bytes)) = self.typed.get(self.next_typed) {
+                if *t <= self.at {
+                    self.feeds.push(target.clone(), bytes, Some(sim));
+                    self.next_typed += 1;
+                } else {
+                    chunk = chunk.min(t - self.at);
+                    break;
+                }
+            }
+            if self.feeds.active() {
+                chunk = chunk.min(TYPE_CHUNK);
+            }
             self.run(sim, chunk);
+            if self.feeds.active() {
+                self.feeds.flush(sim);
+            }
             self.at += chunk;
             left -= chunk;
         }
@@ -336,6 +405,7 @@ fn sim_options(scene: &Scene) -> Result<SimOptions, String> {
 /// `Sim::run` on the interpreter or the JIT: ticks per second.
 fn ticks(ctx: &mut Ctx, scene: &Scene, params: Params) -> Result<Outcome, Fail> {
     let program = ctx.program(scene)?;
+    let model = ctx.model(scene)?;
     let so = sim_options(scene)?;
     let rss0 = rss_kib();
     let t = Instant::now();
@@ -345,7 +415,7 @@ fn ticks(ctx: &mut Ctx, scene: &Scene, params: Params) -> Result<Outcome, Fail> 
     if so.jit && !sim.jit_active() {
         notes.push("the JIT did not take over: the interpreter ran".into());
     }
-    let mut driver = Driver::new(&mut sim, &program, scene)?;
+    let mut driver = Driver::new(&mut sim, &program, &model.design, scene)?;
     let n = params.ticks(scene);
     // Warm up for at least one repetition: the first seconds of a JIT or
     // a plan are not what a scene measures.
@@ -440,6 +510,7 @@ fn engine_local(
         e.core.set_input(root_input(&model.design, name)?, *v);
     }
     let mut events = held_presses(scene, &model.design)?.into_iter().peekable();
+    let mut typed = typed_events(scene, &model.design)?.into_iter().peekable();
     e.core.set_watches(root_nets(&model.design, watches));
     let origin = Instant::now();
     let clock = move || origin.elapsed();
@@ -450,6 +521,9 @@ fn engine_local(
             // before anything runs).
             while let Some((_, node, v)) = events.next_if(|ev| ev.0 <= e.core.tick_count()) {
                 e.core.set_input(node, v);
+            }
+            while let Some((_, target, bytes)) = typed.next_if(|ev| ev.0 <= e.core.tick_count()) {
+                e.core.push_bytes(target, &bytes);
             }
             e.run_frame(Duration::from_millis(16), &clock);
         }
@@ -498,12 +572,16 @@ fn engine_threaded(ctx: &mut Ctx, scene: &Scene, params: Params) -> Result<Outco
     let warm = Duration::from_millis(scene.warm.max(500));
     std::thread::sleep(warm);
     let mut events = held_presses(scene, &model.design)?.into_iter().peekable();
+    let mut typed = typed_events(scene, &model.design)?.into_iter().peekable();
     let rep = params.rep_time(scene);
     let mut samples = Vec::new();
     for _ in 0..params.reps(scene) {
         e.sync();
         while let Some((_, node, v)) = events.next_if(|ev| ev.0 <= e.tick_count()) {
             e.set_input(node, v);
+        }
+        while let Some((_, target, bytes)) = typed.next_if(|ev| ev.0 <= e.tick_count()) {
+            e.push_bytes(target, bytes);
         }
         let t0 = e.tick_count();
         let t = Instant::now();
@@ -738,5 +816,43 @@ mod tests {
                 Ok(_) => panic!("{runtime}: a timed release was run"),
             }
         }
+    }
+
+    /// A scene's `type` reaches the terminal at its tick: an echo sends
+    /// back every byte typed, after a backlog larger than its queue.
+    #[test]
+    fn typed_text_reaches_the_terminal() {
+        let (design, node) = logi_sim::testkit::fixtures::terminal_echo(6, 4);
+        let program = Arc::new(compile(&design, &Default::default()).unwrap());
+        let mut sim = Sim::new(Arc::clone(&program));
+        sim.set("take", 1);
+        let mut s = scene("interp", serde_json::json!({"input": "A"}));
+        s.setup.presses.clear();
+        let text = "0123456789abcdefghijklmnopqrstuvwxyz";
+        s.setup.typed = vec![crate::workbench::scenes::spec::Typed {
+            at: crate::workbench::scenes::spec::Span::Ticks(10),
+            text: text.into(),
+            terminal: None,
+        }];
+        let mut d = Driver::new(&mut sim, &program, &design, &s).unwrap();
+        let port = logi_sim::terminal::TerminalPort::new(
+            &sim,
+            &logi_sim::compile::NodePath {
+                instances: Vec::new(),
+                node,
+            },
+            4,
+        )
+        .unwrap();
+        let sent = |sim: &Sim| sim.mem(port.mem())[port.layout().tx_count() as usize];
+        d.advance(&mut sim, 10);
+        assert_eq!(sent(&sim), 0);
+        d.advance(&mut sim, 5000);
+        assert_eq!(sent(&sim), text.len() as u64);
+        let ring: Vec<u8> = sim.mem(port.mem())[..text.len()]
+            .iter()
+            .map(|&w| w as u8)
+            .collect();
+        assert_eq!(ring, text.as_bytes());
     }
 }
