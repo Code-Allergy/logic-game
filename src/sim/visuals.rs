@@ -147,6 +147,52 @@ pub struct ScreenPicture {
     pub image: Option<Handle<Image>>,
     /// The memory copy last drawn (compared by pointer).
     pub shown: Option<Arc<[u64]>>,
+    /// For a terminal: what it shows, built from every byte it sent.
+    pub tty: Option<TerminalView>,
+}
+
+/// What a terminal's picture keeps between frames: a memory copy holds
+/// only the bytes sent lately, so the text is built up from them.
+#[derive(Debug, Clone)]
+pub struct TerminalView {
+    pub tty: super::teletype::Teletype,
+    pub cursor: logi_sim::terminal::TxCursor,
+    /// Bytes the ring lost because more were sent between two copies than
+    /// it holds.
+    pub lost: u64,
+}
+
+impl TerminalView {
+    pub fn new(kind: &GateKind) -> Option<Self> {
+        let GateKind::Terminal { cols, rows, .. } = kind else {
+            return None;
+        };
+        Some(Self {
+            tty: super::teletype::Teletype::new(*cols, *rows),
+            cursor: logi_sim::terminal::TxCursor::new(super::kind::TERMINAL_TX_BITS),
+            lost: 0,
+        })
+    }
+
+    /// Take in what the terminal sent since the last copy: `mem` is a new
+    /// copy of its memory (or none: it no longer exists, or not yet).
+    pub fn update(&mut self, mem: Option<&[u64]>) {
+        let Some(mem) = mem else {
+            return;
+        };
+        if self.cursor.went_back(mem) {
+            // A reset (or a new program without its state): start again.
+            self.tty.clear();
+            self.cursor = logi_sim::terminal::TxCursor::new(super::kind::TERMINAL_TX_BITS);
+        }
+        let mut bytes = Vec::new();
+        let got = self.cursor.drain(mem, &mut bytes);
+        if got.lost > 0 {
+            self.lost += u64::from(got.lost);
+            self.tty.feed(b"\r\n[...]\r\n");
+        }
+        self.tty.feed(&bytes);
+    }
 }
 
 /// The name of a port, written under its tile.
@@ -498,7 +544,7 @@ fn build_tile(
             );
             commands.spawn((bulb, ValueArt::Lamp, TileArt, ChildOf(entity)));
         }
-        GateKind::Screen { .. } => {
+        GateKind::Screen { .. } | GateKind::Terminal { .. } => {
             let face = kind.screen_face().unwrap_or_default();
             let inset = art.piece(
                 meshes,
@@ -512,6 +558,7 @@ fn build_tile(
                     kind: kind.clone(),
                     image: None,
                     shown: None,
+                    tty: TerminalView::new(kind),
                 },
                 Transform::from_xyz(0.0, 0.0, 0.1),
                 Visibility::default(),
@@ -711,9 +758,20 @@ pub fn update_screen_pictures_system(
                 continue;
             }
             EntityWorkCounter::add(&work, 1);
+            let picture = &mut *picture;
+            if let Some(view) = &mut picture.tty {
+                view.update(mem.as_deref());
+            }
             if let Some(mut image) = images.get_mut(&handle) {
                 let texels = image.data.get_or_insert_with(Vec::new);
-                super::screen::rasterize(&picture.kind, mem.as_deref().unwrap_or(&[]), texels);
+                match &picture.tty {
+                    Some(view) => view.tty.rasterize(true, texels),
+                    None => super::screen::rasterize(
+                        &picture.kind,
+                        mem.as_deref().unwrap_or(&[]),
+                        texels,
+                    ),
+                }
             }
             picture.shown = mem;
         }

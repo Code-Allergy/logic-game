@@ -203,6 +203,21 @@ pub enum GateKind {
         #[serde(default)]
         pan: i8,
     },
+    /// A serial terminal: a teletype of `cols` x `rows` characters showing
+    /// the bytes written to `tx` on ticks `tx_write` is 1, and a queue of
+    /// the keys typed while it has the keyboard (click it while the
+    /// circuit runs), read at `rx` while `rx_ready` is 1 and taken on a
+    /// tick `rx_take` is 1 (`docs/terminal.md`). `scale` is the size of one
+    /// pixel of its 8 x 8 characters on the canvas. Every field has a
+    /// default.
+    Terminal {
+        #[serde(default = "default_terminal_cols")]
+        cols: u16,
+        #[serde(default = "default_terminal_rows")]
+        rows: u16,
+        #[serde(default = "default_terminal_scale")]
+        scale: u8,
+    },
     /// An instance of a circuit definition in the [`super::CircuitLibrary`].
     SubCircuit {
         definition: Uuid,
@@ -212,6 +227,26 @@ pub enum GateKind {
 fn default_screen_scale() -> u8 {
     4
 }
+
+fn default_terminal_cols() -> u16 {
+    super::teletype::DEFAULT_COLS
+}
+
+fn default_terminal_rows() -> u16 {
+    super::teletype::DEFAULT_ROWS
+}
+
+fn default_terminal_scale() -> u8 {
+    1
+}
+
+/// A terminal's sides, in characters.
+pub const TERMINAL_COLS: std::ops::RangeInclusive<u16> = 8..=132;
+pub const TERMINAL_ROWS: std::ops::RangeInclusive<u16> = 4..=60;
+/// Address bits of every terminal's transmit ring (8 KiB a frame) and
+/// receive queue (4 KiB typed ahead) in the simulation.
+pub const TERMINAL_TX_BITS: u8 = 13;
+pub const TERMINAL_RX_BITS: u8 = 12;
 
 /// How a [`GateKind::Screen`] is driven.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, Reflect)]
@@ -439,6 +474,10 @@ impl GateKind {
                 w: *w,
                 ring_bits: speaker::RING_BITS,
             },
+            G::Terminal { .. } => NodeKind::Terminal {
+                tx_bits: TERMINAL_TX_BITS,
+                rx_bits: TERMINAL_RX_BITS,
+            },
             G::SubCircuit { .. } => return None,
         })
     }
@@ -574,6 +613,20 @@ impl GateKind {
                 ));
             }
         }
+        if let GateKind::Terminal { cols, rows, scale } = self {
+            if !TERMINAL_COLS.contains(cols) || !TERMINAL_ROWS.contains(rows) {
+                return Err(format!(
+                    "a terminal must be {} to {} characters wide and {} to {} high",
+                    TERMINAL_COLS.start(),
+                    TERMINAL_COLS.end(),
+                    TERMINAL_ROWS.start(),
+                    TERMINAL_ROWS.end()
+                ));
+            }
+            if !(1..=MAX_SCREEN_SCALE).contains(scale) {
+                return Err(format!("terminal scale must be 1..={MAX_SCREEN_SCALE}"));
+            }
+        }
         match self.to_netlist() {
             Some(kind) => kind.check_params(),
             None => Ok(()),
@@ -622,6 +675,7 @@ impl GateKind {
             G::Ram2 { .. } => "DUAL-PORT RAM",
             G::Screen { .. } => "SCREEN",
             G::Speaker { .. } => "SPEAKER",
+            G::Terminal { .. } => "TERMINAL",
             G::SubCircuit { .. } => "SUBCIRCUIT",
         }
     }
@@ -659,6 +713,7 @@ impl GateKind {
                 SpeakerMode::Level => &["value"],
                 SpeakerMode::Strobe => &["value", "strobe"],
             },
+            G::Terminal { .. } => &["tx", "tx_write", "rx_take"],
             _ => &[],
         }
     }
@@ -675,6 +730,7 @@ impl GateKind {
             | G::SubCircuit { .. } => &[],
             G::Delay { .. } | G::Register { .. } | G::DLatch { .. } | G::SrLatch => &["q"],
             G::Rom { .. } | G::Ram { .. } => &["data"],
+            G::Terminal { .. } => &["rx", "rx_ready"],
             G::Ram2 { reads, .. } => &RAM2_OUTPUTS[..usize::from(*reads).min(RAM2_READS)],
             _ => &["y"],
         }
@@ -716,6 +772,7 @@ impl GateKind {
             | G::Clock { .. }
             | G::SrLatch
             | G::Screen { .. }
+            | G::Terminal { .. }
             | G::SubCircuit { .. } => None,
         }
     }
@@ -769,6 +826,7 @@ impl GateKind {
             | G::Clock { .. }
             | G::SrLatch
             | G::Screen { .. }
+            | G::Terminal { .. }
             | G::SubCircuit { .. } => {}
         }
         k
@@ -787,6 +845,10 @@ impl GateKind {
                     1
                 };
                 Some((u32::from(w) * cell, u32::from(h) * cell))
+            }
+            GateKind::Terminal { cols, rows, .. } => {
+                let cell = u32::from(TEXT_CELL);
+                Some((u32::from(*cols) * cell, u32::from(*rows) * cell))
             }
             _ => None,
         }
@@ -811,7 +873,7 @@ impl GateKind {
 
     /// Size of a screen's picture on the canvas: pixels times scale.
     pub fn screen_face(&self) -> Option<Vec2> {
-        let GateKind::Screen { scale, .. } = self else {
+        let (GateKind::Screen { scale, .. } | GateKind::Terminal { scale, .. }) = self else {
             return None;
         };
         let (w, h) = self.screen_pixels()?;
@@ -857,6 +919,11 @@ impl GateKind {
                         clock: 0,
                         volume: speaker::DEFAULT_VOLUME,
                         pan: 0,
+                    },
+                    G::Terminal {
+                        cols: super::teletype::DEFAULT_COLS,
+                        rows: super::teletype::DEFAULT_ROWS,
+                        scale: 1,
                     },
                     G::Const { w, value: 0 },
                     G::Clock {
@@ -933,7 +1000,7 @@ impl GateKind {
     /// Tile size for this kind.
     pub fn size(&self) -> Vec2 {
         match self {
-            GateKind::Screen { .. } => {
+            GateKind::Screen { .. } | GateKind::Terminal { .. } => {
                 let pins = self.input_pin_names().len() as f32;
                 let face = self.screen_face().unwrap_or(Vec2::splat(64.0));
                 let up = |v: f32| (v / 20.0).ceil() * 20.0;

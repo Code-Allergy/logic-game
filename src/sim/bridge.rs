@@ -1114,7 +1114,7 @@ impl SimBridge {
         let mut probes = Vec::new();
         let mut mem_probes = Vec::new();
         let mut screen = |index: &mut HashMap<NodeId, u32>, path: &[NodeId], node, kind| {
-            if matches!(kind, &NodeKind::Screen { .. }) {
+            if matches!(kind, &NodeKind::Screen { .. } | &NodeKind::Terminal { .. }) {
                 index.insert(node, mem_probes.len() as u32);
                 mem_probes.push(MemProbe {
                     path: path.to_vec(),
@@ -1492,6 +1492,36 @@ impl SimBridge {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(node, value);
+    }
+
+    /// Put `bytes` into the receive queue of the terminal part `entity`
+    /// (in the root circuit): typed keys, a paste. They go in order, never
+    /// merged the way input values are; what does not fit waits in the
+    /// engine for the circuit to make room. Returns false if `entity` is
+    /// not a terminal of the running design.
+    pub fn push_bytes(&self, entity: Entity, bytes: &[u8]) -> bool {
+        let Some(node) = self.node_of(entity) else {
+            return false;
+        };
+        let rx_bits = match self.design.root_def().nodes.get(node).map(|n| &n.kind) {
+            Some(NodeKind::Terminal { rx_bits, .. }) => *rx_bits,
+            _ => return false,
+        };
+        let target = logi_sim::terminal::TerminalTarget {
+            path: Vec::new(),
+            node,
+            rx_bits,
+        };
+        self.with_runtime(|rt| match rt {
+            #[cfg(not(target_arch = "wasm32"))]
+            Runtime::Threaded(engine) => engine.push_bytes(target, bytes.to_vec()),
+            Runtime::Local { engine, .. } => engine.core.push_bytes(target, bytes),
+            #[cfg(target_arch = "wasm32")]
+            Runtime::Remote { .. } => {
+                web::with(|w| w.client_mut().push_bytes(target, bytes));
+            }
+        });
+        true
     }
 
     pub fn is_running(&self) -> bool {
