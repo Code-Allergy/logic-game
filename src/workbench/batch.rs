@@ -26,7 +26,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use bevy::math::Vec2;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -36,6 +35,7 @@ use crate::sim::layout::{self, LayoutNode};
 use crate::sim::source::{
     self, Context, Dir, Element, Externals, NodeBody, NodeEntry, NodeTable, SourceError,
 };
+use crate::sim::document::Vec2;
 use crate::sim::{CircuitDocument, CircuitLibrary, DocNode, GateKind, WorkspaceDocument};
 
 /// A circuit with more parts than this gets the advice to split it into

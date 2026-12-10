@@ -31,8 +31,8 @@ use serde_json::Value;
 
 use super::report::{Body, Failure, FileResult, Story};
 use super::{Config, Machine, Probe, RunOptions, Timing, glob, number, options_of};
-use crate::mcp::batch::Place;
-use crate::mcp::rig::{Signal, StateTarget};
+use crate::workbench::batch::Place;
+use crate::workbench::rig::{Signal, StateTarget};
 use crate::sim::WorkspaceDocument;
 
 /// One bus cycle: address, data, and whether it is a read. An `idle`
@@ -243,7 +243,7 @@ fn signal(p: Probe) -> Signal {
         Probe::State(t) => Signal {
             text: t.text.clone(),
             width: t.width,
-            source: crate::mcp::rig::Source::State(t),
+            source: crate::workbench::rig::Source::State(t),
         },
     }
 }
@@ -872,7 +872,7 @@ fn repro(config: &Config, story: &Story, rw_width: Option<u8>, unoptimized: bool
         // Read by the `run` tool (`Session::run_tool`).
         script.insert(
             "off".into(),
-            serde_json::json!(crate::mcp::compiled::PASSES),
+            serde_json::json!(crate::workbench::compiled::PASSES),
         );
     }
     script.insert("signals".into(), Value::Object(signals));

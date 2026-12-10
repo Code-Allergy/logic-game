@@ -35,9 +35,9 @@ use serde_json::Value;
 
 use super::report::ProgramResult;
 use super::{Config, Kind, Machine, Probe, RunOptions, hex, options_of};
-use crate::mcp::batch::Place;
-use crate::mcp::rig::{Signal, Source};
-use crate::mcp::run;
+use crate::workbench::batch::Place;
+use crate::workbench::rig::{Signal, Source};
+use crate::workbench::run;
 use crate::sim::WorkspaceDocument;
 use crate::sim::challenges::expr::Expr;
 

@@ -11,7 +11,7 @@
 //! is output pin `y` of part `sum`, inside the chip placed as `alu`,
 //! inside the chip placed as `cpu`. The last step is a reference as the
 //! batch editor reads them (`name[index].pin:bits`,
-//! [`crate::mcp::batch::names_of`]); the pin may be left out when the
+//! [`crate::workbench::batch::names_of`]); the pin may be left out when the
 //! part has one output. An `Output` or `Display` names what drives it.
 //! `ram@0x10` is one word of a memory part (`Ram`, `Ram2`, `Rom`,
 //! `Screen`). A path that names an array of parts reads them as one word
