@@ -218,6 +218,53 @@ fn bit_fields_make_adapters_and_removing_the_wire_removes_them() {
     assert!(ws.root.wires.is_empty());
 }
 
+/// A Split placed in the editor has no label either; one still being
+/// wired (its output goes nowhere yet) is not an adapter to clean up
+/// when an unrelated part is removed or unwired.
+#[test]
+fn removing_a_part_keeps_an_unwired_split_placed_by_hand() {
+    let (mut ws, _) = edit(
+        &empty(),
+        json!({"ops": [
+            {"add": [{"name": "A", "type": "Input", "w": 8},
+                     {"name": "n", "type": "Not"},
+                     {"name": "q", "type": "Output"}]},
+            {"wire": [["n", "q"]]}
+        ]}),
+    );
+    let a = ws
+        .root
+        .nodes
+        .iter()
+        .find(|n| n.label.as_deref() == Some("A"))
+        .unwrap()
+        .id;
+    let split = DocNode::new(
+        GateKind::Split {
+            w: 8,
+            lo: 0,
+            len: 4,
+        },
+        Vec2::new(100.0, 0.0),
+    );
+    let split_id = split.id;
+    ws.root.nodes.push(split);
+    ws.root
+        .wires
+        .push(crate::sim::DocWire::new(a, 0, split_id, 0));
+
+    let (ws, _) = edit(&ws, json!({"ops": [{"unwire": ["q"]}]}));
+    let (ws, _) = edit(&ws, json!({"ops": [{"remove": ["n"]}]}));
+    assert!(
+        ws.root.nodes.iter().any(|n| n.id == split_id),
+        "the split was removed"
+    );
+    assert!(
+        ws.root.wires.iter().any(|w| w.to.node == split_id),
+        "the split's input wire was removed"
+    );
+}
+
 #[test]
 fn a_refused_request_says_where_and_changes_nothing() {
     let ws = adder8();

@@ -1402,6 +1402,7 @@ impl Group<'_> {
 
     fn unwire(&mut self, arg: &Value) -> Result<(), SourceError> {
         let names = self.names();
+        let was_driving = self.driving_nodes();
         for text in strings(arg, "unwire")? {
             let pins =
                 source::resolve(&names.table, &text, Dir::In).map_err(|e| names.explain(e))?;
@@ -1421,7 +1422,7 @@ impl Group<'_> {
                 self.report.wires_removed += before - self.doc.wires.len();
             }
         }
-        self.drop_unused_adapters();
+        self.drop_unused_adapters(&was_driving);
         Ok(())
     }
 
@@ -1431,9 +1432,10 @@ impl Group<'_> {
         for text in strings(arg, "remove")? {
             gone.extend(names.parts(&text)?);
         }
+        let was_driving = self.driving_nodes();
         self.remove_nodes(&gone);
         self.report.parts_removed += gone.len();
-        self.drop_unused_adapters();
+        self.drop_unused_adapters(&was_driving);
         Ok(())
     }
 
@@ -1447,9 +1449,17 @@ impl Group<'_> {
         self.unplaced.retain(|id| !gone.contains(id));
     }
 
+    /// The nodes whose output drives at least one wire.
+    fn driving_nodes(&self) -> HashSet<Uuid> {
+        self.doc.wires.iter().map(|w| w.from.node).collect()
+    }
+
     /// Generated adapters (`Split` and `Merge` without a label) whose
-    /// output no longer goes anywhere are removed, with their wires.
-    fn drop_unused_adapters(&mut self) {
+    /// output went somewhere before this edit (`was_driving`) and no
+    /// longer does are removed, with their wires. A label is not kept on
+    /// a routing part placed in the editor either, so one that drove
+    /// nothing before the edit, a part still being wired, is left alone.
+    fn drop_unused_adapters(&mut self, was_driving: &HashSet<Uuid>) {
         loop {
             let driving: HashSet<Uuid> = self.doc.wires.iter().map(|w| w.from.node).collect();
             let unused: HashSet<Uuid> = self
@@ -1458,6 +1468,7 @@ impl Group<'_> {
                 .iter()
                 .filter(|n| {
                     n.label.is_none()
+                        && was_driving.contains(&n.id)
                         && matches!(n.kind, GateKind::Split { .. } | GateKind::Merge { .. })
                         && !driving.contains(&n.id)
                 })
@@ -1674,6 +1685,7 @@ impl Group<'_> {
         if changed.is_empty() {
             return;
         }
+        let was_driving = self.driving_nodes();
         let pins: HashMap<Uuid, _> = self
             .doc
             .nodes
@@ -1702,7 +1714,7 @@ impl Group<'_> {
         });
         self.report.wires_removed += dropped.len();
         self.report.dropped_wires.extend(dropped);
-        self.drop_unused_adapters();
+        self.drop_unused_adapters(&was_driving);
     }
 
     fn layout(&mut self, arg: &Value) -> Result<(), SourceError> {
