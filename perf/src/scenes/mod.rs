@@ -23,6 +23,19 @@ use measure::Params;
 use report::{SceneResult, Status};
 use spec::Scene;
 
+/// Add the result of a later round to the accumulated one: its repetitions
+/// join the samples; a failure in any round makes the scene failed, with the
+/// error and the round (the good samples are not reported as a success).
+fn fold_round(slot: &mut SceneResult, new: SceneResult, round: usize) {
+    slot.wall_ms += new.wall_ms;
+    match (&mut slot.status, new.status) {
+        (Status::Failed(_), _) => {}
+        (Status::Ok(have), Status::Ok(more)) => have.samples.extend(more.samples),
+        (status, Status::Failed(e)) => *status = Status::Failed(format!("round {round}: {e}")),
+        _ => {}
+    }
+}
+
 /// The repository this crate was built in.
 pub fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -59,11 +72,7 @@ pub fn run_scenes(
                 results.push(r);
                 continue;
             }
-            let slot = &mut results[i];
-            slot.wall_ms += r.wall_ms;
-            if let (Status::Ok(have), Status::Ok(new)) = (&mut slot.status, r.status) {
-                have.samples.extend(new.samples);
-            }
+            fold_round(&mut results[i], r, round + 1);
         }
     }
     results
@@ -72,6 +81,34 @@ pub fn run_scenes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use measure::{Outcome, TICKS_PER_S};
+
+    fn ok(samples: Vec<f64>) -> SceneResult {
+        SceneResult {
+            id: "s".into(),
+            status: Status::Ok(Outcome {
+                metric: TICKS_PER_S,
+                samples,
+                extras: Default::default(),
+                notes: Vec::new(),
+            }),
+            wall_ms: 1.0,
+        }
+    }
+
+    #[test]
+    fn a_later_failure_fails_the_scene() {
+        let mut slot = ok(vec![1.0, 2.0]);
+        let mut bad = ok(vec![]);
+        bad.status = Status::Failed("timeout".into());
+        fold_round(&mut slot, ok(vec![3.0]), 2);
+        assert!(matches!(&slot.status, Status::Ok(o) if o.samples.len() == 3));
+        fold_round(&mut slot, bad, 3);
+        assert!(matches!(&slot.status, Status::Failed(e) if e == "round 3: timeout"));
+        // It stays failed whatever follows.
+        fold_round(&mut slot, ok(vec![4.0]), 4);
+        assert!(matches!(slot.status, Status::Failed(_)));
+    }
 
     /// The committed catalog parses, names are unique, and it is as big
     /// as the docs say.
