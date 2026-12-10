@@ -760,12 +760,23 @@ impl WorkspaceStore {
                     .ok_or_else(|| cannot(&"it is not a saved workspace"))?;
                 if folder.parent() == Some(dir.as_path()) {
                     let target = workspace_path_in(dir, &to);
+                    // Something that is not this workspace (a folder
+                    // without a manifest, a file) is in the way: refused
+                    // before anything moves. On a case-insensitive disk
+                    // the new spelling is this same folder.
+                    let same_folder =
+                        fs::canonicalize(&target).ok() == fs::canonicalize(&folder).ok();
+                    if target.exists() && !same_folder {
+                        return Err(cannot(&format_args!(
+                            "{} is in the way: move it first",
+                            target.display()
+                        )));
+                    }
                     if same_key {
                         // Case-insensitive file systems: through a
                         // temporary name.
                         let step = dir.join(format!(".rename-{}", Uuid::new_v4()));
-                        fs::rename(&folder, &step).map_err(|e| cannot(&e))?;
-                        fs::rename(&step, &target).map_err(|e| cannot(&e))?;
+                        move_through(&folder, &step, &target).map_err(|e| cannot(&e))?;
                     } else {
                         fs::rename(&folder, &target).map_err(|e| cannot(&e))?;
                     }
@@ -996,6 +1007,18 @@ impl WorkspaceStore {
         let prepared = self.prepare_save(requested, current, workspace, on_conflict)?;
         self.commit_save(prepared)
     }
+}
+
+/// Move `from` to `to` through `step` (a change of case on a
+/// case-insensitive disk). When the second move fails, the first is
+/// undone, so nothing is left under the temporary name.
+fn move_through(from: &Path, step: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, step)?;
+    if let Err(e) = fs::rename(step, to) {
+        fs::rename(step, from)?;
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// `base`, or the first name after it that `taken` does not hold:
@@ -1899,6 +1922,45 @@ mod tests {
         );
         assert_eq!(store.read("Adder").unwrap().root.nodes.len(), 2);
         assert!(disk.stored.contains_key(&name_key("Sum")));
+    }
+
+    /// A change of case on a case-sensitive disk, where a folder of the
+    /// new spelling that is not a workspace is in the way: refused, and
+    /// the workspace stays where it was (never left hidden under a
+    /// temporary name). If the second move fails anyway, the first is
+    /// undone.
+    #[test]
+    fn a_blocked_case_rename_leaves_the_workspace_in_place() {
+        let dir = temp_dir();
+        let store = WorkspaceStore::in_dir(&dir);
+        store.save("Sum", &workspace("Sum")).unwrap();
+        let blocker = dir.join("SUM");
+        let case_sensitive = !blocker.exists();
+        if case_sensitive {
+            fs::create_dir_all(&blocker).unwrap();
+            fs::write(blocker.join("notes.txt"), "not a workspace").unwrap();
+            let err = store.rename("Sum", "SUM").unwrap_err();
+            assert!(err.contains("in the way"), "{err}");
+        }
+        assert!(store.contains("Sum"));
+        assert!(store.read("Sum").is_ok());
+        let hidden: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".rename-"))
+            .collect();
+        assert!(hidden.is_empty(), "{hidden:?}");
+
+        // The two-step move itself: a failing second step puts it back.
+        let from = dir.join("Sum");
+        let step = dir.join(".rename-test");
+        let blocked = dir.join("Blocked");
+        fs::create_dir_all(&blocked).unwrap();
+        fs::write(blocked.join("x"), "x").unwrap();
+        assert!(move_through(&from, &step, &blocked).is_err());
+        assert!(from.join(WORKSPACE_MANIFEST_FILE).is_file(), "moved back");
+        assert!(!step.exists());
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// A duplicate keeps the workspace's watched signals (they name
