@@ -921,9 +921,65 @@ pub fn status_card(
         .inner
 }
 
-/// Top right: whether the circuit built, its part count, and loop or
-/// build errors (click for the details, which also open by themselves
-/// when a new error appears).
+/// What the build status pill says: its dot, text and note, from the
+/// build error (if any), the parts, and the counts of the diagnostics
+/// (errors, warnings) of the newest report.
+pub fn pill_text(
+    palette: &Palette,
+    error: Option<&crate::sim::CompileFailure>,
+    building: bool,
+    parts: usize,
+    counts: Option<(usize, usize)>,
+) -> (Color, String, Option<String>) {
+    let (errors, warnings) = counts.unwrap_or((0, 0));
+    // A count is shown up to 99: the pill is a fixed width.
+    let counted = |n: usize, one: &str, many: &str| {
+        let shown = if n > 99 {
+            "99+".to_string()
+        } else {
+            n.to_string()
+        };
+        format!("{shown} {}", if n == 1 { one } else { many })
+    };
+    match error {
+        Some(e) => {
+            let text = if e.loops.iter().any(|l| !l.is_empty()) {
+                "Loop error"
+            } else {
+                "Build error"
+            };
+            let note = (errors + warnings > 0).then(|| {
+                let n = errors + warnings;
+                format!(
+                    "({})",
+                    if n > 99 {
+                        "99+".to_string()
+                    } else {
+                        n.to_string()
+                    }
+                )
+            });
+            (palette.fault, text.to_string(), note)
+        }
+        None if errors > 0 => (
+            palette.fault,
+            counted(errors, "error", "errors"),
+            (warnings > 0).then(|| counted(warnings, "warn", "warn")),
+        ),
+        None if warnings > 0 => (palette.on, counted(warnings, "warning", "warnings"), None),
+        None if building => (palette.on, "Building…".to_string(), None),
+        None => (
+            palette.bus,
+            format!("Built · {parts} part{}", if parts == 1 { "" } else { "s" }),
+            None,
+        ),
+    }
+}
+
+/// Top right: whether the circuit built, and how many errors and
+/// warnings it has (click for the diagnostics, which also open by
+/// themselves when a new build error appears; with nothing to report the
+/// pill opens the stats).
 #[allow(clippy::too_many_arguments)]
 pub fn build_pill_system(
     mut contexts: EguiContexts,
@@ -931,9 +987,9 @@ pub fn build_pill_system(
     diagnostics: Res<SimDiagnostics>,
     gates: Query<(), With<GateIdentity>>,
     game_state: Res<State<GameState>>,
-    mut details_open: Local<bool>,
     mut seen_error: Local<Option<u64>>,
     mut stats: ResMut<super::stats::StatsPanel>,
+    mut panel: ResMut<super::diagnostics::DiagnosticsPanel>,
 ) -> Result {
     if game_state.get() != &GameState::Simulating {
         return Ok(());
@@ -948,79 +1004,58 @@ pub fn build_pill_system(
     let error = diagnostics.compile_error.as_ref();
     let error_rev = error.map(|e| e.revision);
     if error_rev != *seen_error {
-        *details_open = error.is_some();
+        // A new build error opens the list.
+        if error.is_some() {
+            panel.open = true;
+            stats.open = false;
+        }
         *seen_error = error_rev;
     }
-    let (dot, text) = match (error, diagnostics.running_revision) {
-        (Some(e), _) if e.loops.iter().any(|l| !l.is_empty()) => {
-            (palette.fault, "Loop error".to_string())
-        }
-        (Some(_), _) => (palette.fault, "Build error".to_string()),
-        (None, None) if parts > 0 => (palette.on, "Building…".to_string()),
-        _ => (
-            palette.bus,
-            format!("Built · {parts} part{}", if parts == 1 { "" } else { "s" }),
-        ),
-    };
-    let mut toggle = false;
+    let counts = panel.counts();
+    let (dot, text, note) = pill_text(
+        &palette,
+        error,
+        diagnostics.running_revision.is_none() && parts > 0,
+        parts,
+        counts,
+    );
     let hover = match diagnostics.running_revision {
-        Some(rev) => format!("Running revision {rev}. Click for stats"),
+        Some(rev) => format!(
+            "{parts} part{} · running revision {rev}. Click for {}",
+            if parts == 1 { "" } else { "s" },
+            if counts.is_some_and(|(e, w)| e + w > 0) || error.is_some() {
+                "the diagnostics"
+            } else {
+                "stats"
+            }
+        ),
         None => "Compiling…".to_string(),
     };
-    let note = error.map(|_| if *details_open { "hide" } else { "details" });
+    let mut toggle = false;
     egui::Area::new(egui::Id::new("hud_build"))
         .anchor(Align2::RIGHT_TOP, [-layout.margin, layout.margin])
         .order(Order::Middle)
         .show(ctx, |ui| {
-            if status_card(ui, &palette, dot, &text, note)
+            if status_card(ui, &palette, dot, &text, note.as_deref())
                 .on_hover_text(hover)
                 .clicked()
             {
                 toggle = true;
             }
         });
-    if toggle && error.is_some() {
-        *details_open = !*details_open;
-    } else if toggle {
-        // No error to show: the pill opens the stats panel.
-        stats.toggle();
-    }
-    if let (Some(error), true) = (error, *details_open) {
-        let fault = egui_color(palette.fault_text);
-        // Beside the inspector column, which a selection opens below the
-        // status card.
-        let rect = layout.build_details_rect();
-        let frame = card(&palette);
-        let inner = egui::vec2(rect.width(), rect.height()) - frame.total_margin().sum();
-        egui::Area::new(egui::Id::new("hud_build_details"))
-            .anchor(
-                Align2::RIGHT_TOP,
-                [rect.max.x - layout.screen.x, rect.min.y],
-            )
-            .order(Order::Foreground)
-            .show(ctx, |ui| {
-                frame.show(ui, |ui| {
-                    ui.set_max_width(inner.x);
-                    egui::ScrollArea::vertical()
-                        .max_height(inner.y)
-                        .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Edit {} not applied; the previous circuit keeps running.",
-                                    error.revision
-                                ))
-                                .font(heavy(14.0))
-                                .color(fault),
-                            );
-                            for message in &error.messages {
-                                ui.colored_label(fault, message);
-                            }
-                            if error.loops.iter().any(|l| !l.is_empty()) {
-                                ui.label("The parts and wires on the loop are outlined in red.");
-                            }
-                        });
-                });
-            });
+    if toggle {
+        if error.is_some() || counts.is_some_and(|(e, w)| e + w > 0) {
+            panel.toggle();
+            if panel.open {
+                stats.open = false;
+            }
+        } else {
+            // Nothing to report: the pill opens the stats.
+            stats.toggle();
+            if stats.open {
+                panel.open = false;
+            }
+        }
     }
     Ok(())
 }

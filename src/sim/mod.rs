@@ -47,6 +47,7 @@ pub mod challenges;
 pub mod chip;
 pub mod clipboard;
 pub mod demos;
+pub mod diagnostics;
 pub mod document;
 pub mod history;
 pub mod keybind;

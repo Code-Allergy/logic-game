@@ -45,6 +45,7 @@ pub mod challenge;
 pub mod chips;
 pub mod clipboard;
 pub mod demo_map;
+pub mod diagnostics;
 pub mod files;
 pub mod gb_cartridge;
 pub mod hide_save;
@@ -219,6 +220,7 @@ impl Plugin for EditorPlugin {
             .init_resource::<waveform::WaveUi>()
             .init_resource::<chips::MakeChipDialog>()
             .init_resource::<stats::StatsPanel>()
+            .init_resource::<diagnostics::DiagnosticsPanel>()
             .init_resource::<challenge::ActiveChallenge>()
             .add_plugins(demo_map::DemoMapPlugin)
             .init_resource::<crate::storage::StorageStatus>()
@@ -238,7 +240,14 @@ impl Plugin for EditorPlugin {
             .add_plugins(romload::RomLoadPlugin)
             .add_systems(Update, challenge::track_challenge_system)
             .add_systems(EguiPrimaryContextPass, challenge::challenge_card_system)
-            .add_systems(Update, stats::stats_compute_system)
+            .add_systems(
+                Update,
+                (
+                    stats::stats_compute_system,
+                    diagnostics::diagnostics_compute_system,
+                    diagnostics::diagnostics_jump_system,
+                ),
+            )
             .add_systems(
                 EguiPrimaryContextPass,
                 (
@@ -250,6 +259,8 @@ impl Plugin for EditorPlugin {
                     hud::signals_card_system,
                     waveform::waveform_card_system,
                     stats::stats_panel_system,
+                    diagnostics::diagnostics_panel_system,
+                    diagnostics::diagnostics_keys_system,
                     hud::toast_system,
                     hud::drawer_sound_system.after(editor_ui_system),
                     hud::editor_keys_system,
