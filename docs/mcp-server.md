@@ -439,7 +439,10 @@ on save.
 | `record` | From here on, record these signals after each tick, or each tick `when` holds. Another `record` ends the recording before it, which is reported with its own columns. |
 | `compare` | Check the rows recorded from here on against expected rows (below). The run stops at the **first difference**. |
 | `snapshot`, `restore` | Save or restore the whole simulator state under a name: registers, memories, the tick, and the inputs as they were set. |
-| `reset` | Back to power-on. |
+| `reset` | Back to power-on. Bytes still waiting to be typed are dropped. |
+| `type` | Text into a `Terminal` part's receive queue: `{"type": "ls\r"}` (`\r` is Enter). The circuit takes the bytes one a tick; what does not fit its queue (4 KiB) waits and goes in as it makes room. `"terminal"` names the part (a path, as for signals) when the circuit has more than one. |
+| `until_text` | Run until the terminal shows a text (anywhere on its screen, rows joined by newlines), at most `max_ticks`, looking every 1024 ticks; not shown fails the run and prints the screen. Takes `"terminal"` too. |
+| `expect_text` | The terminal shows this text now; otherwise the run fails and prints the screen. Takes `"terminal"` too. |
 
 **Signals** are paths of labels from the circuit down: `core/alu/sum.y`
 is output pin `y` of part `sum` in the chip placed as `alu` in the chip
@@ -613,8 +616,11 @@ These work only where an app runs (the game with `--mcp`, or
 shows. Actions: `status` (the default), `run`, `pause`, `step` (`ticks`,
 default 1; it pauses first), `reset` (tick 0, inputs kept). `hz` sets the
 tick rate (a number, or `"max"`) and `inputs` drives root inputs by label
-(`{"En": 1}`), with any action; inputs are set before a step. The answer
-is the state afterwards: `paused, tick 9, rate 10 Hz`.
+(`{"En": 1}`), with any action; inputs are set before a step. `type`
+puts text into a `Terminal` part's receive queue, as keys typed while it
+has the keyboard (`"terminal"` names it when there are several), with any
+action and before a step. The answer is the state afterwards: `paused,
+tick 9, rate 10 Hz`.
 
 `app {what: "state"}` returns what the editor shows:
 
