@@ -1241,7 +1241,10 @@ impl Runner<'_> {
                             self.state.rig.terminal_text(&terminal)?
                         )));
                     }
-                    let n = TEXT_CHUNK.min(max - ran);
+                    // Looked at every TEXT_CHUNK ticks, and after the last
+                    // ticks the script has left (as `until`, only the
+                    // ticks run count). With none left, the run says so.
+                    let n = TEXT_CHUNK.min(max - ran).min(self.budget.max(1));
                     if let Err(f) = self.advance(n, None)? {
                         return Ok(Err(f));
                     }

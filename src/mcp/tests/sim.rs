@@ -1575,6 +1575,36 @@ fn a_script_types_into_a_terminal_and_reads_its_text() {
     assert!(!out.failed, "{}", out.text);
 }
 
+/// `until_text` runs within what the script has left: its own maximum
+/// may be more, and the screen is read after the last ticks too.
+#[test]
+fn until_text_runs_within_the_scripts_budget() {
+    let ws = echo_terminal(json!([]));
+    let out = script(
+        &ws,
+        json!({"max_ticks": 100, "steps": [
+            {"set": {"Take": 1}},
+            {"type": "hi"},
+            {"until_text": "hi", "max_ticks": 10000}
+        ]}),
+    );
+    assert!(!out.failed, "{}", out.text);
+    assert!(
+        out.text.contains("until_text \"hi\": shown at tick"),
+        "{}",
+        out.text
+    );
+    // Not shown within the budget: the limit, not a hang.
+    let e = script_error(
+        &ws,
+        json!({"max_ticks": 100, "steps": [
+            {"type": "hi"},
+            {"until_text": "hi", "max_ticks": 10000}
+        ]}),
+    );
+    assert!(e.contains("limit of ticks (0 left)"), "{e}");
+}
+
 /// A reset clears what a terminal shows, even when the circuit sends more
 /// after it than before it by the time the screen is read; bytes the ring
 /// lost between two reads show as `[...]`, so no text matches across them.
