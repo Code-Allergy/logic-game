@@ -15,7 +15,7 @@ then, through the gatequest MCP server, on a new workspace named `nes`:
 | 7 | `edit {"file": "nes/build/video.json"}` | `ppu_timing`, `nes_palette`, the `video_test` demo (`video.py`) |
 | 8 | `import_rtl {"file": "nes/rtl/ppu_ref.v", "into": "open", "top": "ppu_ref"}` | the reference PPU (hand-written: `nes/rtl/ppu_ref.v`) |
 | 9 | `import_rtl {"file": "nes/rtl/mmc3_ref.v", "into": "open", "top": "mmc3_ref"}` | the MMC3 mapper logic |
-| 10 | `import_rtl {"file": "nes/rtl/oam_dma_ref.v", "into": "open", "top": "oam_dma_ref"}` | the OAM DMA unit |
+| 10 | `import_rtl {"file": "nes/rtl/dma_ref.v", "into": "open", "top": "dma_ref"}` | the DMA unit: OAM DMA and the DMC's sample fetches |
 | 11 | `import_rtl {"file": "nes/rtl/apu_ref.v", "into": "open", "top": "apu_ref"}` | the APU (stage A: pulses, frame counter, $4015, mixer; `nes/model/apu.py` is its model) |
 | 12 | `edit {"file": "nes/build/console.json"}` | the cartridges and the console in the root circuit, the APU and its Speaker in it (`console.py`) |
 
