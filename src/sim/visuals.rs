@@ -160,6 +160,8 @@ pub struct TerminalView {
     /// Bytes the ring lost because more were sent between two copies than
     /// it holds.
     pub lost: u64,
+    /// The cursor is drawn: the terminal has the keyboard.
+    pub cursor_drawn: bool,
 }
 
 impl TerminalView {
@@ -171,6 +173,7 @@ impl TerminalView {
             tty: super::teletype::Teletype::new(*cols, *rows),
             cursor: logi_sim::terminal::TxCursor::new(super::kind::TERMINAL_TX_BITS),
             lost: 0,
+            cursor_drawn: false,
         })
     }
 
@@ -735,6 +738,7 @@ pub fn update_screen_pictures_system(
     probes: Query<&super::GateProbes>,
     mut images: ResMut<Assets<Image>>,
     work: Option<Res<EntityWorkCounter>>,
+    capture: Option<Res<super::terminal_input::KeyboardCapture>>,
 ) {
     if pictures.is_empty() {
         return;
@@ -754,18 +758,30 @@ pub fn update_screen_pictures_system(
                 (None, None) => true,
                 _ => false,
             };
-            if same {
+            // A terminal shows its cursor while it has the keyboard.
+            let captured = capture
+                .as_ref()
+                .and_then(|c| c.terminal)
+                .is_some_and(|t| t == parent.parent());
+            let cursor_same = picture
+                .tty
+                .as_ref()
+                .is_none_or(|v| v.cursor_drawn == captured);
+            if same && cursor_same {
                 continue;
             }
             EntityWorkCounter::add(&work, 1);
             let picture = &mut *picture;
             if let Some(view) = &mut picture.tty {
-                view.update(mem.as_deref());
+                if !same {
+                    view.update(mem.as_deref());
+                }
+                view.cursor_drawn = captured;
             }
             if let Some(mut image) = images.get_mut(&handle) {
                 let texels = image.data.get_or_insert_with(Vec::new);
                 match &picture.tty {
-                    Some(view) => view.tty.rasterize(true, texels),
+                    Some(view) => view.tty.rasterize(view.cursor_drawn, texels),
                     None => super::screen::rasterize(
                         &picture.kind,
                         mem.as_deref().unwrap_or(&[]),

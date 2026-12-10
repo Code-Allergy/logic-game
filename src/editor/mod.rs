@@ -268,6 +268,7 @@ impl Plugin for EditorPlugin {
                 ),
             )
             .add_systems(Update, stats::stats_compute_system)
+            .add_systems(Update, terminal_capture_status_system)
             .add_systems(
                 EguiPrimaryContextPass,
                 (
@@ -295,4 +296,30 @@ impl Plugin for EditorPlugin {
             app.add_systems(Last, hide_save::hide_snapshot_system);
         }
     }
+}
+
+/// Say when a terminal takes the keyboard and when it gives it back
+/// (`sim::terminal_input`), as a workspace status toast.
+fn terminal_capture_status_system(
+    mut changes: MessageReader<crate::sim::terminal_input::CaptureChanged>,
+    mut state: ResMut<EditorState>,
+) {
+    use crate::sim::terminal_input::CaptureChanged;
+    let Some(last) = changes.read().last() else {
+        return;
+    };
+    state.status = Some(match last {
+        CaptureChanged::Captured(_) => {
+            let browser = if cfg!(target_arch = "wasm32") {
+                " (Ctrl+W, Ctrl+T and Ctrl+N stay the browser's.)"
+            } else {
+                ""
+            };
+            format!(
+                "The terminal has the keyboard: every key goes to the circuit. \
+                 Ctrl+] or a click outside gives it back.{browser}"
+            )
+        }
+        CaptureChanged::Released => "The keyboard is the editor's again.".to_string(),
+    });
 }

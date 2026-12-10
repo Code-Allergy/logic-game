@@ -206,9 +206,17 @@ impl Plugin for SimulationViewPlugin {
             .register_type::<InstanceViewItem>()
             .init_resource::<RunOnReturn>()
             .init_resource::<crate::sim::keybind::HeldKeys>()
+            .init_resource::<crate::sim::terminal_input::KeyboardCapture>()
+            .add_message::<crate::sim::terminal_input::CaptureChanged>()
+            .add_message::<bevy::window::Ime>()
+            .add_message::<bevy::input::keyboard::KeyboardFocusLost>()
             .add_systems(
                 PreUpdate,
-                crate::sim::keybind::key_binding_system
+                (
+                    crate::sim::terminal_input::terminal_keys_system,
+                    crate::sim::keybind::key_binding_system,
+                )
+                    .chain()
                     .after(bevy::input::InputSystems)
                     .run_if(resource_exists::<ButtonInput<KeyCode>>),
             )

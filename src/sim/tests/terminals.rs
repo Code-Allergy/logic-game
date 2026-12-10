@@ -160,3 +160,245 @@ fn an_echo_shows_what_is_pushed_threadless() {
 fn an_echo_shows_what_is_pushed_threaded() {
     echo_shows_what_is_pushed(SimRuntime::Threaded);
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Keyboard capture (`sim::terminal_input`)
+// ─────────────────────────────────────────────────────────────────────────────
+
+use bevy::input::ButtonState;
+use bevy::input::keyboard::{Key, KeyboardFocusLost, KeyboardInput};
+
+use crate::sim::history::UndoHistory;
+use crate::sim::keybind::{HeldKeys, key_binding_system};
+use crate::sim::systems::CanvasCursor;
+use crate::sim::terminal_input::{CaptureChanged, KeyboardCapture, terminal_keys_system};
+
+/// The echo, with the keyboard systems as the game has them, running.
+fn keyboard_app() -> (App, Entity) {
+    let mut app = app();
+    app.add_plugins(bevy::input::InputPlugin)
+        .add_plugins(SimulationVisualsPlugin)
+        .init_resource::<HeldKeys>()
+        .init_resource::<KeyboardCapture>()
+        .init_resource::<CanvasCursor>()
+        .add_message::<CaptureChanged>()
+        .add_message::<bevy::window::Ime>()
+        .add_message::<KeyboardFocusLost>()
+        .add_systems(
+            PreUpdate,
+            (terminal_keys_system, key_binding_system)
+                .chain()
+                .after(bevy::input::InputSystems),
+        );
+    let t = echo(&mut app);
+    set_input(&mut app, "Take", 1);
+    app.world_mut()
+        .resource_mut::<SimBridge>()
+        .set_running(true);
+    current(&mut app);
+    (app, t)
+}
+
+fn press(app: &mut App, code: KeyCode, key: Key, text: Option<&str>) {
+    let window = app.world_mut().spawn_empty().id();
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        app.world_mut().write_message(KeyboardInput {
+            key_code: code,
+            logical_key: key.clone(),
+            state,
+            text: (state == ButtonState::Pressed)
+                .then(|| text.map(Into::into))
+                .flatten(),
+            repeat: false,
+            window,
+        });
+    }
+}
+
+fn type_text(app: &mut App, text: &str) {
+    for c in text.chars() {
+        let s = c.to_string();
+        press(
+            app,
+            KeyCode::KeyA,
+            Key::Character(s.as_str().into()),
+            Some(&s),
+        );
+    }
+}
+
+/// A left click at the middle of `entity`, or on empty canvas.
+fn click(app: &mut App, on: Option<Entity>) {
+    let at = on.map_or(Vec2::new(-5000.0, -5000.0), |e| {
+        app.world()
+            .get::<Transform>(e)
+            .unwrap()
+            .translation
+            .truncate()
+    });
+    app.world_mut().resource_mut::<CanvasCursor>().world = Some(at);
+    let window = app.world_mut().spawn_empty().id();
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        app.world_mut()
+            .write_message(bevy::input::mouse::MouseButtonInput {
+                button: MouseButton::Left,
+                state,
+                window,
+            });
+        app.update();
+    }
+}
+
+fn captured(app: &App) -> Option<Entity> {
+    app.world().resource::<KeyboardCapture>().terminal
+}
+
+#[test]
+fn a_click_captures_the_keyboard_and_typing_reaches_the_circuit() {
+    let (mut app, t) = keyboard_app();
+    // Typed before capture: nothing goes to the terminal.
+    type_text(&mut app, "no");
+    app.update();
+    click(&mut app, Some(t));
+    assert_eq!(captured(&app), Some(t));
+    type_text(&mut app, "ls -l");
+    press(&mut app, KeyCode::Enter, Key::Enter, None);
+    type_text(&mut app, "x");
+    press(&mut app, KeyCode::Backspace, Key::Backspace, None);
+    app.update();
+    // A bare echo sends Enter back as CR: back to column 0, where the `x`
+    // lands on the `l` (a shell echoes CR LF). DEL shows as nothing.
+    wait_shown(&mut app, "xs -l");
+    assert_eq!(app.world().resource::<KeyboardCapture>().sent, 8);
+}
+
+#[test]
+fn shortcuts_are_quiet_while_captured_and_typing_is_no_edit() {
+    let (mut app, t) = keyboard_app();
+    click(&mut app, Some(t));
+    let undo = app.world().resource::<UndoHistory>().undo_len();
+    // Ctrl+Z, Delete, Space, R: to the circuit, not the editor.
+    let ctrl = Key::Control;
+    let window = app.world_mut().spawn_empty().id();
+    app.world_mut().write_message(KeyboardInput {
+        key_code: KeyCode::ControlLeft,
+        logical_key: ctrl.clone(),
+        state: ButtonState::Pressed,
+        text: None,
+        repeat: false,
+        window,
+    });
+    press(
+        &mut app,
+        KeyCode::KeyZ,
+        Key::Character("z".into()),
+        Some("z"),
+    );
+    app.update();
+    {
+        let keys = app.world().resource::<ButtonInput<KeyCode>>();
+        assert!(!keys.pressed(KeyCode::KeyZ) && !keys.just_pressed(KeyCode::KeyZ));
+        assert!(
+            !keys.pressed(KeyCode::ControlLeft),
+            "the editor sees no Ctrl"
+        );
+    }
+    app.world_mut().write_message(KeyboardInput {
+        key_code: KeyCode::ControlLeft,
+        logical_key: ctrl,
+        state: ButtonState::Released,
+        text: None,
+        repeat: false,
+        window,
+    });
+    press(&mut app, KeyCode::Delete, Key::Delete, None);
+    press(&mut app, KeyCode::Space, Key::Space, Some(" "));
+    press(
+        &mut app,
+        KeyCode::KeyR,
+        Key::Character("r".into()),
+        Some("r"),
+    );
+    app.update();
+    let keys = app.world().resource::<ButtonInput<KeyCode>>();
+    for k in [KeyCode::Delete, KeyCode::Space, KeyCode::KeyR] {
+        assert!(!keys.just_pressed(k), "{k:?} is the circuit's");
+    }
+    // Ctrl+Z (SUB), ESC [ 3 ~, space, r.
+    assert_eq!(
+        app.world().resource::<KeyboardCapture>().sent,
+        1 + 4 + 1 + 1
+    );
+    assert_eq!(
+        app.world().resource::<UndoHistory>().undo_len(),
+        undo,
+        "no edit"
+    );
+    assert_eq!(captured(&app), Some(t), "still captured");
+}
+
+#[test]
+fn escape_goes_to_the_circuit_and_ctrl_bracket_gives_the_keyboard_back() {
+    let (mut app, t) = keyboard_app();
+    click(&mut app, Some(t));
+    press(&mut app, KeyCode::Escape, Key::Escape, None);
+    app.update();
+    assert_eq!(captured(&app), Some(t), "Escape does not release");
+    assert_eq!(app.world().resource::<KeyboardCapture>().sent, 1);
+    let window = app.world_mut().spawn_empty().id();
+    app.world_mut().write_message(KeyboardInput {
+        key_code: KeyCode::ControlRight,
+        logical_key: Key::Control,
+        state: ButtonState::Pressed,
+        text: None,
+        repeat: false,
+        window,
+    });
+    press(
+        &mut app,
+        KeyCode::BracketRight,
+        Key::Character("]".into()),
+        Some("]"),
+    );
+    app.update();
+    assert_eq!(captured(&app), None, "Ctrl+] releases");
+    assert_eq!(
+        app.world().resource::<KeyboardCapture>().sent,
+        1,
+        "and sends nothing"
+    );
+}
+
+#[test]
+fn the_keyboard_comes_back_on_a_click_elsewhere_a_pause_or_focus_lost() {
+    let (mut app, t) = keyboard_app();
+    // A click outside.
+    click(&mut app, Some(t));
+    assert_eq!(captured(&app), Some(t));
+    click(&mut app, None);
+    assert_eq!(captured(&app), None);
+    // A pause.
+    click(&mut app, Some(t));
+    app.world_mut()
+        .resource_mut::<SimBridge>()
+        .set_running(false);
+    app.update();
+    assert_eq!(captured(&app), None);
+    // Paused, a click does not capture.
+    click(&mut app, Some(t));
+    assert_eq!(captured(&app), None);
+    // The window losing focus.
+    app.world_mut()
+        .resource_mut::<SimBridge>()
+        .set_running(true);
+    click(&mut app, Some(t));
+    assert_eq!(captured(&app), Some(t));
+    app.world_mut().write_message(KeyboardFocusLost);
+    app.update();
+    assert_eq!(captured(&app), None);
+    // The terminal deleted while captured.
+    click(&mut app, Some(t));
+    app.world_mut().entity_mut(t).despawn();
+    app.update();
+    assert_eq!(captured(&app), None);
+}

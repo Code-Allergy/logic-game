@@ -1,0 +1,276 @@
+//! Typing into a terminal: the keyboard captured by a
+//! [`GateKind::Terminal`] part (`docs/terminal.md`).
+//!
+//! A left click on a terminal of the root circuit while the simulation
+//! runs gives it the keyboard. From then on every key goes to the circuit
+//! as bytes, through [`SimBridge::push_bytes`], and nothing else hears
+//! it: the editor's shortcuts (undo, delete, copy and paste, Space, R, the
+//! arrows' camera pan) and the keys bound to inputs are all quiet, because
+//! [`terminal_keys_system`] runs before them and clears the keys it took.
+//! Typing is never an edit: it leaves no step in the undo history.
+//!
+//! The keyboard comes back on a click anywhere but the terminal, when the
+//! simulation pauses, when the window loses focus, when a text field of the
+//! interface takes the keyboard, or on `Ctrl+]` (telnet's escape key).
+//! `Escape` is not one of them: it goes to the circuit, as a shell or an
+//! editor running there needs it.
+//!
+//! What a key sends:
+//!
+//! | Key | Bytes |
+//! |---|---|
+//! | a character (any layout) | its UTF-8 |
+//! | Enter, Backspace, Tab, Escape | `\r`, 0x7F, `\t`, 0x1B |
+//! | arrows, Home, End | `ESC [ A`/`B`/`C`/`D`, `ESC [ H`, `ESC [ F` |
+//! | Insert, Delete, Page Up, Page Down | `ESC [ 2 ~`, `3 ~`, `5 ~`, `6 ~` |
+//! | Ctrl + a letter, `@`, `[`, `\`, `^`, `_`, Space | 0x01 to 0x1A, 0x00, 0x1B, 0x1C, 0x1E, 0x1F, 0x00 |
+//! | Ctrl+Shift+V | the clipboard's text (line ends as `\r`) |
+//! | a composed character (an input method) | its UTF-8 |
+
+use bevy::input::ButtonState;
+use bevy::input::keyboard::{Key, KeyboardFocusLost, KeyboardInput};
+use bevy::prelude::*;
+
+use super::systems::CanvasCursor;
+use super::{GateKind, GateType, RootItems, SimBridge};
+
+/// Which terminal has the keyboard, if one does.
+#[derive(Resource, Debug, Default)]
+pub struct KeyboardCapture {
+    pub terminal: Option<Entity>,
+    /// Modifiers held, from the key events (the editor's `ButtonInput` is
+    /// cleared while captured, so it cannot say).
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    /// Bytes sent since the last capture (for a status line, and tests).
+    pub sent: u64,
+}
+
+impl KeyboardCapture {
+    pub fn active(&self) -> bool {
+        self.terminal.is_some()
+    }
+
+    fn release(&mut self) {
+        self.terminal = None;
+        self.ctrl = false;
+        self.shift = false;
+        self.alt = false;
+    }
+}
+
+/// Why the keyboard came back, for the status line and tests.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureChanged {
+    Captured(Entity),
+    Released,
+}
+
+/// The bytes a key sends to a terminal (see the module's table), or
+/// `None` for a key that sends nothing (a modifier alone, a function key).
+pub fn key_bytes(key: &Key, text: Option<&str>, ctrl: bool) -> Option<Vec<u8>> {
+    let csi = |s: &str| Some([b"\x1b[", s.as_bytes()].concat());
+    match key {
+        Key::Enter => Some(vec![b'\r']),
+        Key::Backspace => Some(vec![0x7F]),
+        Key::Tab => Some(vec![b'\t']),
+        Key::Escape => Some(vec![0x1B]),
+        Key::ArrowUp => csi("A"),
+        Key::ArrowDown => csi("B"),
+        Key::ArrowRight => csi("C"),
+        Key::ArrowLeft => csi("D"),
+        Key::Home => csi("H"),
+        Key::End => csi("F"),
+        Key::Insert => csi("2~"),
+        Key::Delete => csi("3~"),
+        Key::PageUp => csi("5~"),
+        Key::PageDown => csi("6~"),
+        Key::Space => Some(vec![if ctrl { 0 } else { b' ' }]),
+        Key::Character(c) if ctrl => {
+            let ch = c.chars().next()?;
+            match ch.to_ascii_lowercase() {
+                'a'..='z' => Some(vec![ch.to_ascii_lowercase() as u8 - b'a' + 1]),
+                '@' | '2' => Some(vec![0]),
+                '[' | '3' => Some(vec![0x1B]),
+                '\\' | '4' => Some(vec![0x1C]),
+                '^' | '6' => Some(vec![0x1E]),
+                '_' | '-' => Some(vec![0x1F]),
+                _ => None,
+            }
+        }
+        Key::Character(c) => Some(text.unwrap_or(c.as_str()).as_bytes().to_vec()),
+        _ => None,
+    }
+}
+
+/// Whether `key` with Ctrl held is the release key, `Ctrl+]`.
+fn is_release(key: &Key, ctrl: bool) -> bool {
+    ctrl && matches!(key, Key::Character(c) if c.as_str() == "]")
+}
+
+/// Take the keyboard for a terminal, give it back, and send what is typed.
+/// In `PreUpdate`, after Bevy's input systems and before every other
+/// reader of the keys.
+#[allow(clippy::too_many_arguments)]
+pub fn terminal_keys_system(
+    mut capture: ResMut<KeyboardCapture>,
+    mut events: MessageReader<KeyboardInput>,
+    mut ime: MessageReader<bevy::window::Ime>,
+    mut lost: MessageReader<KeyboardFocusLost>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
+    cursor: Option<Res<CanvasCursor>>,
+    pointer: Option<Res<crate::UiPointerState>>,
+    bridge: Option<Res<SimBridge>>,
+    terminals: Query<(Entity, &GateType, &Transform), RootItems>,
+    mut clipboard: Option<ResMut<bevy_egui::EguiClipboard>>,
+    mut changed: MessageWriter<CaptureChanged>,
+) {
+    let running = bridge.as_ref().is_some_and(|b| b.is_running());
+    let was = capture.terminal;
+    // A click: on a terminal of the running circuit, it takes the
+    // keyboard; anywhere else, the keyboard comes back.
+    let over_ui = pointer.as_ref().is_some_and(|p| p.over_egui);
+    if mouse
+        .as_ref()
+        .is_some_and(|m| m.just_pressed(MouseButton::Left))
+        && !over_ui
+    {
+        let hit = cursor.as_ref().and_then(|c| c.world).and_then(|at| {
+            terminals.iter().find_map(|(e, ty, t)| {
+                (matches!(ty.kind, GateKind::Terminal { .. }) && hit(t, &ty.kind, at)).then_some(e)
+            })
+        });
+        match hit {
+            Some(e) if running => capture.terminal = Some(e),
+            _ => capture.release(),
+        }
+    }
+    let gone = capture.terminal.is_some_and(|e| {
+        !terminals
+            .get(e)
+            .is_ok_and(|(_, ty, _)| matches!(ty.kind, GateKind::Terminal { .. }))
+    });
+    let text_field = pointer.as_ref().is_some_and(|p| p.wants_keyboard);
+    if lost.read().count() > 0 || !running || gone || text_field {
+        capture.release();
+    }
+    let Some(terminal) = capture.terminal else {
+        if was.is_some() {
+            changed.write(CaptureChanged::Released);
+        }
+        return;
+    };
+    if was != Some(terminal) {
+        capture.sent = 0;
+        changed.write(CaptureChanged::Captured(terminal));
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut release = false;
+    for event in events.read() {
+        let down = event.state == ButtonState::Pressed;
+        match event.logical_key {
+            Key::Control => capture.ctrl = down,
+            Key::Shift => capture.shift = down,
+            Key::Alt => capture.alt = down,
+            _ => {}
+        }
+        if !down || release {
+            continue;
+        }
+        if is_release(&event.logical_key, capture.ctrl) {
+            release = true;
+            continue;
+        }
+        if capture.ctrl
+            && capture.shift
+            && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("v"))
+        {
+            let text = clipboard.as_deref_mut().and_then(|c| c.get_text());
+            if let Some(text) = text {
+                bytes.extend(text.replace("\r\n", "\r").replace('\n', "\r").bytes());
+            }
+            continue;
+        }
+        let text = event.text.as_deref();
+        if let Some(b) = key_bytes(&event.logical_key, text, capture.ctrl) {
+            // Alt sends ESC first, as terminals do ("meta sends escape").
+            if capture.alt && !capture.ctrl {
+                bytes.push(0x1B);
+            }
+            bytes.extend(b);
+        }
+    }
+    for event in ime.read() {
+        if let bevy::window::Ime::Commit { value, .. } = event {
+            bytes.extend(value.bytes());
+        }
+    }
+    // Nothing else hears these keys this frame.
+    keys.reset_all();
+    if !bytes.is_empty()
+        && let Some(bridge) = &bridge
+    {
+        bridge.push_bytes(terminal, &bytes);
+        capture.sent += bytes.len() as u64;
+    }
+    if release {
+        capture.release();
+        changed.write(CaptureChanged::Released);
+    }
+}
+
+fn hit(transform: &Transform, kind: &GateKind, world: Vec2) -> bool {
+    let half = kind.size() * 0.5;
+    let local = transform
+        .to_matrix()
+        .inverse()
+        .transform_point3(world.extend(0.0))
+        .truncate();
+    local.x.abs() <= half.x && local.y.abs() <= half.y
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ch(s: &str) -> Key {
+        Key::Character(s.into())
+    }
+
+    #[test]
+    fn keys_become_bytes() {
+        assert_eq!(key_bytes(&ch("a"), Some("a"), false), Some(b"a".to_vec()));
+        assert_eq!(key_bytes(&ch("A"), Some("A"), false), Some(b"A".to_vec()));
+        assert_eq!(
+            key_bytes(&ch("é"), Some("é"), false),
+            Some("é".as_bytes().to_vec())
+        );
+        assert_eq!(key_bytes(&Key::Enter, None, false), Some(b"\r".to_vec()));
+        assert_eq!(key_bytes(&Key::Backspace, None, false), Some(vec![0x7F]));
+        assert_eq!(key_bytes(&Key::Escape, None, false), Some(vec![0x1B]));
+        assert_eq!(
+            key_bytes(&Key::ArrowUp, None, false),
+            Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(
+            key_bytes(&Key::Delete, None, false),
+            Some(b"\x1b[3~".to_vec())
+        );
+        assert_eq!(
+            key_bytes(&Key::Space, Some(" "), false),
+            Some(b" ".to_vec())
+        );
+        // Ctrl: control codes, Ctrl+C is ETX, Ctrl+Z is SUB (not undo).
+        assert_eq!(key_bytes(&ch("c"), Some("c"), true), Some(vec![3]));
+        assert_eq!(key_bytes(&ch("Z"), Some("Z"), true), Some(vec![0x1A]));
+        assert_eq!(key_bytes(&ch("["), None, true), Some(vec![0x1B]));
+        assert_eq!(key_bytes(&Key::Space, None, true), Some(vec![0]));
+        // Keys that send nothing.
+        assert_eq!(key_bytes(&Key::Control, None, false), None);
+        assert_eq!(key_bytes(&Key::F1, None, false), None);
+        assert!(is_release(&ch("]"), true));
+        assert!(!is_release(&ch("]"), false));
+    }
+}
