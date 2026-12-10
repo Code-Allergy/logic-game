@@ -261,6 +261,19 @@ impl Teletype {
         }
     }
 
+    fn attributes(&mut self, params: &[u16]) {
+        if params.is_empty() {
+            self.inverse = false;
+        }
+        for &v in params {
+            match v {
+                0 | 27 => self.inverse = false,
+                7 => self.inverse = true,
+                _ => {}
+            }
+        }
+    }
+
     fn save(&mut self) {
         self.saved = (self.x, self.y, self.wrap);
     }
@@ -311,10 +324,18 @@ impl Teletype {
                 .filter(|&v| v != 0)
                 .unwrap_or(default)
         };
-        if op == b's' {
+        match op {
             // Before anything moves: the save keeps a pending wrap.
-            self.save();
-            return;
+            b's' => {
+                self.save();
+                return;
+            }
+            // Attributes move nothing: a pending wrap stays pending.
+            b'm' => {
+                self.attributes(params);
+                return;
+            }
+            _ => {}
         }
         self.wrap = false;
         let (cols, rows) = (self.cols, self.rows);
@@ -346,19 +367,6 @@ impl Teletype {
                     0 => self.cells[here..start + w].fill(b' '),
                     1 => self.cells[start..=here].fill(b' '),
                     _ => self.cells[start..start + w].fill(b' '),
-                }
-            }
-            b'm' => {
-                if params.is_empty() {
-                    self.inverse = false;
-                }
-                for &v in params {
-                    match v {
-                        0 => self.inverse = false,
-                        7 => self.inverse = true,
-                        27 => self.inverse = false,
-                        _ => {}
-                    }
                 }
             }
             b'u' => self.restore(),
@@ -496,6 +504,14 @@ mod tests {
             assert_eq!(t.row(0), "abcdefghijklmnopqrst", "{save:?}");
             assert_eq!(t.row(1), "X", "{save:?}: wrapped, as before the save");
         }
+    }
+
+    #[test]
+    fn attributes_keep_a_pending_wrap() {
+        let mut t = Teletype::new(8, 4);
+        t.feed(b"12345678\x1b[7m9");
+        assert_eq!(t.text(), "12345678\n9");
+        assert_eq!(t.cells()[8], b'9' | 0x80, "inverse");
     }
 
     #[test]
