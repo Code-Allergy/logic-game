@@ -1,7 +1,8 @@
 //! Simulator throughput in a browser (wasm32): the interpreter against the
-//! wasm JIT (logi-sim feature `jit`) on the bundled NES, Game Boy and RISC-V
-//! workspaces (`nes`, `gb`, `riscv`: what each has in its slot)
-//! and on gallery designs, as the web build runs them (the JIT tiered:
+//! wasm JIT (logi-sim feature `jit`) on the bundled NES workspace with
+//! nestest inserted into its (committed empty) cartridge, the Game Boy and
+//! RISC-V workspaces (`gb`, `riscv`: what each has in its slot), and on
+//! gallery designs, as the web build runs them (the JIT tiered:
 //! generated, then instantiated asynchronously and installed).
 //!
 //! Build it and open `examples/web_sim_bench/index.html` through a local
@@ -18,6 +19,11 @@
 //! --example web_sim_bench -- nes:200000 cpu16:200000` times the
 //! interpreter against the Cranelift JIT in the same way.
 //!
+//! `nes` needs nestest (`sh nes/tests/fetch_roms.sh other`): natively it is
+//! read from `NES_ROM` (default `nes/roms/other/nestest.nes`); in the
+//! browser `run.js` reads that file and hands it to the page
+//! (`set_nes_rom`). Without it `nes` is refused, never run empty.
+//!
 //! The page calls `load(design, jit, debug)`, polls `ready()` between
 //! animation frames until the code is installed, then times `run(ticks)`;
 //! `digest()` hashes everything observable (state and memories) so that
@@ -31,9 +37,36 @@ use gate_quest::sim::netlist::design_of;
 use logi_sim::compile::{Options, Program, compile};
 use logi_sim::sim::Sim;
 
+/// nestest's iNES image, for the `nes` workspace's cartridge.
+#[cfg(not(target_arch = "wasm32"))]
+fn nes_rom() -> Result<Vec<u8>, String> {
+    let path = std::env::var("NES_ROM").unwrap_or_else(|_| {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/nes/roms/other/nestest.nes").to_string()
+    });
+    std::fs::read(&path).map_err(|e| {
+        format!(
+            "nes needs nestest at {path} ({e}): sh nes/tests/fetch_roms.sh other, or set NES_ROM"
+        )
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn nes_rom() -> Result<Vec<u8>, String> {
+    bench::NES_ROM
+        .with_borrow(Clone::clone)
+        .ok_or_else(|| "nes needs nestest: run.js hands it to the page (set_nes_rom)".to_string())
+}
+
 fn workspace(name: &str) -> Result<gate_quest::sim::WorkspaceDocument, String> {
+    if name == "nes" {
+        let text = include_str!("../nes/workspace/manifest.json");
+        let mut ws = gate_quest::editor::workspace::parse_workspace_text("nes", text)
+            .map_err(|e| format!("{e:?}"))?;
+        // The committed cartridge is empty: put nestest in.
+        gate_quest::editor::cartridge::insert_into_workspace(&mut ws, &nes_rom()?, "nestest.nes")?;
+        return Ok(ws);
+    }
     let text = match name {
-        "nes" => Some(include_str!("../nes/workspace/manifest.json")),
         "gb" => Some(include_str!("../gb/workspace/manifest.json")),
         "riscv" => Some(include_str!("../riscv/workspace/manifest.json")),
         _ => None,
@@ -92,7 +125,15 @@ mod bench {
 
     thread_local! {
         static SIM: RefCell<Option<(Sim, Pending)>> = const { RefCell::new(None) };
+        /// nestest, handed over by the page (`set_nes_rom`).
+        pub(super) static NES_ROM: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
         static SUPERSTEP_CHUNK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The iNES image to put in the `nes` workspace's cartridge.
+    #[wasm_bindgen]
+    pub fn set_nes_rom(bytes: Vec<u8>) {
+        NES_ROM.set(Some(bytes));
     }
 
     /// `SimOptions::superstep_chunk` of the next loads (0: the default).

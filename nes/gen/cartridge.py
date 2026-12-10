@@ -2,19 +2,18 @@
 """The committed NES workspace and its cartridges.
 
 `nes/workspace/manifest.json` is the whole `nes` workspace (version 5, as
-the editor saves it). The only ROM image in it is nestest's, in the NROM
-cartridge, plugged in; the MMC3 cartridge is empty (other ROMs, such as a
-cartridge dump, are never committed). This script moves between it and a
-playable copy.
+the editor saves it). Both cartridges are empty, the NROM one plugged in:
+no ROM image is committed or shipped (the game says to insert one; tests
+and benchmarks put nestest in themselves). This script moves between it
+and a playable copy.
 
     # A playable copy for the game (or the suite runner), with a ROM in it:
     python3 nes/gen/cartridge.py install [--into .gatequest/workspaces/nes]
     python3 nes/gen/cartridge.py insert .gatequest/workspaces/nes nes/roms/smb3.nes
 
     # After changing the workspace (MCP edits, a rebuild): update the
-    # committed copy from a saved one, its cartridges emptied and nestest
-    # put back in.
-    python3 nes/gen/cartridge.py strip .gatequest/workspaces/nes --rom nes/roms/other/nestest.nes
+    # committed copy from a saved one, its cartridges emptied.
+    python3 nes/gen/cartridge.py strip .gatequest/workspaces/nes
 
 `insert` reads the iNES header (skipping a trainer, and refusing a file
 shorter than the header says): mapper 0 plugs `cart_nrom` into the slot
@@ -115,8 +114,8 @@ def install(args):
     if os.path.exists(os.path.join(args.into, "manifest.json")):
         shutil.copy(os.path.join(args.into, "manifest.json"), os.path.join(args.into, "manifest.json.bak"))
     save(args.into, load(COMMITTED))
-    print(f"installed the committed workspace in {args.into} (nestest in the NROM cartridge; "
-          "insert puts another ROM in)")
+    print(f"installed the committed workspace in {args.into} (cartridges empty; "
+          "insert puts a ROM in)")
 
 
 def insert(args):
@@ -169,7 +168,8 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("strip", help="update nes/workspace from a saved workspace, cartridges emptied")
     s.add_argument("workspace")
-    s.add_argument("--rom", help="then insert this ROM (nestest) into the committed copy")
+    s.add_argument("--rom", help="then insert this ROM into the committed copy (not for "
+                                 "committing: the committed cartridges stay empty)")
     s.set_defaults(fn=strip)
     i = sub.add_parser("install", help="copy nes/workspace to a workspace folder")
     i.add_argument("--into", default=".gatequest/workspaces/nes")

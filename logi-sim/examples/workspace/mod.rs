@@ -223,6 +223,25 @@ pub struct Loaded {
     pub def_names: HashMap<DefId, String>,
     /// `(definition, net) -> name`.
     pub net_names: HashMap<(DefId, NetId), String>,
+    /// The cartridge plugged into a console (a circuit `cart_*` the root
+    /// uses), when its ROM is empty: the committed NES workspace ships so.
+    pub empty_cartridge: Option<String>,
+}
+
+impl Loaded {
+    /// An error when a console's cartridge is empty, so that a benchmark
+    /// never times a console running no program.
+    pub fn refuse_empty_cartridge(&self) -> Result<(), String> {
+        match &self.empty_cartridge {
+            Some(cart) => Err(format!(
+                "the cartridge {cart} is empty: insert a ROM first (for the NES: `sh \
+                 nes/tests/fetch_roms.sh other`, `python3 nes/gen/cartridge.py install --into \
+                 DIR`, `python3 nes/gen/cartridge.py insert DIR nes/roms/other/nestest.nes`, and \
+                 pass DIR)"
+            )),
+            None => Ok(()),
+        }
+    }
 }
 
 fn u8_of(k: &Json, key: &str) -> Result<u8, String> {
@@ -364,6 +383,7 @@ pub fn load(folder: &std::path::Path) -> Result<Loaded, String> {
         design: Design::new(root.get("name").and_then(Json::str).unwrap_or("root")),
         def_names: HashMap::new(),
         net_names: HashMap::new(),
+        empty_cartridge: None,
     };
     let mut defs: HashMap<String, DefId> = HashMap::new();
     let root_def = out.design.root;
@@ -399,6 +419,27 @@ pub fn load(folder: &std::path::Path) -> Result<Loaded, String> {
                     stack.push((child.to_string(), false));
                 }
             }
+        }
+    }
+    // A cartridge in use (only the plugged-in one is reachable) whose ROM
+    // (`prg_rom` on the NES, `rom` on the Game Boy) holds nothing.
+    for id in &order {
+        let c = circuits[id];
+        let name = c.get("name").and_then(Json::str).unwrap_or("");
+        let empty_rom = c
+            .get("nodes")
+            .map(Json::arr)
+            .unwrap_or(&[])
+            .iter()
+            .any(|n| {
+                matches!(n.get("label").and_then(Json::str), Some("prg_rom" | "rom"))
+                    && n.get("kind").is_some_and(|k| {
+                        k.get("type").and_then(Json::str) == Some("Rom")
+                            && k.get("contents").is_none_or(|v| v.arr().is_empty())
+                    })
+            });
+        if name.starts_with("cart_") && empty_rom {
+            out.empty_cartridge = Some(name.to_string());
         }
     }
     for id in &order {

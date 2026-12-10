@@ -182,6 +182,7 @@ fn main() -> Result<(), String> {
         .map_or(Ok(3_000_000), |t| t.parse())
         .map_err(|e| format!("{e}"))?;
     let ws = suite::read_workspace(Path::new(folder))?;
+    gate_quest::editor::romload::refuse_empty_cartridge(&ws)?;
     let design = design_of(&ws)?;
     if compare {
         return compare_jit(&design, ticks);
@@ -245,7 +246,9 @@ fn main() -> Result<(), String> {
         return attribute_ops(&ws, 2, Some(block), None, None);
     }
     if let Some(other) = against {
-        let other = design_of(&suite::read_workspace(Path::new(&other))?)?;
+        let other = suite::read_workspace(Path::new(&other))?;
+        gate_quest::editor::romload::refuse_empty_cartridge(&other)?;
+        let other = design_of(&other)?;
         return compare_designs(&design, &other, ticks, &presses, screen.as_deref());
     }
     for (name, options) in [

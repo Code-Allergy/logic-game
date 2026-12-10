@@ -41,6 +41,8 @@ window.check = async (name, jit, debug, ticks, chunk) => {
   for (let done = 0; done < ticks; done += chunk) m.run(Math.min(chunk, ticks - done));
   return { ...l, digest: m.digest() };
 };
+// nestest's bytes for the `nes` workspace's (empty) cartridge.
+window.setNesRom = (bytes) => m.set_nes_rom(new Uint8Array(bytes));
 // `SimOptions::superstep_chunk` of the next loads (0: the default).
 window.setSuperstepChunk = (n) => m.set_superstep_chunk(n);
 // Ticks per window of `ms` from the load on, `windows` times: how fast
