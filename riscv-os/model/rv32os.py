@@ -7,16 +7,34 @@
 - traps: ECALL, EBREAK, illegal instructions, misaligned jumps, loads and
   stores, and the machine software, timer and external interrupts;
 - MRET; WFI does nothing (the next instruction runs);
-- a CLINT at 0x5000_0000: msip (+0), mtimecmp (+0x4000), mtime (+0xBFF8).
+- a CLINT at 0x5000_0000: msip (+0), mtimecmp (+0x4000), mtime (+0xBFF8);
+- a UART at 0x6000_0000, a 16550 as far as a driver needs one (below),
+  joined to a terminal: bytes written to THR go out, bytes typed come in.
+
+The UART, by byte offset (the registers are bytes; a word load reads four
+of them, and pops RBR only when its address is the UART's first byte):
+
+    +0 RBR (read: the next byte typed, 0 if none; reading it takes it)
+       THR (write: a byte out)          DLL while LCR bit 7 (DLAB) is set
+    +1 IER (bit 0: interrupt when a byte is in)  DLM while DLAB
+    +2 IIR (read: 0x04 when the interrupt is pending, else 0x01)
+    +3 LCR (read and write; only DLAB means anything)
+    +5 LSR (read: bit 0 a byte is in; bits 5 and 6 always 1: sent at once)
+    +6 MSR (read: 0xB0, the modem lines up)
+    +7 SCR (read and write: a scratch byte)
+
+Its interrupt (IER bit 0 and a byte in) is the machine external
+interrupt, with the root input `external_irq` (either raises MEIP).
 
     python3 riscv-os/model/rv32os.py program.bin [--max N] [--trace out.log]
-        [--irq TICK:LEVEL,...] [--terminal]
+        [--irq TICK:LEVEL,...] [--type TICK:TEXT] [--terminal]
 
 Prints the console output and where the program stopped. A program stops
 when it jumps to itself (`j .`) or after --max ticks. `--trace` writes
 the PC of every instruction that ends (retires or traps), one per line,
 for the suite runner. `--irq` drives the external interrupt line from
-each TICK on.
+each TICK on; `--type` puts TEXT (with \\r for Enter) in the UART's
+receive queue from TICK on, and the bytes the UART sent are printed.
 
 Timing, as the circuit does it:
 
@@ -71,6 +89,8 @@ CAUSE_FETCH_MISALIGNED, CAUSE_ILLEGAL, CAUSE_BREAKPOINT = 0, 2, 3
 CAUSE_LOAD_MISALIGNED, CAUSE_STORE_MISALIGNED, CAUSE_ECALL_M = 4, 6, 11
 
 CLINT = 5  # the top hex digit of its addresses
+UART = 6
+UART_RX_LEN = 4096  # the terminal's receive queue
 TOHOST = None
 
 
@@ -174,6 +194,12 @@ class Machine:
         self.mtimecmp = 0
         # The external interrupt line: [(tick, level)], applied from that tick on.
         self.irq_schedule = []
+        # The UART and its terminal: bytes typed, as [(tick, byte)], each
+        # in the queue from that tick on; how many were taken; bytes sent.
+        self.uart_ier = self.uart_lcr = self.uart_scr = 0
+        self.rx = []
+        self.rx_taken = 0
+        self.tx = bytearray()
         self.stuck = False  # jumped to itself
         self.trapped = 0  # traps taken
 
@@ -185,9 +211,28 @@ class Machine:
                 level = v
         return level
 
+    def type_text(self, tick, data):
+        """Bytes into the UART's receive queue, from tick `tick` on."""
+        for b in data:
+            self.rx.append((tick, b))
+
+    def rx_ready(self, tick):
+        return self.rx_taken < len(self.rx) and self.rx[self.rx_taken][0] <= tick
+
+    def uart_irq(self, tick):
+        return int(bool(self.uart_ier & 1) and self.rx_ready(tick))
+
     def mip(self, tick):
         """mip on tick `tick` (mtime is the tick)."""
-        return (self.msip << MSI | int(tick >= self.mtimecmp) << MTI | self.ext_irq(tick) << MEI)
+        meip = self.ext_irq(tick) | self.uart_irq(tick)
+        return (self.msip << MSI | int(tick >= self.mtimecmp) << MTI | meip << MEI)
+
+    def uart_bytes(self, tick):
+        """The UART's eight registers as read on tick `tick`."""
+        dlab = self.uart_lcr >> 7 & 1
+        rbr = self.rx[self.rx_taken][1] if self.rx_ready(tick) else 0
+        return [0 if dlab else rbr, 0 if dlab else self.uart_ier, 0x04 if self.uart_irq(tick) else 0x01,
+                self.uart_lcr, 0, 0x60 | int(self.rx_ready(tick)), 0xB0, self.uart_scr]
 
     def mstatus(self):
         return self.mie_bit << 3 | self.mpie << 7 | MSTATUS_MPP
@@ -231,6 +276,10 @@ class Machine:
             return self.ram[word]
         if dev == 4:
             return (self.keys, tick & M32, self.random, self.random)[addr >> 2 & 3]
+        if dev == UART:
+            regs = self.uart_bytes(tick)
+            base = addr & 4
+            return sum(regs[base + k] << 8 * k for k in range(4))
         if dev == CLINT:
             # Decoded by address bits 15..14 (which register) and 2 (which half).
             region, half = addr >> 14 & 3, addr >> 2 & 1
@@ -270,6 +319,16 @@ class Machine:
                 new = old & ~wmask & M32 | wdata & wmask
                 self.mtimecmp = self.mtimecmp & ~(M32 << shift) & M64 | new << shift
             # mtime cannot be written.
+        elif dev == UART:
+            reg, dlab = addr & 7, self.uart_lcr >> 7 & 1
+            if reg == 0 and not dlab:
+                self.tx.append(byte)
+            elif reg == 1 and not dlab:
+                self.uart_ier = byte & 1
+            elif reg == 3:
+                self.uart_lcr = byte
+            elif reg == 7:
+                self.uart_scr = byte
 
     def _advance(self, ticks):
         for _ in range(ticks):
@@ -346,6 +405,10 @@ class Machine:
             value = pc + 4
         elif op == 0x03:
             value = load_value(self.read(addr, last), addr & 3, f3)
+            # Reading RBR takes the byte.
+            if (addr >> 28 == UART and addr & 7 == 0 and not self.uart_lcr >> 7 & 1
+                    and self.rx_ready(last)):
+                self.rx_taken += 1
         elif op == 0x23:
             self.write(addr, *store_lanes(rs2, addr & 3, f3))
         elif op == 0x13:
@@ -389,7 +452,7 @@ class Machine:
 
 def main():
     args = sys.argv[1:]
-    opt = {"--max": "10000000", "--trace": None, "--irq": ""}
+    opt = {"--max": "10000000", "--trace": None, "--irq": "", "--type": None}
     flags, files = set(), []
     while args:
         a = args.pop(0)
@@ -401,6 +464,9 @@ def main():
             files.append(a)
     m = Machine(open(files[0], "rb").read())
     m.irq_schedule = sorted((int(t, 0), int(v, 0)) for t, v in (p.split(":") for p in opt["--irq"].split(",") if p))
+    if opt["--type"]:
+        t, text = opt["--type"].split(":", 1)
+        m.type_text(int(t, 0), text.encode().decode("unicode_escape").encode("latin-1"))
     trace = open(opt["--trace"], "w") if opt["--trace"] else None
     limit = int(opt["--max"])
     while m.tick < limit:
@@ -412,6 +478,7 @@ def main():
         for row in range(16):
             print("".join(chr(c & 0x7F) if 32 <= c & 0x7F < 127 else " " for c in m.terminal[row * 32:row * 32 + 32]))
     sys.stdout.write(m.console.decode("latin-1"))
+    sys.stdout.write(m.tx.decode("latin-1"))
     print(f"\n[{'stopped' if m.stuck else 'running'} at pc={m.pc:08x}, tick {m.tick}, "
           f"traps {m.trapped}, gp={m.x[3]:08x}, a0={m.x[10]:08x}]")
     return 0

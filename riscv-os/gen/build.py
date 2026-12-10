@@ -36,12 +36,14 @@ import rv32os  # noqa: E402
 
 BUILD = os.path.join(ROOT, "riscv-os", "build")
 TESTS = os.path.join(ROOT, "riscv-os", "tests", "build")
+SW = os.path.join(ROOT, "riscv-os", "sw", "build")
 DATA = os.path.join(BUILD, "data")
 NAME = "riscv-os"
 
 
 def image(name):
-    data = open(os.path.join(TESTS, name + ".bin"), "rb").read()
+    folder = TESTS if os.path.exists(os.path.join(TESTS, name + ".bin")) else SW
+    data = open(os.path.join(folder, name + ".bin"), "rb").read()
     return data + b"\0" * (-len(data) % 4)
 
 
@@ -49,30 +51,47 @@ def rom_words(data):
     return [int.from_bytes(data[i:i + 4], "little") for i in range(0, len(data), 4)]
 
 
-def program_test(name, irq=()):
+def program_test(name, irq=(), typed=(), ticks=None):
     """A stored test of the root: run a test program to its end (a jump to
-    itself) and compare the machine with the reference model: the PC, the
-    registers, mtime, minstret, mepc, mcause, mtval. `irq` is a list of
-    (tick, level) for the external interrupt line."""
+    itself), or for `ticks` ticks, and compare the machine with the
+    reference model: the PC, the registers, mtime, minstret, mepc, mcause,
+    mtval, and the last line the terminal shows. `irq` is a list of (tick,
+    level) for the external interrupt line, `typed` of (tick, text) typed
+    into the terminal: the model has the bytes in the queue from that tick
+    on, and the script types them one tick earlier (what is typed or set
+    after n ticks reaches the logic on tick n + 1)."""
     data = image(name)
     m = rv32os.Machine(data)
     m.irq_schedule = list(irq)
-    while m.step() and m.tick < 400000:
-        pass
-    assert m.stuck, name
+    for tick, text in typed:
+        m.type_text(tick, text.encode())
+    if ticks is None:
+        while m.step() and m.tick < 400000:
+            pass
+        assert m.stuck, name
+    else:
+        while m.tick < ticks:
+            m.step()
     steps = [{"load": {"part": "program/rom", "data": rom_words(data)}}]
     # An input set after n ticks reaches the logic on tick n + 1: to be
     # seen on tick `tick`, as the model sees it, it is set one tick earlier.
     t = 0
-    for tick, level in irq:
-        steps += [{"ticks": tick - 1 - t}, {"set": {"external_irq": level}}]
-        t = tick - 1
+    events = [(tick - 1, {"set": {"external_irq": level}}) for tick, level in irq]
+    events += [(tick - 1, {"type": text}) for tick, text in typed]
+    for at, step in sorted(events, key=lambda e: e[0]):
+        steps += [{"ticks": at - t}, step]
+        t = at
     steps.append({"ticks": m.tick - t})
     expect = {"cpu/pc": m.pc, "timer/mtime": m.tick & rv32os.M64, "cpu/csrs/count/instret": m.instret,
               "cpu/csrs/count/cycle": m.cycle, "cpu/csrs/regs/mcause_reg": m.mcause,
               "cpu/csrs/regs/mtval_reg": m.mtval, "cpu/csrs/regs/mepc_reg": m.mepc >> 2}
     expect.update({f"cpu/registers/x@{i}": m.x[i] for i in range(1, 32)})
     steps.append({"expect": expect})
+    if m.tx:
+        # The terminal shows the last line of more than a prompt that the
+        # program sent (its answer).
+        lines = [ln.strip() for ln in m.tx.decode("latin-1").replace("\r", "").split("\n")]
+        steps.append({"expect_text": [ln for ln in lines if len(ln) > 2][-1]})
     return {"name": f"runs {name}", "script": {"steps": steps}}
 
 
@@ -85,7 +104,8 @@ def main():
             subprocess.run([sys.executable, os.path.join(HERE, gen + ".py")], stdout=f, check=True, env=env)
     tests = [program_test("hand-interrupts"), program_test("hand-illegal"), program_test("rv32mi-csr"),
              program_test("rv32mi-ma_fetch"), program_test("rv32mi-zicntr"), program_test("rv32um-div"),
-             program_test("hand-external", irq=[(300, 1), (420, 0)])]
+             program_test("hand-external", irq=[(300, 1), (420, 0)]),
+             program_test("echo", typed=[(20000, "hello world\r"), (60000, "abc\x7fd\r")], ticks=120000)]
     with open(os.path.join(BUILD, "tests.json"), "w") as f:
         json.dump({"edits": [{"circuit": "main", "ops": [{"tests": tests}]}]}, f)
 
