@@ -7,16 +7,16 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gate_quest::mcp::{memfile, suite};
-use gate_quest::sim::netlist::design_of;
-use gate_quest::sim::{GateKind, WorkspaceDocument};
+use crate::mcp::{memfile, suite};
+use crate::sim::netlist::design_of;
+use crate::sim::{GateKind, WorkspaceDocument};
 use logi_sim::compile::{Options, PackMode, Program, compile};
 use logi_sim::netlist::Design;
 use logi_sim::sim::{SimOptions, SpecOptions};
 use serde_json::Value;
 
-use crate::scenes::spec::{CompileSpec, Scene, Source};
-use crate::scenes::stress;
+use crate::workbench::scenes::spec::{CompileSpec, Scene, Source};
+use crate::workbench::scenes::stress;
 
 /// A scene's design, before compiling.
 pub struct Model {
@@ -94,7 +94,7 @@ fn build_model(scene: &Scene) -> Result<Model, String> {
     let mut ws = match &scene.source {
         Source::Workspace(folder) => Some(suite::read_workspace(&scene.base.join(folder))?),
         Source::Demo(id) => {
-            let catalog = crate::catalog();
+            let catalog = crate::workbench::scenes::demos()?;
             let demo = catalog.get(id).ok_or_else(|| format!("no demo {id}"))?;
             Some((*demo.workspace).clone())
         }
@@ -124,7 +124,7 @@ fn load_rom(root: &Path, ws: &mut WorkspaceDocument, spec: &Value) -> Result<(),
             .ok_or_else(|| format!("load needs \"{k}\""))
     };
     let (circuit, part, file) = (text("circuit")?, text("part")?, text("file")?);
-    let find = |doc: &mut gate_quest::sim::CircuitDocument| -> Result<bool, String> {
+    let find = |doc: &mut crate::sim::CircuitDocument| -> Result<bool, String> {
         if doc.name != circuit {
             return Ok(false);
         }

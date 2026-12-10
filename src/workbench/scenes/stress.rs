@@ -19,7 +19,7 @@ use logi_sim::netlist::{Design, NetId, NodeKind};
 use logi_sim::testkit::{GenConfig, fixtures, generate};
 use serde_json::{Map, Value};
 
-use crate::scenes::spec::Source;
+use crate::workbench::scenes::spec::Source;
 
 fn arg(args: &Map<String, Value>, key: &str, default: u64) -> u64 {
     args.get(key).and_then(Value::as_u64).unwrap_or(default)
