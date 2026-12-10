@@ -187,6 +187,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     let root = root_of(&a);
     let scenes = spec::load_dir(&catalog_dir(&root))?;
     let tier = a.tier()?;
+    if tier == Tier::Web {
+        return Err("web scenes run in a browser: `cargo xtask perf scenes web`".into());
+    }
     let sel = spec::select(&scenes, tier, &a.filter());
     if sel.is_empty() {
         return Err("no scene matches".into());

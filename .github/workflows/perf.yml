@@ -2,12 +2,14 @@ name: Performance
 
 # The regression gate of docs/performance.md: deterministic metrics
 # (program sizes, executed operations and allocations per tick) against
-# perf/baseline.json. Wall-clock benchmarks are not run here.
-# Runner budget (as ci.yml): only PRs into main, pushes to main and
-# manual runs.
+# perf/baseline.json, and, report-only, the scene catalog's quick tier as an
+# interleaved A/B of the pull request against its base (the table goes to
+# the job summary; wall-clock times of a shared runner are not gated).
+# Runner budget (as ci.yml): only PRs into main and dev/sim-v2, pushes to
+# main and manual runs.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, dev/sim-v2]
   push:
     branches: [main]
   workflow_dispatch:
@@ -44,3 +46,51 @@ jobs:
         run: sudo apt-get update; sudo apt-get install --no-install-recommends libasound2-dev libudev-dev
       - name: Check performance metrics against the baseline
         run: cargo xtask perf check
+
+  # Report-only: wall-clock times on a shared runner move by more than a
+  # useful threshold, so this never fails the PR (continue-on-error) and
+  # only writes the table of the quick tier, base against head, interleaved
+  # rounds on the same runner, to the job summary.
+  perf-scenes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ubuntu-latest-cargo-scenes-${{ hashFiles('**/Cargo.toml', 'Cargo.lock') }}
+          restore-keys: ubuntu-latest-cargo-scenes-
+      - uses: actions/cache@v4
+        with:
+          path: |
+            nes/roms
+            gb/roms
+          key: scene-roms-${{ hashFiles('perf/roms.sh') }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - name: Install alsa, udev and the RISC-V toolchain
+        run: sudo apt-get update; sudo apt-get install --no-install-recommends libasound2-dev libudev-dev clang lld llvm
+      - name: Fetch the test ROMs (scenes without them are skipped)
+        run: sh perf/roms.sh || true
+      - name: Scenes, base against head
+        run: |
+          git fetch origin "${{ github.base_ref }}"
+          {
+            echo "## Scenes: ${{ github.base_ref }} → this PR"
+            echo
+            echo "Quick tier, interleaved A/B on one runner; report only. Changes are flagged beyond the measured noise band (docs/performance.md, \"Scenes\")."
+            echo
+            cargo xtask perf scenes ab "origin/${{ github.base_ref }}" HEAD --rounds 2 --reps 3 --md
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+

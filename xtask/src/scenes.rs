@@ -8,6 +8,7 @@
 //!                                           run, print the table, store the result
 //! perf scenes compare <base> [<head>] [--floor PCT] [--md]
 //!                                           two stored results (files or revisions)
+//! perf scenes web [--reps N] [--seconds S]   the browser tier (wasm JIT in headless Chromium)
 //! perf scenes ab <base-rev> [<head-rev>] [--rounds N] [--reps N] [--tier T]
 //!                [--filter F] [--floor PCT] [--md] [--no-overlay]
 //!                                           interleaved A/B of two builds
@@ -67,6 +68,7 @@ pub fn cmd(args: &[String]) -> Result<ExitCode, String> {
         Some("run") => run(rest),
         Some("compare") => compare(rest),
         Some("ab") => ab(rest),
+        Some("web") => web(rest),
         Some(c @ ("list" | "calibrate" | "merge")) => {
             let bin = build(&util::repo_root(), "head")?;
             let mut cmd = Command::new(bin);
@@ -320,4 +322,72 @@ fn prepare(
     };
     let bin = build(&dir, label)?;
     Ok((label.to_string(), dir, bin))
+}
+
+/// The web tier: the `tier: web` scenes of `perf/scenes/web.json`, built
+/// for wasm32 and driven in headless Chromium by `examples/web_sim_bench/run.js`
+/// (interpreter against wasm JIT, interleaved). Needs `rustup target add
+/// wasm32-unknown-unknown`, `wasm-bindgen` (the CLI, the version of the
+/// lockfile), node and Playwright.
+fn web(args: &[String]) -> Result<ExitCode, String> {
+    let a = Args::parse(args, &["reps", "seconds"], &[])?;
+    let root = util::repo_root();
+    let catalog = util::read_json(&root.join("perf/scenes/web.json"))?;
+    let mut cases = Vec::new();
+    for s in catalog["scenes"].as_array().ok_or("web.json: no scenes")? {
+        let w = s["workspace"]
+            .as_str()
+            .ok_or("a web scene needs a workspace")?;
+        let name = match w.strip_prefix("demo:") {
+            Some(d) => d.to_string(),
+            None => Path::new(w)
+                .parent()
+                .and_then(Path::file_name)
+                .map_or_else(|| w.to_string(), |n| n.to_string_lossy().into_owned()),
+        };
+        let ticks = s["measure"]["ticks"]
+            .as_u64()
+            .ok_or("a web scene needs measure.ticks")?;
+        cases.push(format!("{name}:{ticks}"));
+    }
+    let mut c = util::cargo(&root);
+    c.args([
+        "build",
+        "--release",
+        "--target",
+        "wasm32-unknown-unknown",
+        "--example",
+        "web_sim_bench",
+    ]);
+    util::run(&mut c)
+        .map_err(|e| format!("{e}\n(is the wasm32-unknown-unknown target installed?)"))?;
+    let out_dir = util::target_dir().join("web_sim_bench");
+    let wasm =
+        util::target_dir().join("wasm32-unknown-unknown/release/examples/web_sim_bench.wasm");
+    let mut c = Command::new("wasm-bindgen");
+    c.args(["--target", "web", "--out-dir"])
+        .arg(&out_dir)
+        .arg(&wasm);
+    util::run(&mut c)
+        .map_err(|e| format!("{e}\n(wasm-bindgen CLI, the lockfile's version, is needed)"))?;
+    let (rev, dirty) = util::git_state(&root);
+    let rev = rev.map_or_else(|| "norev".into(), |r| r[..r.len().min(10)].to_string());
+    let label = format!("web-{rev}{}", if dirty { "-dirty" } else { "" });
+    let out = results_dir().join(format!("{label}.json"));
+    let mut c = Command::new("node");
+    c.arg(root.join("examples/web_sim_bench/run.js"))
+        .arg(&out_dir)
+        .args(&cases)
+        .env("OUT", &out)
+        .env("LABEL", &label)
+        .env("REV", &rev)
+        .current_dir(&root);
+    if let Some(r) = a.opt("reps") {
+        c.env("REPS", r);
+    }
+    if let Some(s) = a.opt("seconds") {
+        c.env("SECONDS", s);
+    }
+    util::run(&mut c)?;
+    Ok(ExitCode::SUCCESS)
 }
