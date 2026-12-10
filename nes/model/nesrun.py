@@ -270,6 +270,8 @@ class Machine:
                     process()
                     v, r = self._dma_read(self.apu.dmc.cur_addr, internal, prev)
                     prev = r
+                    if r != 0x4015:
+                        self.open_bus = v       # the latch follows the DMA's bus cycles too
                     self._tick(None, 0x4015 if r == 0x4015 else None)
                     self.dmc_running = self.abort_dmc = False
                     self.apu.dmc.fetched(v)
@@ -277,6 +279,8 @@ class Machine:
                     process()
                     value, r = self._dma_read(self.sprite_page << 8 | src, internal, prev)
                     prev = r
+                    if r != 0x4015:
+                        self.open_bus = value
                     self._tick(None, 0x4015 if r == 0x4015 else None)
                     src += 1
                     counter += 1
@@ -286,6 +290,7 @@ class Machine:
             else:
                 if self.sprite_dma and counter & 1:
                     process()
+                    self.open_bus = value
                     self._ppu_write(4, value)       # the write to $2004
                     self._tick()
                     counter += 1

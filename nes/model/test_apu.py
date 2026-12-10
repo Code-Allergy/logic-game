@@ -235,6 +235,18 @@ class Machine(unittest.TestCase):
                 return
         self.fail("the frame IRQ never rose")
 
+    def test_dma_drives_the_open_bus_latch(self):
+        """An OAM DMA's source bytes drive the data bus, so a controller read
+        after it keeps the upper bits of the last byte (the $E0 of $E3)."""
+        m = blank_machine()
+        for i in range(256):
+            m.ram[0x200 + i] = 0xE3
+        m.open_bus = 0
+        m.sprite_dma, m.sprite_page = True, 2
+        m._dma(0x8000)
+        self.assertEqual(m.open_bus, 0xE3)
+        self.assertEqual(m.read(0x4016) & 0xE0, 0xE0)
+
 
 if __name__ == "__main__":
     unittest.main()
