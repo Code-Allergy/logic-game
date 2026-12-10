@@ -115,6 +115,17 @@ fn root_of(a: &Args) -> PathBuf {
     a.get("root").map_or_else(repo_root, PathBuf::from)
 }
 
+/// `list`, `run` and `calibrate` take options only: a stray word (a scene
+/// name, `help`) is refused instead of silently running every scene.
+fn no_positionals(a: &Args) -> Result<(), String> {
+    match a.pos.first() {
+        None => Ok(()),
+        Some(p) => Err(format!(
+            "unexpected argument \"{p}\": scenes are picked with --filter (`--filter {p}`)"
+        )),
+    }
+}
+
 fn git(root: &std::path::Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .args(args)
@@ -153,10 +164,11 @@ pub fn main(args: &[String]) -> ExitCode {
         Some("merge") => merge(&args[1..]),
         Some("calibrate") => calibrate(&args[1..]),
         Some("history-line") => history_line(&args[1..]),
-        _ => {
+        None | Some("help" | "--help" | "-h") => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
         }
+        Some(other) => Err(format!("unknown command \"{other}\"\n{USAGE}")),
     };
     match r {
         Ok(c) => c,
@@ -169,6 +181,7 @@ pub fn main(args: &[String]) -> ExitCode {
 
 fn list(args: &[String]) -> Result<ExitCode, String> {
     let a = Args::parse(args, &[])?;
+    no_positionals(&a)?;
     let scenes = spec::load_dir(&catalog_dir(&root_of(&a)))?;
     let tier = a.tier()?;
     let sel = spec::select(&scenes, tier, &a.filter());
@@ -188,6 +201,7 @@ fn list(args: &[String]) -> Result<ExitCode, String> {
 
 fn run(args: &[String]) -> Result<ExitCode, String> {
     let a = Args::parse(args, &["require-roms", "json"])?;
+    no_positionals(&a)?;
     let root = root_of(&a);
     let scenes = spec::load_dir(&catalog_dir(&root))?;
     let tier = a.tier()?;
@@ -333,6 +347,7 @@ fn merge(args: &[String]) -> Result<ExitCode, String> {
 /// make one repetition take `--target-ms`.
 fn calibrate(args: &[String]) -> Result<ExitCode, String> {
     let a = Args::parse(args, &[])?;
+    no_positionals(&a)?;
     let root = root_of(&a);
     let scenes = spec::load_dir(&catalog_dir(&root))?;
     let target = a.num::<f64>("target-ms")?.unwrap_or(250.0);
@@ -406,4 +421,31 @@ fn history_line(args: &[String]) -> Result<ExitCode, String> {
     });
     println!("{line}");
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// A word where an option belongs is an error, not a run of every
+    /// scene; an unknown command is an error; help is not.
+    #[test]
+    fn stray_words_are_refused() {
+        for cmd in [run, list, calibrate] {
+            let e = cmd(&s(&["nes/foo"])).unwrap_err();
+            assert!(e.contains("--filter nes/foo"), "{e}");
+        }
+        assert!(
+            run(&s(&["help"]))
+                .unwrap_err()
+                .contains("unexpected argument")
+        );
+        assert_eq!(main(&s(&["bogus"])), ExitCode::from(2));
+        assert_eq!(main(&s(&["--help"])), ExitCode::SUCCESS);
+        assert_eq!(main(&[]), ExitCode::SUCCESS);
+    }
 }

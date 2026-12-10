@@ -127,14 +127,30 @@ builds and drives) are two front ends of the same code: the same
 arguments give the same scenes and the same JSON result. A first argument
 that is not one of the runner's commands means `run`.
 
+`list`, `run` and `calibrate` take options only: a stray word
+(`gatequest bench nes.idle`, `gatequest bench help`) is an error that
+points to `--filter`; `gatequest bench --help` prints the usage.
+
 `--ab B` compares this binary with another `gatequest` binary B that has
 the same runner: rounds alternate (A B, B A, ...), each a fresh `bench
 run` of each binary, `--rounds` of them (default 3); the rounds of each
 side are merged and compared, B as the base and this binary as the head,
 with the comparison of `docs/performance.md` "Reading a result" (`--md`
 for a markdown table, `--floor` for the noise floor). With `--json` it
-prints the two merged result files instead. To compare two revisions,
-`cargo xtask perf scenes ab <rev>` builds both sides itself.
+prints the two merged result files instead.
+
+- Both sides read the catalog and ROMs of this binary's checkout (its
+  `--root`), unless `--root` is given.
+- `--out` and `--label` do not go with `--ab` (each round writes its
+  own result, in a temporary folder that is removed at the end).
+- A side that fails a round (crashes, or writes no result) has that
+  round left out and the comparison goes on with the others; a side that
+  fails every round is an error.
+- B must have the shared runner: a `gatequest` from before the runner
+  moved into it (or any other program) is recognised before anything
+  runs, and refused. To compare with an older revision, use `cargo xtask
+  perf scenes ab <rev>`, which builds that revision with the current
+  runner.
 
 ```sh
 gatequest bench --filter nes.nestest
