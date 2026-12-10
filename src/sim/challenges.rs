@@ -109,6 +109,10 @@ pub(super) struct ManifestChallenge {
     forbidden: Vec<String>,
     #[serde(default)]
     uses: Vec<String>,
+    #[serde(default)]
+    hints: Vec<String>,
+    #[serde(default)]
+    demo: Option<String>,
     test: TestSpec,
 }
 
@@ -209,6 +213,11 @@ pub struct Challenge {
     /// The forbidden chips: reference, definition id, name for the player.
     forbidden_defs: Vec<(String, Uuid, String)>,
     pub test: ChallengeTest,
+    /// Hints, shown one at a time; the last is close to the answer.
+    pub hints: Vec<String>,
+    /// The demo or gallery item that shows this circuit built ("See it
+    /// built"); checked once the gallery has loaded ([`check_demo_links`]).
+    pub demo: Option<String>,
     /// The starter file as written.
     pub source: SourceFile,
     /// The starter: the ports, placed and labelled.
@@ -838,6 +847,9 @@ pub(super) fn load(
         if entry.title.trim().is_empty() || entry.brief.trim().is_empty() {
             return Err(place("needs a title and a brief".into()));
         }
+        if entry.hints.iter().any(|h| h.trim().is_empty()) {
+            return Err(place("\"hints\": a hint is empty".into()));
+        }
         let source = source::parse(&read(&file)?).map_err(|e| place(e.to_string()))?;
         let used = source.external_uses();
         let listed: BTreeSet<String> = entry.uses.iter().cloned().collect();
@@ -929,11 +941,30 @@ pub(super) fn load(
             forbidden: entry.forbidden,
             forbidden_defs,
             test,
+            hints: entry.hints,
+            demo: entry.demo,
             source,
             starter: Arc::new(starter),
             inputs,
             outputs,
         });
+    }
+    Ok(())
+}
+
+/// Check that every challenge's `demo` names a demo or gallery item (once
+/// both are loaded).
+pub(super) fn check_demo_links(catalog: &DemoCatalog) -> Result<(), String> {
+    for c in &catalog.challenges {
+        if let Some(demo) = &c.demo
+            && catalog.get(demo).is_none()
+        {
+            return Err(format!(
+                "challenge \"{}\" ({}): \"demo\": no demo or gallery item \"{demo}\"",
+                c.id,
+                starter_file(&c.id)
+            ));
+        }
     }
     Ok(())
 }

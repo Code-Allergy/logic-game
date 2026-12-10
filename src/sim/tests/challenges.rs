@@ -194,6 +194,13 @@ fn levels_one_to_seven_have_challenges() {
     for c in &catalog.challenges {
         assert!(catalog.levels.iter().any(|l| l.level == c.level));
         assert!(!c.brief.is_empty() && !c.title.is_empty());
+        // Every challenge helps: hints, and the demo that shows it built.
+        assert!(c.hints.len() >= 2, "{} needs hints", c.id);
+        let demo = c
+            .demo
+            .as_deref()
+            .unwrap_or_else(|| panic!("{} has no demo", c.id));
+        assert!(catalog.get(demo).is_some(), "{}: {demo}", c.id);
         assert!(!c.inputs.is_empty() && !c.outputs.is_empty(), "{}", c.id);
         // The starter is just the labelled ports.
         assert!(c.starter.root.nodes.iter().all(|n| n.kind.is_port()));
@@ -652,7 +659,17 @@ fn load_with(edit: impl Fn(String) -> String) -> Result<DemoCatalog, String> {
 #[test]
 fn bad_challenge_entries_are_refused_with_a_message() {
     assert!(load_with(|t| t).is_ok());
-    let cases: [(&str, &str, &str); 8] = [
+    let cases: [(&str, &str, &str); 10] = [
+        (
+            r#""demo": "half_adder""#,
+            r#""demo": "half_adderr""#,
+            "no demo or gallery item \"half_adderr\"",
+        ),
+        (
+            r#""Sum = A XOR B, Carry = A AND B.""#,
+            r#""  ""#,
+            "a hint is empty",
+        ),
         (
             r#""allowed": ["Nand"]"#,
             r#""allowed": ["Nandd"]"#,

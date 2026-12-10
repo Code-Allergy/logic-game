@@ -30,7 +30,7 @@ use crate::ui_style::{caption, card, chunky_button, egui_color, heavy, stroke};
 
 use super::EditorState;
 use super::demo_map::progress::DemoProgress;
-use super::files::{OpenRequest, open_now};
+use super::files::{OpenRequest, open_now, request_open};
 use super::hud::hud_layout;
 
 /// The challenge the open workspace is, and its last check.
@@ -49,6 +49,11 @@ pub struct ActiveChallenge {
     pub folded: bool,
     /// "Start over" was clicked once: the next click confirms.
     confirm_restart: bool,
+    /// How many of the challenge's hints are shown.
+    pub hints_shown: usize,
+    /// "See it built" opened a demo from this challenge: while that demo
+    /// (or another read-only one) is open, a card offers the way back.
+    pub came_from: Option<String>,
 }
 
 impl ActiveChallenge {
@@ -81,10 +86,18 @@ pub fn track_challenge_system(active: Res<ActiveCircuit>, mut challenge: ResMut<
         return;
     }
     let id = challenge_of(&active.name, active.read_only).map(|c| c.id.clone());
+    if challenge.id != id {
+        challenge.hints_shown = 0;
+    }
     if challenge.id != id || challenge.root != Some(active.uuid) {
         challenge.id = id;
         challenge.report = None;
         challenge.confirm_restart = false;
+    }
+    // The way back from "See it built" lasts while demos are open: a
+    // challenge, or a workspace of the player's, ends it.
+    if challenge.id.is_some() || !active.read_only {
+        challenge.came_from = None;
     }
     challenge.root = Some(active.uuid);
     challenge.name = active.name.clone();
@@ -196,6 +209,7 @@ pub fn challenge_card_system(
     let room = layout.left_column_rect(!layout.undo_in_file_card());
     let completed = progress.is_completed(&current.id);
     let (mut check, mut restart, mut fold) = (false, false, false);
+    let (mut hint, mut see_demo) = (false, None);
     egui::Area::new(egui::Id::new("hud_challenge"))
         .fixed_pos(egui::pos2(room.min.x, room.min.y))
         .order(Order::Middle)
@@ -236,6 +250,10 @@ pub fn challenge_card_system(
                     if let Some(rule) = current.parts_rule() {
                         rule_line(ui, &palette, &rule);
                     }
+                    let shown = challenge.hints_shown.min(current.hints.len());
+                    for (i, text) in current.hints[..shown].iter().enumerate() {
+                        hint_line(ui, &palette, i + 1, current.hints.len(), text);
+                    }
                 }
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
@@ -260,6 +278,33 @@ pub fn challenge_card_system(
                         }
                     }
                 });
+                if !challenge.folded {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if let Some(label) = hint_button_label(challenge.hints_shown, current) {
+                            if chunky_button(ui, &palette, label, false)
+                                .on_hover_text("Show one more hint")
+                                .clicked()
+                            {
+                                hint = true;
+                            }
+                        }
+                        if let Some(demo) = current
+                            .demo
+                            .as_deref()
+                            .and_then(|id| demos::catalog().ok()?.get(id))
+                            && chunky_button(ui, &palette, "See it built", false)
+                                .on_hover_text(format!(
+                                    "Open the demo \"{}\"; a button brings you \
+                                     back to your circuit",
+                                    demo.title
+                                ))
+                                .clicked()
+                        {
+                            see_demo = Some(demo);
+                        }
+                    });
+                }
                 if let Some((report, at)) = &challenge.report {
                     result(ui, &palette, current, report, *at != revision.current);
                 }
@@ -268,6 +313,19 @@ pub fn challenge_card_system(
 
     if fold {
         challenge.folded = !challenge.folded;
+    }
+    if hint {
+        challenge.hints_shown = (challenge.hints_shown + 1).min(current.hints.len());
+    }
+    if let Some(demo) = see_demo {
+        challenge.came_from = Some(current.id.clone());
+        request_open(
+            &mut editor,
+            &mut load,
+            &reader.active,
+            &revision,
+            demo_request(demo, current),
+        );
     }
     if restart {
         if challenge.confirm_restart {
@@ -317,6 +375,113 @@ fn record_check(
         warn!("Cannot save the demo map progress: {e}");
     }
     challenge.report = Some((report, revision));
+}
+
+/// The hint button's label: "Hint", then "Another hint"; `None` once
+/// every hint is shown (or the challenge has none).
+pub fn hint_button_label(shown: usize, challenge: &Challenge) -> Option<&'static str> {
+    match shown {
+        n if n >= challenge.hints.len() => None,
+        0 => Some("Hint"),
+        _ => Some("Another hint"),
+    }
+}
+
+/// Opening the demo that shows `challenge` built: read-only, with a
+/// status line that says how to get back.
+pub fn demo_request(demo: &demos::Demo, challenge: &Challenge) -> OpenRequest {
+    OpenRequest::Workspace {
+        name: demo.title.clone(),
+        workspace: Arc::clone(&demo.workspace),
+        read_only: true,
+        unsaved: false,
+        status: Some(format!(
+            "\"{}\", built. \"Back to {}\" brings back your circuit.",
+            demo.title, challenge.title
+        )),
+    }
+}
+
+/// The card that leads back to the challenge "See it built" came from,
+/// while a read-only demo is open.
+#[allow(clippy::too_many_arguments)]
+pub fn back_to_challenge_system(
+    mut contexts: EguiContexts,
+    theme: Res<Theme>,
+    game_state: Res<State<GameState>>,
+    mut challenge: ResMut<ActiveChallenge>,
+    mut editor: ResMut<EditorState>,
+    active: Res<ActiveCircuit>,
+    revision: Res<WorkspaceRevision>,
+    mut load: MessageWriter<LoadWorkspaceEvent>,
+) -> Result {
+    if game_state.get() != &GameState::Simulating || editor.library_open || !active.read_only {
+        return Ok(());
+    }
+    let Some(from) = challenge
+        .came_from
+        .as_deref()
+        .and_then(|id| demos::catalog().ok()?.challenge(id))
+    else {
+        return Ok(());
+    };
+    let ctx = contexts.ctx_mut()?;
+    if !crate::ui_style::workshop_fonts_ready(ctx) {
+        return Ok(());
+    }
+    let palette = theme.palette;
+    let room = hud_layout(ctx).left_column_rect(false);
+    let mut back = false;
+    egui::Area::new(egui::Id::new("hud_back_to_challenge"))
+        .fixed_pos(egui::pos2(room.min.x, room.min.y))
+        .order(Order::Middle)
+        .show(ctx, |ui| {
+            card(&palette).show(ui, |ui| {
+                ui.set_width(room.width() - 24.0);
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.label(caption(&palette, "Seeing it built"));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "This is the demo for \"{}\". The button opens \
+                         your circuit again, as you last saved it.",
+                        from.title
+                    ))
+                    .size(13.0)
+                    .color(egui_color(palette.text_secondary)),
+                );
+                if chunky_button(ui, &palette, &format!("Back to {}", from.title), true).clicked() {
+                    back = true;
+                }
+            });
+        });
+    if back {
+        challenge.came_from = None;
+        request_open(
+            &mut editor,
+            &mut load,
+            &active,
+            &revision,
+            challenge_request(from, false),
+        );
+    }
+    Ok(())
+}
+
+/// A hint shown on the card, numbered.
+fn hint_line(ui: &mut egui::Ui, palette: &Palette, n: usize, of: usize, text: &str) {
+    egui::Frame::new()
+        .fill(egui_color(palette.well))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(caption(palette, &format!("Hint {n} of {of}")));
+            ui.label(
+                egui::RichText::new(text)
+                    .size(13.0)
+                    .color(egui_color(palette.text)),
+            );
+        });
 }
 
 /// "Done": a marigold tick chip.
@@ -575,6 +740,78 @@ mod tests {
         assert_eq!(ws.root.name, c.workspace_name());
         assert_eq!(ws.root.nodes.len(), c.starter.root.nodes.len());
         assert!(!c.check(&ws).passed());
+    }
+
+    #[test]
+    fn hints_come_one_at_a_time_and_the_demo_opens_read_only() {
+        let catalog = demos::catalog().unwrap();
+        let c = catalog.challenge("half_adder").unwrap();
+        assert_eq!(c.hints.len(), 3);
+        assert_eq!(hint_button_label(0, c), Some("Hint"));
+        assert_eq!(hint_button_label(1, c), Some("Another hint"));
+        assert_eq!(hint_button_label(2, c), Some("Another hint"));
+        assert_eq!(hint_button_label(3, c), None, "all shown");
+
+        let demo = catalog.get(c.demo.as_deref().unwrap()).unwrap();
+        let OpenRequest::Workspace {
+            name,
+            read_only,
+            unsaved,
+            status,
+            ..
+        } = demo_request(demo, c)
+        else {
+            panic!("a workspace request");
+        };
+        assert_eq!(name, demo.title);
+        assert!(read_only && !unsaved);
+        let status = status.unwrap();
+        assert!(status.contains(&format!("Back to {}", c.title)), "{status}");
+    }
+
+    /// The hints start over with each challenge, and the way back from
+    /// "See it built" lasts while demos are open.
+    #[test]
+    fn tracking_resets_hints_and_keeps_the_way_back_over_demos() {
+        use bevy::ecs::system::RunSystemOnce;
+        let catalog = demos::catalog().unwrap();
+        let c = catalog.challenge("half_adder").unwrap();
+        let mut app = App::new();
+        app.init_resource::<ActiveChallenge>();
+        let open = |app: &mut App, name: &str, read_only: bool| {
+            app.insert_resource(ActiveCircuit {
+                uuid: Uuid::new_v4(),
+                name: name.into(),
+                read_only,
+            });
+            app.world_mut()
+                .run_system_once(track_challenge_system)
+                .unwrap();
+        };
+        let state = |app: &mut App| {
+            let ch = app.world().resource::<ActiveChallenge>();
+            (ch.id.clone(), ch.hints_shown, ch.came_from.clone())
+        };
+        open(&mut app, &c.workspace_name(), false);
+        assert_eq!(state(&mut app), (Some(c.id.clone()), 0, None));
+        {
+            let mut ch = app.world_mut().resource_mut::<ActiveChallenge>();
+            ch.hints_shown = 2;
+            ch.came_from = Some(c.id.clone());
+        }
+        // "See it built": the demo is read-only; the way back stays, also
+        // over another demo.
+        open(&mut app, "Half adder", true);
+        assert_eq!(state(&mut app), (None, 0, Some(c.id.clone())));
+        open(&mut app, "Full adder", true);
+        assert_eq!(state(&mut app).2, Some(c.id.clone()));
+        // Back on the challenge: no way back needed, hints from the top.
+        open(&mut app, &c.workspace_name(), false);
+        assert_eq!(state(&mut app), (Some(c.id.clone()), 0, None));
+        // A workspace of the player's ends it too.
+        app.world_mut().resource_mut::<ActiveChallenge>().came_from = Some(c.id.clone());
+        open(&mut app, "my circuit", false);
+        assert_eq!(state(&mut app).2, None);
     }
 
     /// A check says how it went, and only the player's check does: the

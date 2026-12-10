@@ -237,7 +237,13 @@ impl Plugin for EditorPlugin {
             )
             .add_plugins(romload::RomLoadPlugin)
             .add_systems(Update, challenge::track_challenge_system)
-            .add_systems(EguiPrimaryContextPass, challenge::challenge_card_system)
+            .add_systems(
+                EguiPrimaryContextPass,
+                (
+                    challenge::challenge_card_system,
+                    challenge::back_to_challenge_system,
+                ),
+            )
             .add_systems(Update, stats::stats_compute_system)
             .add_systems(
                 EguiPrimaryContextPass,

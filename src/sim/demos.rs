@@ -361,6 +361,7 @@ impl DemoCatalog {
         }
         challenges::load(&mut catalog, manifest.challenges, &read)?;
         catalog.load_gallery(read_gallery)?;
+        challenges::check_demo_links(&catalog)?;
         Ok(catalog)
     }
 
