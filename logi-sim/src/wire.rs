@@ -28,8 +28,11 @@ use crate::stream::{
     DEFAULT_RING_RECORDS, Recording, SharedRecording, StreamMsg, StreamProbe, StreamRing,
 };
 
+mod words;
+pub use words::MemWords;
+
 /// The wire format's version: bump it when a message changes.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Identifies the simulator sources this build was made from (a hash of
 /// `logi-sim/src`, taken by its build script). The page and the worker are
@@ -124,7 +127,7 @@ pub enum MemUpdate {
     Absent,
     /// The same contents as in the last frame that carried them.
     Unchanged,
-    Data(Vec<u64>),
+    Data(MemWords),
 }
 
 /// The recorded waves in a frame.
@@ -279,7 +282,7 @@ impl FrameReceiver {
             .map(|(i, m)| match m {
                 MemUpdate::Absent => None,
                 MemUpdate::Unchanged => old.get(i).cloned().flatten(),
-                MemUpdate::Data(d) => Some(Arc::<[u64]>::from(d)),
+                MemUpdate::Data(d) => Some(d.0),
             })
             .collect();
         seq
@@ -760,7 +763,7 @@ impl SimHost {
                 None => MemUpdate::Absent,
                 Some(a) => match self.sent_mems.get(i) {
                     Some(Some(sent)) if Arc::ptr_eq(sent, a) => MemUpdate::Unchanged,
-                    _ => MemUpdate::Data(a.to_vec()),
+                    _ => MemUpdate::Data(MemWords(Arc::clone(a))),
                 },
             });
             let mems: Vec<MemUpdate> = mems.collect();
@@ -1036,12 +1039,15 @@ mod tests {
         };
         rx.accept(f(
             1,
-            vec![MemUpdate::Data(vec![1, 2, 3]), MemUpdate::Absent],
+            vec![MemUpdate::Data(vec![1, 2, 3].into()), MemUpdate::Absent],
         ));
         let first = rx.frame().mems[0].clone().unwrap();
         rx.accept(f(2, vec![MemUpdate::Unchanged, MemUpdate::Absent]));
         assert!(Arc::ptr_eq(&first, rx.frame().mems[0].as_ref().unwrap()));
-        rx.accept(f(3, vec![MemUpdate::Data(vec![4]), MemUpdate::Absent]));
+        rx.accept(f(
+            3,
+            vec![MemUpdate::Data(vec![4].into()), MemUpdate::Absent],
+        ));
         assert!(!Arc::ptr_eq(&first, rx.frame().mems[0].as_ref().unwrap()));
         assert!(rx.frame().mems[1].is_none());
     }

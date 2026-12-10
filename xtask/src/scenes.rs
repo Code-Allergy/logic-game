@@ -334,7 +334,36 @@ fn link_roms(from: &Path, to: &Path) -> Result<(), String> {
         if let Some(d) = dst.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
-        std::os::unix::fs::symlink(&src, &dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+        link_dir(&src, &dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    }
+    Ok(())
+}
+
+/// `dst` as a link to the directory `src`. Windows makes a directory
+/// symlink only with Developer Mode or as an administrator; without one the
+/// ROMs are copied (a few megabytes).
+fn link_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(src, dst);
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_dir(src, dst).is_ok() {
+        return Ok(());
+    }
+    #[cfg(not(unix))]
+    copy_dir(src, dst)
+}
+
+#[cfg(not(unix))]
+fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+        }
     }
     Ok(())
 }

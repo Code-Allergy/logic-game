@@ -7,6 +7,13 @@
 //! `page`). With `&watch=1` it also traces the first signal it finds (the
 //! waveform viewer's recording) and publishes `waveChanges`, the number of
 //! value changes recorded. Without the parameter nothing happens.
+//!
+//! A console with an empty cartridge slot (the built-in NES ships so) is
+//! refused rather than run empty: the page publishes `window.__gq =
+//! { error }` instead. A script puts a game in first by setting
+//! `window.__gqBenchRom` (a `Uint8Array` of an iNES file, e.g. nestest)
+//! before the page's scripts run; it goes into the workspace's cartridge
+//! as the editor would insert it.
 
 use std::sync::Arc;
 
@@ -25,6 +32,28 @@ fn wants_watch() -> bool {
         .is_some_and(|q| q.contains("watch=1"))
 }
 
+/// The iNES image a script handed the page for the bench workspace's
+/// cartridge (`window.__gqBenchRom`), if any.
+fn bench_rom() -> Option<Vec<u8>> {
+    let window: JsValue = web_sys::window()?.into();
+    let value = Reflect::get(&window, &"__gqBenchRom".into()).ok()?;
+    (!value.is_undefined() && !value.is_null()).then(|| js_sys::Uint8Array::new(&value).to_vec())
+}
+
+/// The workspace `name` with the handed ROM inserted (if one was handed),
+/// or why it cannot be benchmarked (an empty or refused cartridge).
+fn bench_workspace(
+    mut ws: crate::sim::WorkspaceDocument,
+) -> Result<crate::sim::WorkspaceDocument, String> {
+    if let Some(rom) = bench_rom() {
+        let summary =
+            crate::editor::cartridge::insert_into_workspace(&mut ws, &rom, "__gqBenchRom")?;
+        info!("bench: {summary}");
+    }
+    crate::editor::romload::refuse_empty_cartridge(&ws)?;
+    Ok(ws)
+}
+
 fn bench_name() -> Option<String> {
     let search = web_sys::window()?.location().search().ok()?;
     search
@@ -37,6 +66,7 @@ fn bench_name() -> Option<String> {
 #[allow(clippy::too_many_arguments)]
 pub fn web_bench_system(
     mut done: Local<bool>,
+    mut refused: Local<bool>,
     mut frames: Local<u64>,
     state: Res<State<GameState>>,
     mut next: ResMut<NextState<GameState>>,
@@ -47,14 +77,27 @@ pub fn web_bench_system(
     gates: Query<(&GateIdentity, &GateProbes)>,
 ) {
     let Some(name) = bench_name() else { return };
+    if *refused {
+        return;
+    }
     *frames += 1;
     if !*done {
         if *state.get() != GameState::Simulating {
             next.set(GameState::Simulating);
             return;
         }
-        match read_workspace(&name) {
-            Ok(ws) => {
+        match read_workspace(&name).map(bench_workspace) {
+            Ok(Err(why)) => {
+                error!("bench workspace {name}: {why}");
+                let gq = js_sys::Object::new();
+                let _ = Reflect::set(&gq, &"error".into(), &format!("{name}: {why}").into());
+                if let Some(w) = web_sys::window() {
+                    let _ = Reflect::set(&w, &"__gq".into(), &gq);
+                }
+                *refused = true;
+                return;
+            }
+            Ok(Ok(ws)) => {
                 load.write(LoadWorkspaceEvent {
                     name: name.clone(),
                     workspace: Arc::new(ws),

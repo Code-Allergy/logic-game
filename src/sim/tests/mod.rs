@@ -1,6 +1,7 @@
 //! Integration tests for the ECS → `Design` → v2 engine path, run in a
 //! headless `App` with [`SimulationRuntimePlugin`].
 
+mod autosave;
 mod canvas_input;
 mod challenges;
 mod chips;
@@ -11,6 +12,7 @@ pub mod geometry_tests;
 mod history;
 mod instance_views;
 mod keybind;
+mod motion;
 mod romload;
 mod routing;
 mod rtl;

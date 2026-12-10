@@ -704,7 +704,7 @@ The NES console of `nes/` has one Speaker, `speaker` at its root, `w` 16,
 Level mode, unsigned, `clock` 5 369 318 (one tick is one PPU dot), fed by
 the APU's mixer (`apu/mix`, `nes/rtl/apu_ref.v`, `docs/console-audio-plan.md`,
 "NES (2A03 APU)"). The APU has the two pulse channels, the triangle and the
-noise channel (the DMC is stage C); the mixer is the hardware's non-linear one as two lookup tables,
+noise channel and the DMC (sample fetches steal CPU cycles through the DMA unit, stage C); the mixer is the hardware's non-linear one as two lookup tables,
 scaled so that all five channels together stay under 64 000. The mix is a
 register written in the CPU cycle after a pulse changed, so the speaker logs
 a step of the sound only when the sound changes (ten thousand events a
@@ -804,7 +804,9 @@ checks both: the queue at a refill with and without the early refill, and
 the cursor against a suspended clock.
 
 Measured with `scripts/web-audio-underruns.js` (headless Chromium, software
-rendering; a late buffer is one scheduled behind the context clock):
+rendering; a late buffer is one scheduled behind the context clock; the
+NES scenarios hand the page nestest for the NES's empty cartridge, from
+`nes/roms`: `sh nes/tests/fetch_roms.sh other`):
 
 | Case | before | after (`early` 1.0) |
 | --- | --- | --- |
