@@ -33,7 +33,7 @@ from apu_check import Mcp  # noqa: E402
 STEPS = [
     ("edit", "cells.json"), ("edit", "probes.json"), ("import", "cpu6502_ref.v", "build"),
     ("edit", "alu.json"), ("edit", "cpu.json"), ("edit", "tb.json"), ("edit", "video.json"),
-    ("import", "ppu_ref.v", "rtl"), ("import", "mmc3_ref.v", "rtl"), ("import", "oam_dma_ref.v", "rtl"),
+    ("import", "ppu_ref.v", "rtl"), ("import", "mmc3_ref.v", "rtl"), ("import", "dma_ref.v", "rtl"),
     ("import", "apu_ref.v", "rtl"), ("edit", "console.json"),
 ]
 
@@ -48,7 +48,8 @@ def main():
         with open(os.path.join(ROOT, "nes/build/apu_patch.json"), "w") as f:
             subprocess.run([sys.executable, os.path.join(HERE, "console.py"), "--apu-patch"], check=True, stdout=f)
         print(srv.call("workspace", {"action": "open", "name": "nes"}))
-        print(srv.call("import_rtl", {"file": "nes/rtl/apu_ref.v", "into": "open", "top": "apu_ref"}).splitlines()[-1])
+        for rtl in ("dma_ref", "apu_ref"):
+            print(srv.call("import_rtl", {"file": f"nes/rtl/{rtl}.v", "into": "open", "top": rtl}).splitlines()[-1])
         print(srv.call("edit", {"file": "nes/build/apu_patch.json"}).splitlines()[0])
         print(srv.call("workspace", {"action": "save"}))
         return
