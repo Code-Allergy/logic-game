@@ -69,3 +69,23 @@ words as varints) 1.2%, `postMessage` 0.3%, `EngineCore::publish` 0.3%,
 `SimHost::run_batch` 0.2% at 34 frames a second. The page decodes it in
 about 0.4 ms a frame (postcard's `Vec<u64>` visitor, `FrameReceiver::accept`)
 and rasterizes the screen in about 0.25 ms.
+
+### What changed from it
+
+Measured interleaved against unchanged `dev/sim-v2` on the same machine
+(medians, ranges in brackets):
+
+| change | before | after |
+|---|---|---|
+| wire: a memory as bytes of its narrowest width (`wire::MemWords`, protocol 4) | worker frame path 0.88 ms [0.80-0.95], page decode 0.35 ms [0.33-0.36] a frame | 0.56 ms [0.47-0.58], 0.09 ms [0.086-0.095] |
+| `screen::rasterize` a row at a time from a fixed table | 45.5 µs natively, 0.19 ms [0.17-0.21] on the page | 19 µs, 0.10 ms [0.08-0.14] |
+
+Tried and dropped: in `Sim::keyed_ticks_native`, carrying the settled
+body's functions into the next commit and looking up each phase's run
+from a table built before the loop. The game path ran at 9.39 M ticks/s
+[8.73-9.63] against 9.50 M [9.35-9.64] unchanged (5 rounds of
+`console_profile` unlimited, second half). The loop's samples sit on the
+returns from generated code and on the spec table's hit bookkeeping, so
+moving work out of the loop doesn't save anything. Fewer calls per tick
+would need a code generation change (keyed supersteps, measured before
+and not built: see `sim/spec.rs`).
