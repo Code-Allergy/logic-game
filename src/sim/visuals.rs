@@ -540,7 +540,7 @@ fn build_tile(
                 Text2d::new(""),
                 art.fonts.mono(font_size),
                 TextColor(Color::WHITE),
-                Tone(if readout { Paint::On } else { Paint::Text }),
+                Tone(if readout { Paint::Readout } else { Paint::Text }),
                 Transform::from_xyz(0.0, 0.0, 0.5),
                 TextBase(font_size),
                 DisplayedValue::default(),

@@ -172,6 +172,8 @@ pub enum Paint {
     Io,
     Fault,
     Screen,
+    /// Values on a readout's screen.
+    Readout,
     Halo,
     /// The bench, for the gap a wire cuts in the one it passes over.
     Bench,
@@ -180,7 +182,7 @@ pub enum Paint {
 }
 
 impl Paint {
-    pub const ALL: [Paint; 22] = [
+    pub const ALL: [Paint; 23] = [
         Paint::Ink,
         Paint::Tile,
         Paint::Logic,
@@ -200,6 +202,7 @@ impl Paint {
         Paint::Io,
         Paint::Fault,
         Paint::Screen,
+        Paint::Readout,
         Paint::Halo,
         Paint::Bench,
         Paint::FaultText,
@@ -226,6 +229,7 @@ impl Paint {
             Paint::Io => p.io,
             Paint::Fault => p.fault,
             Paint::Screen => p.screen,
+            Paint::Readout => p.readout,
             Paint::Halo => p.halo,
             Paint::Bench => p.bench,
             Paint::FaultText => p.fault_text,
@@ -1197,7 +1201,9 @@ mod tests {
         for paint in Paint::ALL {
             assert_eq!(
                 paint.color(&Palette::DAY) == paint.color(&Palette::NIGHT),
-                paint == Paint::On,
+                // Marigold is the same day and night, on wires and on
+                // readout screens.
+                matches!(paint, Paint::On | Paint::Readout),
                 "{paint:?}"
             );
         }

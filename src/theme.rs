@@ -88,6 +88,9 @@ pub struct Palette {
     pub fault_text: Color,
     /// The dark screen set into readouts.
     pub screen: Color,
+    /// Values on that screen (numeric outputs and displays): `on`, or a
+    /// lighter shade of it where `on` does not read on the screen.
+    pub readout: Color,
     /// Buttons and inputs inside panels.
     pub raised: Color,
     pub hover: Color,
@@ -154,6 +157,7 @@ impl Palette {
         fault: hex(0xE5484D),
         fault_text: hex(0xC9353A),
         screen: hex(0x263046),
+        readout: hex(0xFFB627),
         raised: hex(0xFFFFFF),
         hover: hex(0xF3F6FA),
         divider: hex(0xE1E6EE),
@@ -193,6 +197,7 @@ impl Palette {
         fault: hex(0xFF6B6B),
         fault_text: hex(0xFF8A8A),
         screen: hex(0x0B0F1A),
+        readout: hex(0xFFB627),
         raised: hex(0x36405A),
         hover: hex(0x404B66),
         divider: hex(0x3C4762),
@@ -232,6 +237,7 @@ impl Palette {
         fault: hex(0xE03131),
         fault_text: hex(0xC92A2A),
         screen: hex(0x1D1B2E),
+        readout: hex(0xFFD23F),
         raised: hex(0xFFFFFF),
         hover: hex(0xFFF1C2),
         divider: hex(0xECE4D0),
@@ -271,6 +277,7 @@ impl Palette {
         fault: hex(0xFA5252),
         fault_text: hex(0xC92A2A),
         screen: hex(0x2B2A4C),
+        readout: hex(0xFF8CC6),
         raised: hex(0xFFFFFF),
         hover: hex(0xF1EDFF),
         divider: hex(0xE3E6F5),
@@ -309,6 +316,7 @@ impl Palette {
         fault: hex(0xFF6B5E),
         fault_text: hex(0xFF6B5E),
         screen: hex(0x050909),
+        readout: hex(0x8EF0A0),
         raised: hex(0x1A2426),
         hover: hex(0x222E30),
         divider: hex(0x5F6F58),
@@ -347,6 +355,7 @@ impl Palette {
         fault: hex(0xB23A2B),
         fault_text: hex(0xB23A2B),
         screen: hex(0x3B2F22),
+        readout: hex(0xF08A57),
         raised: hex(0xFBF6EC),
         hover: hex(0xF4EAD6),
         divider: hex(0xD6C6A8),
@@ -386,6 +395,7 @@ impl Palette {
         fault: hex(0xC92A2A),
         fault_text: hex(0xC92A2A),
         screen: hex(0x4D4763),
+        readout: hex(0xFAB005),
         raised: hex(0xFFFFFF),
         hover: hex(0xF1EDF7),
         divider: hex(0xE6E0F0),
@@ -408,6 +418,7 @@ impl Palette {
             Palette {
                 on: hex(0xFFB627),
                 on_ink: hex(0x1A2030),
+                readout: hex(0xFFB627),
                 off: hex(0x4A556C),
                 bus: hex(0x6CB4FF),
                 bus_zero: hex(0x2A3F5C),
@@ -420,6 +431,7 @@ impl Palette {
             Palette {
                 on: hex(0xF5A000),
                 on_ink: hex(0x1D1B2E),
+                readout: hex(0xFFB627),
                 off: hex(0x3E4558),
                 bus: hex(0x2B6CC4),
                 bus_zero: hex(0xD6E6F5),
@@ -1000,6 +1012,20 @@ mod tests {
             for surface in [p.well, p.logic] {
                 let ratio = contrast(p.text, surface);
                 assert!(ratio >= 3.0, "{id:?}: {ratio:.2}");
+            }
+        }
+    }
+
+    /// Values on readout screens (13 px outputs, displays) read at 4.5:1
+    /// in every theme, with its own signal colours and the colour-blind
+    /// set.
+    #[test]
+    fn readouts_read_on_their_screens() {
+        for id in ThemeId::ALL {
+            for signals in [SignalColors::Standard, SignalColors::ColourBlindSafe] {
+                let p = Theme::themed(id, signals).palette;
+                let ratio = contrast(p.readout, p.screen);
+                assert!(ratio >= 4.5, "{id:?} {signals:?}: {ratio:.2}");
             }
         }
     }
