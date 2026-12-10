@@ -526,6 +526,10 @@ fn define_superstep(
     let mut super_bytes = 0usize;
     let st = superstep::stream(bodies, s);
     let plan = superstep::plan(p, bodies, &st, s.live_end);
+    #[cfg(not(target_arch = "wasm32"))]
+    if tune::get().run_stats {
+        superstep::run_stats(p, bodies, &st, &plan, s.ticks);
+    }
     let mut skip_base = Vec::with_capacity(bodies.len());
     let mut skip_len = 0;
     for b in bodies {
