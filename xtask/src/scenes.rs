@@ -168,11 +168,15 @@ fn compare(args: &[String]) -> Result<ExitCode, String> {
 
 /// Copy the runner and the catalog of `from` into the checkout `to`, so
 /// that both sides of an A/B run the same harness (the code under test is
-/// each checkout's own).
+/// each checkout's own). The runner is a module of the game crate
+/// (`src/workbench/scenes`); a checkout from before it was there gets the
+/// module declared (in `src/workbench/mod.rs`, or as an inline `workbench`
+/// module of `src/lib.rs` when it has no workbench).
 fn overlay(from: &Path, to: &Path) -> Result<(), String> {
+    let had_workbench = to.join("src/workbench/mod.rs").exists();
     for rel in [
+        "src/workbench/scenes",
         "perf/Cargo.toml",
-        "perf/src/scenes",
         "perf/src/bin/scenes.rs",
         "perf/src/lib.rs",
         "perf/scenes",
@@ -189,6 +193,28 @@ fn overlay(from: &Path, to: &Path) -> Result<(), String> {
         } else {
             std::fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
         }
+    }
+    let declare = |file: &Path, has: &str, add: &str| -> Result<(), String> {
+        let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        if !text.contains(has) {
+            std::fs::write(file, format!("{text}\n{add}\n"))
+                .map_err(|e| format!("{}: {e}", file.display()))?;
+        }
+        Ok(())
+    };
+    let gate = "#[cfg(not(target_arch = \"wasm32\"))]";
+    if had_workbench {
+        declare(
+            &to.join("src/workbench/mod.rs"),
+            "pub mod scenes;",
+            &format!("{gate}\npub mod scenes;"),
+        )?;
+    } else {
+        declare(
+            &to.join("src/lib.rs"),
+            "pub mod workbench",
+            &format!("pub mod workbench {{\n    {gate}\n    pub mod scenes;\n}}"),
+        )?;
     }
     // The workspace keeps `perf` as a member: nothing else to register.
     Ok(())

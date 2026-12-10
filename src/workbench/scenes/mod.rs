@@ -1,7 +1,15 @@
 //! The scene catalog and its runner (docs/performance.md, "Scenes"): many
 //! situations, each a small declarative entry in `perf/scenes/*.json`,
 //! measured in one process so that designs and compiled programs are shared.
+//! One runner for both front ends: `gatequest bench` and the perf crate's
+//! `scenes` program, which `cargo xtask perf scenes` builds and drives.
 //!
+//! It reaches the rest of the crate only through paths that also exist in
+//! revisions from before it moved here (`crate::sim`, `crate::mcp::{memfile,
+//! suite}`), so that `cargo xtask perf scenes ab` can copy it into an older
+//! checkout and measure that checkout with the same harness.
+//!
+//! - [`cli`]: the commands (`list`, `run`, `compare`, `merge`, ...);
 //! - [`spec`]: the scene format and the catalog reader;
 //! - [`model`]: designs, ROM images and compiled programs, shared in a [`model::Ctx`];
 //! - [`stress`]: generated stress designs;
@@ -9,6 +17,7 @@
 //! - [`stats`]: medians, noise and the comparison of two runs;
 //! - [`report`]: the table, the JSON result file and the diff.
 
+pub mod cli;
 pub mod measure;
 pub mod model;
 pub mod report;
@@ -36,11 +45,9 @@ fn fold_round(slot: &mut SceneResult, new: SceneResult, round: usize) {
     }
 }
 
-/// The repository this crate was built in.
+/// The repository this crate was built in (the game crate is its root).
 pub fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
 /// The catalog directory of `root`.

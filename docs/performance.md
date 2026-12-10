@@ -39,7 +39,8 @@ perf/                       crate `perf`: shared fixtures + app-side suites
   benches/frame.rs          suite "frame": headless frame time
   metrics/                  crate `perf-metrics`: deterministic metrics (for perf check)
   baseline.json             the checked-in baseline
-perf/scenes/*.json          the scene catalog; perf/src/scenes/ + src/bin/scenes.rs: its runner
+perf/scenes/*.json          the scene catalog; its runner is src/workbench/scenes/ in the game crate
+                            (perf/src/bin/scenes.rs and `gatequest bench` are its front ends)
 perf/roms.sh                fetches / builds the ROMs the console scenes load
 xtask/                      crate `xtask`: the `perf` commands
 examples/cpu_bench.rs       one-shot CPU report (also a profiling target)
@@ -161,6 +162,12 @@ cargo xtask perf scenes ab origin/dev/sim-v2             # A/B of the working tr
 cargo xtask perf scenes compare <base> [<head>]          # two stored results
 ```
 
+The runner is one module of the game crate (`src/workbench/scenes/`), with
+two front ends: the perf crate's `scenes` program, which the `xtask`
+commands build and drive, and `gatequest bench` (`docs/cli.md`), which takes
+the same arguments (`gatequest bench --filter 'nes.*'`, `gatequest bench
+compare a.json b.json`) and writes the same result file.
+
 Output, one line per scene: the **median** of the repetitions, the
 **noise** (half the min-to-max range as a share of the median) and the
 range. Ticks scenes report ticks/s (higher is better); the compile, edit,
@@ -182,7 +189,7 @@ Beside the headline the JSON keeps every repetition and extras: setup time
 | `editor.json` | 15 | compile after an edit (full, and with the function-match cache kept: the incremental path), `design_of`, the circuit statistics (`analyze`), waveform recording at 0/1/16 watched nets, first-frame latency |
 | `web.json` | 3 | the browser path (`cargo xtask perf scenes web`, below) |
 
-Generated stress designs (`perf/src/scenes/stress.rs`): `chain` (a deep
+Generated stress designs (`src/workbench/scenes/stress.rs`): `chain` (a deep
 combinational path: dependent add/xor stages), `bus` (64-bit words split to
 bits, mixed, collected: the bus expand/collect of RTL), `wide` (many
 parallel word accumulators), `regs` (thousands of registers on one enable:
@@ -231,7 +238,11 @@ repetitions; the repetitions of all rounds are merged per side and compared
 as above. The runner and the catalog of the head are copied into the base
 checkout (`--no-overlay` keeps the base's own), so a revision from before
 the catalog exists can be measured with the same harness; the code under
-test is each checkout's own.
+test is each checkout's own. The runner reaches the game crate only
+through `crate::sim` and `crate::mcp::{memfile, suite}`, which older
+revisions have too, and the overlay declares its module in the base
+(`src/workbench/mod.rs`, or an inline `workbench` module in `src/lib.rs`
+before there was one).
 
 ### Where results are kept
 

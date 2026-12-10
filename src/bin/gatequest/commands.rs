@@ -21,7 +21,8 @@ commands:
   run <workspace> [--circuit c] [--rom file] [--ticks N | --frames N] [--set in=v ...]
       [--off pass,..] [--screen out.png] [--audio out.wav] [--jit | --interp]
   test <workspace> [--circuit c] [--name t]
-  bench [scene ...] [--ab <other gatequest>] [--rounds N] [--tag t] [--tier quick|full] [--catalog dir]
+  bench [run|list|compare|merge|calibrate] [--tier quick|full] [--filter F] [--reps N]
+      [--rounds N] [--out file] [--ab <other gatequest>]   (the scene runner; docs/performance.md)
   suite nes|gb [--filter P,..] [--workspace w] [--jit] [--jobs N]
   script <workspace> <batch.json> [--dry-run] [--save] [--out file]   (also: edit)
   info <workspace> [--circuit c]
@@ -48,8 +49,7 @@ pub fn main() -> ExitCode {
     let result = match command.as_str() {
         "run" => run(rest),
         "test" => test(rest),
-        "bench" => crate::bench::bench(rest, json),
-        "bench-sample" => return crate::bench::sample_main(rest),
+        "bench" => return crate::bench::main(rest, json),
         "suite" => suite_cmd(rest),
         "script" | "edit" => script(rest),
         "info" => info(rest),
