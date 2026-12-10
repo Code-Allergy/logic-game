@@ -79,7 +79,7 @@ pub fn name_of(test: &Value) -> &str {
     test.get("name").and_then(Value::as_str).unwrap_or("?")
 }
 
-pub(super) fn ports(doc: &CircuitDocument) -> (Vec<Port>, Vec<Port>) {
+pub(crate) fn ports(doc: &CircuitDocument) -> (Vec<Port>, Vec<Port>) {
     let (ins, outs) = doc.interface();
     let port = |n: &&crate::sim::DocNode| Port {
         name: n.label.clone().unwrap_or_default(),
@@ -92,7 +92,7 @@ pub(super) fn ports(doc: &CircuitDocument) -> (Vec<Port>, Vec<Port>) {
 }
 
 /// The workspace with the circuit at `place` as its root.
-pub(super) fn rooted(ws: &WorkspaceDocument, place: Place) -> WorkspaceDocument {
+pub(crate) fn rooted(ws: &WorkspaceDocument, place: Place) -> WorkspaceDocument {
     let mut ws = ws.clone();
     if let Place::Definition(_) = place {
         ws.root = circuit_at(&ws, place).clone();
@@ -107,7 +107,7 @@ fn fresh_sim(ws: &WorkspaceDocument) -> Result<Sim, String> {
 }
 
 /// How random inputs are drawn when two simulations are compared.
-pub(super) struct Sampling {
+pub(crate) struct Sampling {
     pub samples: u64,
     pub seed: u64,
     /// Ticks each set of inputs is held for.
@@ -115,7 +115,7 @@ pub(super) struct Sampling {
 }
 
 /// The `samples`, `seed` and `hold` fields of a test body.
-pub(super) fn sampling(body: &Map<String, Value>) -> Result<Sampling, String> {
+pub(crate) fn sampling(body: &Map<String, Value>) -> Result<Sampling, String> {
     let number = |key: &str, default: u64| match body.get(key) {
         None => Ok(default),
         Some(v) => v
@@ -238,7 +238,7 @@ fn mask(w: u8) -> u64 {
 /// differs. `labels` say what each simulation is in the message
 /// (`Sum: this chip gives 3, "add_ref" gives 4`). Both have the ports
 /// `inputs` and `outputs`, by name.
-pub(super) fn compare(
+pub(crate) fn compare(
     a: &mut Sim,
     b: &mut Sim,
     inputs: &[Port],
