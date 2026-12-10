@@ -399,7 +399,7 @@ fn main() -> Result<(), String> {
             #[cfg(not(feature = "jit"))]
             let code = String::new();
             let jit_note = if jit_on {
-                format!(", JIT compiled in {built:.2} s{code}")
+                format!(", JIT compiled in {:.1} ms{code}", built * 1e3)
             } else {
                 String::new()
             };
