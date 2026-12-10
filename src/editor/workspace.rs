@@ -965,7 +965,8 @@ pub fn exit_save_plan(
 /// Workspaces built into the web build: listed and opened like saved ones,
 /// read-only underneath (saving one keeps the player's copy, which hides
 /// it until deleted; see [`WorkspaceStore::in_browser`]). The NES is the
-/// committed `nes` workspace, with nestest in its NROM cartridge; the Game
+/// committed `nes` workspace, its cartridges empty (the player inserts a
+/// game; see `romload::empty_cartridge_notice_system`); the Game
 /// Boy the committed `gb` workspace, with Libbet in its slot; `riscv` is
 /// the RISC-V computer (`riscv/README.md`), with a game in its ROM.
 #[cfg(target_arch = "wasm32")]
@@ -1002,9 +1003,9 @@ pub fn builtin_workspaces_dir() -> Option<PathBuf> {
 
 /// The console workspaces a native release ships as built-ins (staged
 /// from `<name>/workspace` by `scripts/stage-release.sh`; see
-/// `THIRD-PARTY.txt`). The `nes` workspace is web-only for now: the
-/// licence of the test ROM in its cartridge is not confirmed.
-pub const NATIVE_BUILTINS: [&str; 2] = ["gb", "riscv"];
+/// `THIRD-PARTY.txt`): the NES (cartridges empty), the Game Boy (Libbet
+/// in its slot) and the RISC-V computer.
+pub const NATIVE_BUILTINS: [&str; 3] = ["nes", "gb", "riscv"];
 
 /// The player's saved workspace names (see [`WorkspaceStore::player`]).
 pub fn load_saved_workspace_names() -> io::Result<Vec<String>> {

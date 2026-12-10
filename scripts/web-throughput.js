@@ -1,10 +1,11 @@
 // Simulation throughput of the real web app in headless Chromium: the
-// game opens a built-in workspace (`?bench=nes`, nestest in its cartridge),
+// game opens a built-in workspace (`?bench=gb`: Libbet in its cartridge;
+// the built-in NES ships with an empty cartridge, which the page refuses),
 // runs it unlimited, and the script samples the tick counter the page
 // publishes (`window.__gq`, src/sim/webbench.rs).
 //
 //   node scripts/web-throughput.js <dist dir> [--mode worker|main] [--seconds 20]
-//        [--warm 8] [--bench nes] [--runs 3] [--viewport 1280x720] [--watch]
+//        [--warm 8] [--bench gb] [--runs 3] [--viewport 1280x720] [--watch]
 //
 // Headless Chromium has no GPU: the page renders in software, so its frame
 // rate (printed with every result) is far below a real machine's, and a
@@ -28,7 +29,7 @@ const opt = (name, dflt) => {
 const mode = opt('mode', 'worker');
 const seconds = +opt('seconds', 20);
 const warm = +opt('warm', 8);
-const bench = opt('bench', 'nes');
+const bench = opt('bench', 'gb');
 const runs = +opt('runs', 3);
 const watch = args.includes('--watch');
 const [vw, vh] = opt('viewport', '1280x720').split('x').map(Number);
@@ -66,7 +67,12 @@ server.listen(0, async () => {
     });
     const q = `?bench=${bench}` + (mode === 'main' ? '&sim=main' : '') + (watch ? '&watch=1' : '');
     await page.goto(`http://127.0.0.1:${port}/${q}`);
-    await page.waitForFunction(() => window.__gq && window.__gq.tick > 0, null, { timeout: 120000 }).catch(() => {});
+    await page.waitForFunction(() => window.__gq && (window.__gq.tick > 0 || window.__gq.error), null, { timeout: 120000 }).catch(() => {});
+    const refused = await page.evaluate(() => window.__gq && window.__gq.error);
+    if (refused) {
+      console.error(`refused: ${refused}`);
+      process.exit(1);
+    }
     await page.waitForTimeout(warm * 1000);
     await page.evaluate(() => { window.__raf = []; });
     const samples = [];

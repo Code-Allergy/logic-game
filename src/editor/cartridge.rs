@@ -158,6 +158,14 @@ impl Console {
             .map(|(m, _)| *m)
     }
 
+    /// Whether the plugged-in cartridge holds no ROM (or there is none):
+    /// the committed workspace ships so, and the player inserts a game.
+    pub fn is_empty(&self, library: &CircuitLibrary) -> bool {
+        library.get(self.plugged).is_none_or(|doc| {
+            !matches!(node(doc, "prg_rom"), Some(GateKind::Rom { contents, .. }) if !contents.is_empty())
+        })
+    }
+
     /// A line for the player: which cartridge is in, and how much ROM it
     /// holds.
     pub fn describe(&self, library: &CircuitLibrary) -> String {
@@ -298,6 +306,47 @@ fn words(bytes: &[u8]) -> Vec<u64> {
     bytes.iter().map(|&b| u64::from(b)).collect()
 }
 
+/// Insert the iNES image `bytes` (a file called `name`) into the NES
+/// console of the document `ws`, as the editor does for the open
+/// workspace (for tools and benchmarks that start from the committed
+/// workspace, whose cartridges are empty). Returns the insertion's
+/// summary. A ROM that needs the root input `vertical` set (vertical
+/// mirroring) is refused: a document does not hold input values.
+pub fn insert_into_workspace(
+    ws: &mut crate::sim::WorkspaceDocument,
+    bytes: &[u8],
+    name: &str,
+) -> Result<String, String> {
+    let library = CircuitLibrary {
+        definitions: ws.definitions.clone(),
+    };
+    let console = find_console(
+        ws.root
+            .nodes
+            .iter()
+            .map(|n| (n.id, &n.kind, n.label.as_deref().unwrap_or_default())),
+        &library,
+    )
+    .ok_or("no NES console in this workspace")?;
+    let rom = parse(bytes)?;
+    let ins = insert(&console, &library, &rom, name)?;
+    if ins.vertical == Some(true) {
+        return Err(format!(
+            "{name} has vertical mirroring, which is the root input `vertical`: set it when \
+             running"
+        ));
+    }
+    for d in ins.definitions {
+        ws.definitions.insert(d.id, d);
+    }
+    if let Some(slot) = ws.root.nodes.iter_mut().find(|n| n.id == console.slot) {
+        slot.kind = GateKind::SubCircuit {
+            definition: ins.plug,
+        };
+    }
+    Ok(ins.summary)
+}
+
 /// Plan inserting `rom` (from a file called `name`) into `console`.
 /// Errors name what is wrong: a mapper with no cartridge chip, sizes the
 /// chip cannot take, or a workspace that lacks the chip.
@@ -392,8 +441,8 @@ mod tests {
     use crate::editor::workspace::parse_workspace_text;
     use crate::sim::WorkspaceDocument;
 
-    /// The committed NES workspace: nestest in the NROM cartridge, put
-    /// there by `cartridge.py strip --rom nestest.nes`.
+    /// The committed NES workspace: both cartridges empty, the NROM one
+    /// plugged in (`cartridge.py strip`; the player inserts a ROM).
     fn nes() -> WorkspaceDocument {
         parse_workspace_text("nes", include_str!("../../nes/workspace/manifest.json"))
             .expect("the NES workspace loads")
@@ -480,7 +529,14 @@ mod tests {
         assert!(c.vertical.is_some());
         let slot = ws.root.nodes.iter().find(|n| n.id == c.slot).unwrap();
         assert_eq!(slot.label.as_deref(), Some("cart"));
+        // It ships with no ROM: the player inserts one.
+        assert_eq!(c.describe(&lib), "cart_nrom (empty)");
+        assert!(c.is_empty(&lib));
+        let ins = insert(&c, &lib, &parse(&image(0, 1, 1, 0)).unwrap(), "a.nes").unwrap();
+        let mut lib = lib;
+        apply(&mut lib, &ins);
         assert_eq!(c.describe(&lib), "cart_nrom: 32 KiB PRG, 8 KiB CHR");
+        assert!(!c.is_empty(&lib));
     }
 
     #[test]
@@ -509,52 +565,69 @@ mod tests {
         assert_eq!(find_console(root, &library(&ws)), None);
     }
 
-    /// nestest, rebuilt from the committed workspace (16 KiB of PRG,
-    /// mirrored there by cartridge.py, and 8 KiB of CHR), inserted into
-    /// emptied cartridges, gives back exactly what cartridge.py wrote.
+    /// The committed cartridges are empty (`cartridge.py strip`, no ROM
+    /// is shipped), and an NROM image goes in as `cartridge.py insert`
+    /// puts it: 16 KiB of PRG mirrored to 32, the CHR as it is, the
+    /// mirroring from flags 6, the MMC3 cartridge left empty.
     #[test]
-    fn nestest_goes_in_as_cartridge_py_puts_it() {
+    fn the_committed_cartridges_are_empty_and_a_rom_goes_in_as_cartridge_py_puts_it() {
         let ws = nes();
         let committed = library(&ws);
-        let (prg, chr) = memories(&by_name(&committed, "cart_nrom"));
-        assert_eq!((prg.len(), chr.len()), (32768, 8192));
-        assert_eq!(prg[..16384], prg[16384..], "16 KiB mirrored to 32");
-        let mut file = vec![b'N', b'E', b'S', 0x1A, 1, 1, 0, 0];
-        file.resize(HEADER_LEN, 0);
-        file.extend(prg[..16384].iter().map(|&w| w as u8));
-        file.extend(chr.iter().map(|&w| w as u8));
-
-        // `cartridge.py strip`: both cartridges empty.
-        let c = console(&ws);
-        let mut lib = CircuitLibrary {
-            definitions: committed.definitions.clone(),
-        };
-        for &(_, id) in &c.carts {
-            let mut doc = (**lib.get(id).unwrap()).clone();
-            set_memories(&mut doc, Vec::new(), Vec::new());
-            lib.replace(Arc::new(doc));
+        for name in ["cart_nrom", "cart_mmc3"] {
+            let (prg, chr) = memories(&by_name(&committed, name));
+            assert!(prg.is_empty() && chr.is_empty(), "{name} ships empty");
         }
+        let c = console(&ws);
+        let file = image(0, 1, 1, 0);
         let rom = parse(&file).unwrap();
         assert_eq!((rom.mapper, rom.vertical), (0, false));
-        let ins = insert(&c, &lib, &rom, "nestest.nes").unwrap();
+        let ins = insert(&c, &committed, &rom, "test.nes").unwrap();
         assert_eq!(ins.plug, c.plugged);
         assert_eq!(ins.vertical, Some(false));
+        assert_eq!(ins.definitions.len(), 1, "only NROM changes");
         assert_eq!(
             ins.summary,
-            "Inserted nestest.nes: mapper 0 (cart_nrom), 16 KiB PRG, 8 KiB CHR, horizontal \
+            "Inserted test.nes: mapper 0 (cart_nrom), 16 KiB PRG, 8 KiB CHR, horizontal \
              mirroring."
         );
+        let mut lib = library(&ws);
         apply(&mut lib, &ins);
-        for name in ["cart_nrom", "cart_mmc3"] {
-            let (got, want) = (by_name(&lib, name), by_name(&committed, name));
-            assert!(
-                got.same_content(&want),
-                "{name} differs from cartridge.py's"
-            );
-        }
-        // Inserting it again into the committed workspace changes nothing.
-        let again = insert(&c, &committed, &rom, "nestest.nes").unwrap();
+        let (prg, chr) = memories(&by_name(&lib, "cart_nrom"));
+        let bank = words(&file[HEADER_LEN..HEADER_LEN + PRG_UNIT]);
+        assert_eq!(prg.len(), 32768);
+        assert_eq!(prg[..16384], bank[..], "the PRG bank");
+        assert_eq!(prg[16384..], bank[..], "mirrored to 32 KiB");
+        assert_eq!(chr, words(&file[HEADER_LEN + PRG_UNIT..]));
+        let (prg, chr) = memories(&by_name(&lib, "cart_mmc3"));
+        assert!(prg.is_empty() && chr.is_empty());
+        // Inserting it again changes nothing.
+        let again = insert(&c, &lib, &rom, "test.nes").unwrap();
         assert!(again.definitions.is_empty());
+    }
+
+    /// Tools insert a ROM into a document; the empty console is refused
+    /// by them until then.
+    #[test]
+    fn a_rom_goes_into_a_workspace_document() {
+        use crate::editor::romload::refuse_empty_cartridge;
+        let mut ws = nes();
+        let err = refuse_empty_cartridge(&ws).unwrap_err();
+        assert!(err.starts_with("the nes cartridge is empty"), "{err}");
+        let summary = insert_into_workspace(&mut ws, &image(0, 1, 1, 0), "t.nes").unwrap();
+        assert!(summary.starts_with("Inserted t.nes: mapper 0"), "{summary}");
+        assert_eq!(refuse_empty_cartridge(&ws), Ok(()));
+        // An MMC3 image plugs the MMC3 cartridge into the slot.
+        insert_into_workspace(&mut ws, &image(4, 16, 16, 0), "m.nes").unwrap();
+        let c = console(&ws);
+        assert_eq!(c.plugged, by_name(&library(&ws), "cart_mmc3").id);
+        assert!(!c.is_empty(&library(&ws)));
+        // Vertical NROM mirroring needs an input value: refused.
+        let err = insert_into_workspace(&mut ws, &image(0, 1, 1, 1), "v.nes").unwrap_err();
+        assert!(err.contains("vertical"), "{err}");
+        // Not a console.
+        let mut other = crate::sim::WorkspaceDocument::new(CircuitDocument::new("x"));
+        assert!(insert_into_workspace(&mut other, &image(0, 1, 1, 0), "t.nes").is_err());
+        assert_eq!(refuse_empty_cartridge(&other), Ok(()));
     }
 
     #[test]
@@ -562,6 +635,9 @@ mod tests {
         let ws = nes();
         let c = console(&ws);
         let mut lib = library(&ws);
+        // An NROM game in first (the committed cartridges are empty).
+        let nrom_game = insert(&c, &lib, &parse(&image(0, 2, 1, 0)).unwrap(), "a.nes").unwrap();
+        apply(&mut lib, &nrom_game);
         let file = image(4, 16, 16, 1); // 256 KiB PRG, 128 KiB CHR
         let rom = parse(&file).unwrap();
         assert_eq!(rom.mapper, 4);

@@ -16,6 +16,10 @@ Fonts (compiled into the executable)
 Built-in workspaces (assets/workspaces)
 ---------------------------------------
 
+nes: the NES workspace. Its cartridges are empty: no ROM image ships
+with it (the player inserts one). The NES itself (the circuit) is part of
+GateQuest.
+
 gb: the Game Boy workspace. Its cartridge slot holds the ROM image of
 "Libbet and the Magic Floor":
 

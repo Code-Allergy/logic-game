@@ -147,8 +147,9 @@ permissions it has.
   next to the demo progress.
 - The web build saves in the browser instead (see "Saving in the web
   build" below).
-- A desktop release lists the built-in console workspaces (`gb`, the
-  Game Boy, and `riscv`, the RISC-V computer) beside yours, read-only:
+- A desktop release lists the built-in console workspaces (`nes`, the
+  NES with an empty cartridge slot, `gb`, the Game Boy, and `riscv`,
+  the RISC-V computer) beside yours, read-only:
   they ship in `assets/workspaces` (staged from `<name>/workspace` by
   `scripts/stage-release.sh`; see `THIRD-PARTY.txt` for what is in
   them). Saving one makes your copy in the workspaces folder, which

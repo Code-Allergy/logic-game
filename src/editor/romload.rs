@@ -285,7 +285,8 @@ impl Plugin for RomLoadPlugin {
                     .before(apply_picked_files_system)
                     .run_if(resource_exists::<Messages<FileDragAndDrop>>),
             )
-            .add_systems(PostUpdate, cartridge_reset_system.after(sync_design_system));
+            .add_systems(PostUpdate, cartridge_reset_system.after(sync_design_system))
+            .add_systems(Update, empty_cartridge_notice_system);
         #[cfg(target_arch = "wasm32")]
         app.add_systems(Startup, web::install);
     }
@@ -359,6 +360,29 @@ impl Slot {
         }
     }
 
+    /// Whether the plugged-in cartridge holds no ROM: the built-in NES
+    /// ships so (no game is shipped with it).
+    pub fn is_empty(&self, library: &CircuitLibrary) -> bool {
+        match self {
+            Slot::Nes(c) => c.is_empty(library),
+            Slot::Gb(c) => c.is_empty(library),
+        }
+    }
+
+    /// What to do with an empty cartridge slot.
+    pub fn empty_hint(&self) -> &'static str {
+        match self {
+            Slot::Nes(_) => {
+                "Insert a cartridge (.nes) to play: Library (☰), NES cartridge, or drop the \
+                 file on the window."
+            }
+            Slot::Gb(_) => {
+                "Insert a cartridge (.gb) to play: Library (☰), Game Boy cartridge, or drop \
+                 the file on the window."
+            }
+        }
+    }
+
     /// Which cartridge is in.
     pub fn describe(&self, library: &CircuitLibrary) -> String {
         match self {
@@ -411,6 +435,71 @@ pub fn console_of<'a>(
     cartridge::find_console(root.iter().copied(), library)
         .map(Slot::Nes)
         .or_else(|| gb_cartridge::find_console(root, library).map(Slot::Gb))
+}
+
+/// The console of a workspace document's root, if it has one.
+pub fn console_of_workspace(ws: &crate::sim::WorkspaceDocument) -> Option<(Slot, CircuitLibrary)> {
+    let library = CircuitLibrary {
+        definitions: ws.definitions.clone(),
+    };
+    let console = console_of(
+        ws.root
+            .nodes
+            .iter()
+            .map(|n| (n.id, &n.kind, n.label.as_deref().unwrap_or_default())),
+        &library,
+    )?;
+    Some((console, library))
+}
+
+/// For tools and benchmarks that run a workspace: an error when it is a
+/// console with an empty cartridge slot (the committed NES ships so), so
+/// that nothing measures or checks a console running no program.
+pub fn refuse_empty_cartridge(ws: &crate::sim::WorkspaceDocument) -> Result<(), String> {
+    match console_of_workspace(ws) {
+        Some((console, library)) if console.is_empty(&library) => Err(format!(
+            "the {} is empty: insert a ROM first (for the NES: `sh nes/tests/fetch_roms.sh \
+             other`, then `python3 nes/gen/cartridge.py install --into DIR` and `python3 \
+             nes/gen/cartridge.py insert DIR nes/roms/other/nestest.nes`, and pass DIR)",
+            console.caption().to_lowercase()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The root circuit's parts (not an instance view's), parked or not.
+type RootGates = (
+    Without<InstanceViewItem>,
+    Allow<bevy::ecs::entity_disabling::Disabled>,
+);
+
+/// When a console workspace opens with an empty cartridge slot (the
+/// built-in NES ships with no game), say what to do: once per opened
+/// workspace, when its parts have been spawned. (A load sets the open
+/// circuit and spawns its parts through commands in one system, so the
+/// parts are looked at only in a frame where new ones appeared, never the
+/// old workspace's under the new name.)
+pub fn empty_cartridge_notice_system(
+    active: Res<ActiveCircuit>,
+    gates: Query<(&GateIdentity, &GateType, &GateLabel), RootGates>,
+    added: Query<(), (Added<GateIdentity>, RootGates)>,
+    library: Res<CircuitLibrary>,
+    mut feedback: ResMut<AuthoringFeedback>,
+    mut checked: Local<Option<Uuid>>,
+) {
+    if *checked == Some(active.uuid) || added.is_empty() {
+        return;
+    }
+    *checked = Some(active.uuid);
+    let console = console_of(
+        gates
+            .iter()
+            .map(|(id, ty, label)| (id.uuid, &ty.kind, label.value.as_str())),
+        &library,
+    );
+    if let Some(console) = console.filter(|c| c.is_empty(&library)) {
+        feedback.message = Some(console.empty_hint().to_string());
+    }
 }
 
 /// Apply the files that arrived: a memory's new contents (through

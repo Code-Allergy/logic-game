@@ -357,14 +357,18 @@ fn cartridge_ui(
     ui: &mut egui::Ui,
     palette: &crate::theme::Palette,
     console: &romload::Slot,
-    plugged: String,
+    library: &CircuitLibrary,
     editable: bool,
     at_root: bool,
     editor_state: &mut EditorState,
 ) {
     let gb = matches!(console, romload::Slot::Gb(_));
     ui.label(caption(palette, console.caption()));
-    ui.label(plugged);
+    ui.label(console.describe(library));
+    // The built-in NES ships with no game: say what to do.
+    if console.is_empty(library) {
+        ui.colored_label(egui_color(palette.on_text), console.empty_hint());
+    }
     let can = editable && at_root;
     let hint = if gb {
         "A Game Boy ROM (.gb): ROM only, MBC1, MBC3 or MBC5, up to 2 MiB. It replaces the \
@@ -920,7 +924,7 @@ pub fn editor_ui_system(
                     ui,
                     &palette,
                     console,
-                    console.describe(&library),
+                    &library,
                     !active.read_only,
                     views.view.is_root(),
                     &mut editor_state,

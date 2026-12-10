@@ -7,6 +7,10 @@
 //! `page`). With `&watch=1` it also traces the first signal it finds (the
 //! waveform viewer's recording) and publishes `waveChanges`, the number of
 //! value changes recorded. Without the parameter nothing happens.
+//!
+//! A console with an empty cartridge slot (the built-in NES ships so) is
+//! refused rather than run empty: the page publishes `window.__gq =
+//! { error }` instead.
 
 use std::sync::Arc;
 
@@ -37,6 +41,7 @@ fn bench_name() -> Option<String> {
 #[allow(clippy::too_many_arguments)]
 pub fn web_bench_system(
     mut done: Local<bool>,
+    mut refused: Local<bool>,
     mut frames: Local<u64>,
     state: Res<State<GameState>>,
     mut next: ResMut<NextState<GameState>>,
@@ -47,6 +52,9 @@ pub fn web_bench_system(
     gates: Query<(&GateIdentity, &GateProbes)>,
 ) {
     let Some(name) = bench_name() else { return };
+    if *refused {
+        return;
+    }
     *frames += 1;
     if !*done {
         if *state.get() != GameState::Simulating {
@@ -54,6 +62,17 @@ pub fn web_bench_system(
             return;
         }
         match read_workspace(&name) {
+            Ok(ws) if crate::editor::romload::refuse_empty_cartridge(&ws).is_err() => {
+                let why = crate::editor::romload::refuse_empty_cartridge(&ws).unwrap_err();
+                error!("bench workspace {name}: {why}");
+                let gq = js_sys::Object::new();
+                let _ = Reflect::set(&gq, &"error".into(), &format!("{name}: {why}").into());
+                if let Some(w) = web_sys::window() {
+                    let _ = Reflect::set(&w, &"__gq".into(), &gq);
+                }
+                *refused = true;
+                return;
+            }
             Ok(ws) => {
                 load.write(LoadWorkspaceEvent {
                     name: name.clone(),
