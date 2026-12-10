@@ -128,9 +128,12 @@ python3 nes/model/apu_check.py nes/roms/apu_script.nes --cycles 1500000
 records the console's Speaker as a WAV and reports its strongest line: timer
 253 gives 440.3 Hz).
 
-A game ROM works too, for the register traffic of a real music engine
-(`nes/roms/smb3.nes` was not available to the session that wrote this, so
-the seeded scripts stand in for it). The console's recording is limited to
-5 million ticks (1.6 million CPU cycles) a run. A ROM whose timing depends on
+An NROM game ROM works too, for the register traffic of a real music engine
+(the checker refuses other mappers: the model machine maps PRG linearly, so
+an MMC3 game such as SMB3 would silently run the wrong program until it maps
+banks; no game ROM was available to the session that wrote this, so the seeded
+scripts stand in). The console's recording is limited to 5 million ticks, so
+`--cycles` is at most 1.6 million (default 1.5 million); only the window both
+machines cover, cycles 0 to N-1, is compared. A ROM whose timing depends on
 the PPU (the blargg ROMs wait for vertical blank) cannot be compared: the
 model's PPU is a stub.
