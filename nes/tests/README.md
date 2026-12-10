@@ -94,12 +94,12 @@ the APU of stage A (`nes/rtl/apu_ref.v`, `docs/console-audio-plan.md`):
 |---|---|---|
 | `blargg/` (flat) | `instr_test-v5` 01 to 16 | pass |
 | `blargg/apu_test/` | 1-len_ctr, 2-len_table, 3-irq_flag, 4-jitter, 5-len_timing, 6-irq_flag_timing | pass |
-| | 7-dmc_basics, 8-dmc_rates | fail by design: they test the DMC (stage C): 7 needs the channel's length and status, its IRQ and the sample fetches, 8 the 16 DMC rates |
+| | 7-dmc_basics, 8-dmc_rates | pass since stage C (the DMC and its sample fetches, the 16 DMC rates) |
 | `blargg/instr_misc/` | 01 to 04 (04 is the APU registers) | pass |
 | `blargg/instr_timing/` | 1-instr_timing, 2-branch_timing (the APU as a timer) | pass |
 | `blargg/cpu_interrupts_v2/` | 1-cli_latency, 5-branch_delays_irq | pass (they need the frame IRQ) |
 | | 2-nmi_and_brk, 3-nmi_and_irq | fail: an NMI lands one CPU cycle away from where blargg's table expects it relative to the CPU's BRK and IRQ sequences. `2-nmi_and_brk` fails the same way, row for row, in the workspace as it was before the APU, so this is the NMI (PPU) against the CPU and not the APU; `3-nmi_and_irq` needs the frame IRQ and reads $4015 in its NMI handler, which the APU now provides, and it fails in its first rows (the NMI), not in an IRQ one. Not investigated further |
-| | 4-irq_and_dma | fail: `oam_dma_ref.v` does not model the alignment cycle of a DMA started on an odd cycle (the test's IRQ-around-DMA table is off by one cycle at the end of the DMA); it uses only OAM DMA, not the DMC's |
+| | 4-irq_and_dma | fail: the alignment cycle is modelled (`dma_ref.v`) but the table is still off by one row (`9 +526` for `8 +526`); the CPU's interrupt poll does not advance on DMA stall cycles |
 | `blargg/cpu_exec_space/` | test_cpu_exec_space_apu | pass |
 
 The model of the APU runs the same ROMs (`python3 nes/model/nesrun.py ROM`:

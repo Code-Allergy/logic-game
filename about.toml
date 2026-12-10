@@ -1,0 +1,44 @@
+# cargo-about: the licences of the Rust crates the game is built from,
+# written into every release package (licenses/CRATE-LICENSES.txt) by the
+# release workflow:
+#
+#   cargo install --locked --features cli cargo-about
+#   cargo about generate --fail --locked about.hbs -o CRATE-LICENSES.txt
+#
+# A crate under a licence not listed in `accepted` fails the generation
+# (and the release). Licences are tried in order: a crate offered under
+# several (e.g. "MIT OR Apache-2.0") is listed under the first that fits.
+# Add a licence here only after checking it allows shipping the game.
+
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT-0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    # egui's default fonts (epaint_default_fonts).
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+
+# The platforms the release workflow builds (the web build included).
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "wasm32-unknown-unknown",
+]
+
+# Only what ends up in the game: not build scripts' or tests' crates.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# GateQuest's own crates (gate_quest, logi-sim, sim-worker: `publish =
+# false`) are the game itself, not third-party code.
+private = { ignore = true }

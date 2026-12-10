@@ -41,6 +41,24 @@ window.check = async (name, jit, debug, ticks, chunk) => {
   for (let done = 0; done < ticks; done += chunk) m.run(Math.min(chunk, ticks - done));
   return { ...l, digest: m.digest() };
 };
+// nestest's bytes for the `nes` workspace's (empty) cartridge.
+window.setNesRom = (bytes) => m.set_nes_rom(new Uint8Array(bytes));
+// `SimOptions::superstep_chunk` of the next loads (0: the default).
+window.setSuperstepChunk = (n) => m.set_superstep_chunk(n);
+// Ticks per window of `ms` from the load on, `windows` times: how fast
+// the engine's tiers reach full speed.
+window.ramp = async (name, debug, chunk, ms, windows) => {
+  const l = await load(name, true, debug);
+  const rates = [];
+  for (let w = 0; w < windows; w++) {
+    let ticks = 0;
+    const t0 = performance.now();
+    let t = t0;
+    while (t - t0 < ms) { m.run(chunk); ticks += chunk; t = performance.now(); }
+    rates.push(ticks / ((t - t0) / 1000));
+  }
+  return { ...l, rates };
+};
 window.benchReady = true;
 document.getElementById('out').textContent = 'ready';
 </script>

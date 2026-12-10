@@ -202,10 +202,10 @@ pub fn rasterize(kind: &GateKind, mem: &[u64], out: &mut Vec<u8>) {
         return;
     };
     out.clear();
-    out.reserve((pw * ph * 4) as usize);
-    let word = |i: usize| mem.get(i).copied().unwrap_or(0);
     let cols = usize::from(*width);
     if *mode == ScreenMode::Text {
+        out.reserve((pw * ph * 4) as usize);
+        let word = |i: usize| mem.get(i).copied().unwrap_or(0);
         let cell = u32::from(TEXT_CELL);
         for y in 0..ph {
             for x in 0..pw {
@@ -218,16 +218,29 @@ pub fn rasterize(kind: &GateKind, mem: &[u64], out: &mut Vec<u8>) {
             }
         }
     } else {
-        let lut: Vec<[u8; 4]> = (0..1u64 << palette.bits())
-            .map(|v| colour(*palette, v))
-            .collect();
+        // The colour of every value of the palette's bits (at most 8), in
+        // a table a masked byte indexes without a bounds check.
+        let mut lut = [CLEAR; 256];
+        for (v, c) in lut.iter_mut().enumerate().take(1 << palette.bits()) {
+            *c = colour(*palette, v as u64);
+        }
         let mask = (1u64 << palette.bits()) - 1;
+        let (pw, ph) = (pw as usize, ph as usize);
+        if pw == 0 {
+            return;
+        }
+        out.resize(pw * ph * 4, 0);
         // Row by row: a `visible` part shows the first `pw` words of
-        // each of the first `ph` rows of `cols`.
-        for y in 0..ph as usize {
-            for x in 0..pw as usize {
-                out.extend(lut[(word(y * cols + x) & mask) as usize]);
+        // each of the first `ph` rows of `cols`; words past the end of
+        // `mem` read 0.
+        for (y, row) in out.as_chunks_mut::<4>().0.chunks_exact_mut(pw).enumerate() {
+            let start = (y * cols).min(mem.len());
+            let words = &mem[start..(start + pw).min(mem.len())];
+            let (shown, past) = row.split_at_mut(words.len());
+            for (t, &w) in shown.iter_mut().zip(words) {
+                *t = lut[(w & mask) as u8 as usize];
             }
+            past.fill(lut[0]);
         }
     }
 }
@@ -321,6 +334,46 @@ mod tests {
         // A short memory reads 0 past its end.
         rasterize(&kind, &mem[..4], &mut out);
         assert_eq!(out.len(), 64 * 4);
+    }
+
+    /// The rasterizer draws what the texel-by-texel definition says: every
+    /// palette, the whole memory and a visible part, memories shorter and
+    /// longer than the screen, and words with bits above the palette's.
+    #[test]
+    fn rasterize_matches_the_texel_by_texel_definition() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for palette in ScreenPalette::ALL {
+            for visible in [None, Some([5, 3])] {
+                let kind = GateKind::Screen {
+                    mode: ScreenMode::Framebuffer,
+                    width: 12,
+                    height: 6,
+                    palette,
+                    scale: 1,
+                    visible,
+                };
+                let (pw, ph) = kind.screen_pixels().unwrap();
+                for len in [0, 7, 40, 72, 90] {
+                    let mem: Vec<u64> = (0..len).map(|_| next()).collect();
+                    let mut want = Vec::new();
+                    for y in 0..ph as usize {
+                        for x in 0..pw as usize {
+                            let w = mem.get(y * 12 + x).copied().unwrap_or(0);
+                            want.extend(colour(palette, w));
+                        }
+                    }
+                    let mut out = vec![7; 3];
+                    rasterize(&kind, &mem, &mut out);
+                    assert_eq!(out, want, "{palette:?} {visible:?} {len}");
+                }
+            }
+        }
     }
 
     #[test]

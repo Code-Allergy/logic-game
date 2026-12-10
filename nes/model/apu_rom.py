@@ -31,7 +31,7 @@ def delay(n):
             code += bytes([0xA0, outer, 0xA2, 0xFF, 0xCA, 0xD0, 0xFD, 0x88, 0xD0, 0xF8])
             n -= outer * (2 + 5 * 255 + 1 + 3) + 2
         else:
-            k = max(1, (n - 1) // 5)
+            k = min(255, max(1, (n - 1) // 5))
             code += bytes([0xA2, k, 0xCA, 0xD0, 0xFD])
             n -= 5 * k + 1
     code += bytes([0xEA] * (n // 2)) if n > 0 else b""
@@ -46,7 +46,7 @@ def script(seed, frames):
         ev.append((gap, addr, val))
 
     w(3000, 0x4017, 0x00)
-    w(4, 0x4015, 0x0F)
+    w(4, 0x4015, 0x1F)
     for f in range(frames):
         frame_gap = 29780 + r.choice((0, 0, 1, -1, 2, r.randint(-300, 300)))
         # a note on each channel, with small gaps between the writes
@@ -75,8 +75,16 @@ def script(seed, frames):
             w(r.randint(2, 30), 0x400C, r.choice((0x00, 0x20, 0x30, 0x1F, r.randrange(64))))
             w(r.randint(2, 30), 0x400E, r.randrange(256) & 0x8F)
             w(r.randint(2, 30), 0x400F, r.randrange(256))
+        # the DMC: a rate, a direct level, a sample somewhere in PRG, started by $4015
+        if r.random() < 0.4:
+            w(r.randint(2, 30), 0x4010, r.choice((0x00, 0x0F, 0x4F, 0x8F, 0xCF, r.randrange(256))))
+            if r.random() < 0.5:
+                w(r.randint(2, 30), 0x4011, r.randrange(128))
+            w(r.randint(2, 30), 0x4012, r.randrange(256))
+            w(r.randint(2, 30), 0x4013, r.choice((0, 1, 2, r.randrange(16))))
+            w(r.randint(1, 40), 0x4015, r.choice((0x1F, 0x10, 0x1F, 0x0F, 0x1B)))
         if r.random() < 0.25:
-            w(r.randint(1, 40), 0x4015, r.choice((0x00, 0x01, 0x02, 0x03, 0x0F, 0x1F, 0x0C, 0x04, 0x08)))
+            w(r.randint(1, 40), 0x4015, r.choice((0x00, 0x01, 0x02, 0x03, 0x0F, 0x1F, 0x0C, 0x04, 0x08, 0x10, 0x00)))
         if r.random() < 0.15:
             w(r.randint(1, 40), 0x4017, r.choice((0x00, 0x40, 0x80, 0xC0)))
         # writes aimed at the frame clocks: a $4017 write then a length/sweep write a
@@ -84,7 +92,7 @@ def script(seed, frames):
         if r.random() < 0.1:
             w(r.randint(1, 8), 0x4017, r.choice((0x80, 0xC0, 0x00)))
             w(r.randint(1, 8), 0x4003, r.randrange(256))
-        w(max(1, frame_gap - 600), 0x4015, 0x0F if r.random() < 0.9 else 0x00)
+        w(max(1, frame_gap - 600), 0x4015, 0x1F if r.random() < 0.9 else 0x00)
     return ev
 
 

@@ -137,7 +137,9 @@ fn content_bounds<'a>(parts: impl Iterator<Item = (&'a Transform, &'a GateType)>
 
 fn family_colour(palette: &Palette, kind: &GateKind) -> Color32 {
     egui_color(match art::family(kind) {
-        Family::Logic => palette.ink,
+        // Text colour: it reads on the minimap's well in every theme
+        // (ink need not, e.g. at night).
+        Family::Logic => palette.text,
         Family::State => palette.state,
         Family::Io => palette.io,
     })
@@ -612,6 +614,20 @@ fn resolve_slot(
     }
 }
 
+/// A pulsing marigold ring around `rect`: what the lesson points at.
+fn pulse(ui: &Ui, palette: &Palette, rect: egui::Rect) {
+    let t = ui.input(|i| i.time) as f32;
+    let wave = 0.5 + 0.5 * (t * std::f32::consts::TAU / 1.4).sin();
+    let colour = egui_color(palette.on).gamma_multiply(0.45 + 0.55 * wave);
+    ui.painter().rect_stroke(
+        rect.expand(3.0 + 2.0 * wave),
+        egui::CornerRadius::same(10),
+        egui::Stroke::new(3.0, colour),
+        egui::StrokeKind::Outside,
+    );
+    ui.ctx().request_repaint();
+}
+
 /// The parts bar: family tabs, the palette width, nine numbered slots
 /// (keys `1`–`9`) and the wire tool. Click a slot to arm it (then click
 /// the canvas), or drag it onto the canvas.
@@ -628,6 +644,7 @@ pub fn parts_bar_system(
     game_state: Res<State<GameState>>,
     challenge: Res<super::challenge::ActiveChallenge>,
     mut sfx: crate::audio::Sfx,
+    lesson: Option<Res<super::challenge::PartsHint>>,
 ) -> Result {
     if game_state.get() != &GameState::Simulating {
         state.dragging_part = None;
@@ -665,7 +682,12 @@ pub fn parts_bar_system(
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 10.0);
         ui.horizontal(|ui| {
             for t in PartTab::ALL {
-                if chip(ui, &palette, t.title(), t == tab).clicked() {
+                let response = chip(ui, &palette, t.title(), t == tab);
+                // The lesson points at the tab to open.
+                if t != tab && lesson.as_ref().is_some_and(|h| h.tab == Some(t)) {
+                    pulse(ui, &palette, response.rect);
+                }
+                if response.clicked() {
                     tab = t;
                 }
             }
@@ -715,6 +737,12 @@ pub fn parts_bar_system(
                                 item.hover(),
                                 refused[i].as_deref().unwrap_or_default()
                             ));
+                        // The lesson points at the part to place.
+                        if let SlotItem::Kind(kind) = item
+                            && lesson.as_ref().is_some_and(|h| h.points_at(kind))
+                        {
+                            pulse(ui, &palette, response.rect);
+                        }
                         if response.drag_started() {
                             drag = Some(i);
                         } else if response.clicked() {

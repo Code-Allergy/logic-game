@@ -306,6 +306,104 @@ module apu_frame (input clk, input ce, input evt, input res, input phase, input 
   end
 endmodule
 
+// The delta modulation channel (nes/model/apu.py `Dmc` is its model, with the
+// order of the steps of a cycle: a $4015 write, then the register writes,
+// the disable and start delays, the timer and output unit, and last the
+// byte the DMA unit fetched). The sample reader asks the DMA unit for a byte
+// (`want`, `stop` cancels a request: pulses valid in the `ce` tick) and is
+// given it (`got`, `data`); `addr` is the address (bit 15 is always 1).
+// The timer runs every CPU cycle (its phase matters when a sample starts);
+// everything else changes only on a write, a timer expiry, a delay or a
+// fetch (`dev`), so it is one register word on an enable of its own.
+// (A reset keeps the sample address and length registers.)
+// `we` is a write to $4010-$4013 (with `ce`, `rr` which), `ewe` a write of
+// $4015 (with `ce`, `en` its bit 4). The sample address and length registers
+// power on as 0 ($C000, 1 byte).
+module apu_dmc (input clk, input ce, input res, input phase, input we, input [1:0] rr,
+                input [7:0] d, input ewe, input en, input got, input [7:0] data,
+                output want, output stop, output [14:0] addr, output [6:0] level, output irq,
+                output bytes_nz, output chg);
+  reg [8:0] timer;
+  // sa: r10 (7:0), r12 (15:8), r13 (23:16), shift (31:24), buffer (39:32), cur (54:40);
+  // sb: bytes (11:0), level (18:12), bits (22:19), silence (23), empty (24), irq (25),
+  // disable delay (27:26), start delay (29:28)  (words are at most 64 bits)
+  reg [54:0] sa;
+  reg [29:0] sb;
+  reg [8:0] per [0:15];
+  initial begin
+    per[0] = 9'd427; per[1] = 9'd379; per[2] = 9'd339; per[3] = 9'd319;
+    per[4] = 9'd285; per[5] = 9'd253; per[6] = 9'd225; per[7] = 9'd213;
+    per[8] = 9'd189; per[9] = 9'd159; per[10] = 9'd141; per[11] = 9'd127;
+    per[12] = 9'd105; per[13] = 9'd83; per[14] = 9'd71; per[15] = 9'd53;
+  end
+  wire [7:0] r10 = sa[7:0], r12 = sa[15:8], r13 = sa[23:16], shift = sa[31:24], buffer = sa[39:32];
+  wire [14:0] cur = sa[54:40];
+  wire [11:0] bytes = sb[11:0];
+  wire [6:0] lvl = sb[18:12];
+  wire [3:0] bits = sb[22:19];
+  wire silence = sb[23], empty = sb[24], irq0 = sb[25];
+  wire [1:0] dd = sb[27:26], sd = sb[29:28];
+  wire [3:0] w = {4{we}} & (4'd1 << rr);
+  wire even = ~phase;
+  // a $4015 write
+  wire en_set = ewe & en, en_clr = ewe & ~en;
+  wire init_a = en_set & (bytes == 12'd0);
+  wire [14:0] cur_a = init_a ? {1'b1, r12, 6'd0} : cur;
+  wire [11:0] bytes_a = init_a ? {r13, 4'd1} : bytes;
+  wire [1:0] sd_a = init_a ? (even ? 2'd2 : 2'd3) : sd;
+  wire [1:0] dd_a = (en_clr & (dd == 2'd0)) ? (even ? 2'd2 : 2'd3) : dd;
+  // register writes
+  wire [7:0] r10n = w[0] ? d : r10;
+  wire [7:0] r12n = w[2] ? d : r12, r13n = w[3] ? d : r13;
+  wire irq_en = r10n[7], lp = r10n[6];
+  wire irq1 = irq0 & ~ewe & ~(w[0] & ~d[7]);
+  wire [6:0] lvl_a = w[1] ? d[6:0] : lvl;
+  // the delays
+  wire dd_run = dd_a != 2'd0;
+  wire [1:0] dd_b = dd_run ? dd_a - 2'd1 : 2'd0;
+  wire dis = dd_run & (dd_b == 2'd0);
+  wire [11:0] bytes_b = dis ? 12'd0 : bytes_a;
+  wire sd_run = sd_a != 2'd0;
+  wire [1:0] sd_b = sd_run ? sd_a - 2'd1 : 2'd0;
+  wire start_c = sd_run & (sd_b == 2'd0) & empty & (bytes_b != 12'd0);
+  // the timer and the output unit
+  wire tick = timer == 9'd0;
+  wire shifting = tick & ~silence;
+  wire [6:0] lvl_d = ~shifting ? lvl_a
+                   : shift[0] ? ((lvl_a <= 7'd125) ? lvl_a + 7'd2 : lvl_a)
+                              : ((lvl_a >= 7'd2) ? lvl_a - 7'd2 : lvl_a);
+  wire wrap = tick & (bits == 4'd1);
+  wire reload = wrap & ~empty;
+  wire start_d = reload & (sd_b == 2'd0) & (bytes_b != 12'd0);
+  wire [7:0] shift_n = reload ? buffer : (shifting ? {1'b0, shift[7:1]} : shift);
+  wire [3:0] bits_n = wrap ? 4'd8 : (tick ? bits - 4'd1 : bits);
+  wire silence_n = wrap ? empty : silence;
+  wire empty_t = reload | empty;
+  // the fetched byte
+  wire take = got & (bytes_b != 12'd0);
+  wire [11:0] bytes_t = take ? bytes_b - 12'd1 : bytes_b;
+  wire done = take & (bytes_t == 12'd0);
+  wire again = done & lp;
+  wire [14:0] cur_t = take ? cur_a + 15'd1 : cur_a;
+  wire dev = (ce & (tick | dd_run | sd_run | res)) | we | ewe | got;
+  wire [54:0] sa_n = res ? {15'd0, 8'd0, 8'd0, r13, r12, 8'd0}
+                         : {again ? {1'b1, r12n, 6'd0} : cur_t, take ? data : buffer, shift_n, r13n, r12n, r10n};
+  wire [29:0] sb_n = res ? {2'd0, 2'd0, 1'b0, 1'b1, 1'b1, 4'd8, 7'd0, 12'd0}
+                         : {sd_b, dd_b, (done & ~lp & irq_en) | irq1, take ? 1'b0 : empty_t, silence_n,
+                            bits_n, lvl_d, again ? {r13n, 4'd1} : bytes_t};
+  assign addr = cur;
+  assign level = lvl;
+  assign irq = irq0;
+  assign bytes_nz = bytes != 12'd0;
+  assign want = start_c | start_d;
+  assign stop = dis;
+  assign chg = w[1] | (tick & ~silence) | res;
+  always @(posedge clk) begin
+    if (ce) timer <= res ? 9'd427 : tick ? per[r10n[3:0]] : timer - 9'd1;
+    if (dev) begin sa <= sa_n; sb <= sb_n; end
+  end
+endmodule
+
 // The mixer: the two lookup tables of the hardware's non-linear DAC,
 // scaled so that the full mix is below 64000 (a 16-bit unsigned sample):
 // pulse_table[p1 + p2] + tnd_table[3 tri + 2 noise + dmc]. The tnd index
@@ -561,26 +659,29 @@ endmodule
 // The APU. `rd` is the $4015 value (bit 5, the open bus, is 0 here) and
 // `rd15` says the bus address is a read of it, so the console can select it.
 module apu_ref (input clk, input ce, input res, input [15:0] a, input rw, input [7:0] d,
-                output [7:0] rd, output rd15, output irq_n, output [15:0] mix);
+                input int15, input dmc_got, input [7:0] dmc_data,
+                output [7:0] rd, output rd15, output irq_n, output [15:0] mix,
+                output phase_o, output dmc_want, output dmc_stop, output [14:0] dmc_addr);
   wire sel = a[15:5] == 11'h200;                        // $4000-$401F
   wire [4:0] r = a[4:0];
   wire we = ce & sel & ~rw;                             // a register write in this cycle
   assign rd15 = sel & rw & (r == 5'h15);
-  wire q, h, irq, chg1, chg2, chgt, chgn, busy;
+  wire q, h, irq, chg1, chg2, chgt, chgn, chgd, busy, dirq, dnz;
+  wire [6:0] dlevel;
   wire [3:0] o1, o2, ot, on, nz, halt;
   reg phase, upd;
   always @(posedge clk) if (ce) begin
     phase <= ~phase;
-    upd <= chg1 | chg2 | chgt | chgn;
+    upd <= chg1 | chg2 | chgt | chgn | chgd;
   end
   wire common = q | h | res | (we & (r == 5'h15));
   // One enable for every register that changes only on events (the frame
   // counter's steps and $4017 delay, the channels' sequencers, envelopes and
   // sweeps, the length counters): it is 0 in nearly every cycle, so they are
   // one region of the compiled code, run only when it is 1.
-  wire evt = (ce & (busy | res)) | we | (ce & rd15);
+  wire evt = (ce & (busy | res)) | we | (ce & (rd15 | int15));
   apu_frame frame (.clk(clk), .ce(ce), .evt(evt), .res(res), .phase(phase), .we(we), .r(r), .d(d),
-                   .rd15(ce & rd15), .quarter(q), .half(h), .irq(irq), .busy(busy));
+                   .rd15(ce & (rd15 | int15)), .quarter(q), .half(h), .irq(irq), .busy(busy));
   apu_pulse p1 (.clk(clk), .ce(ce), .evt(evt), .ones(1'b1), .phase(phase), .quarter(q), .half(h),
                 .we(we & (r[4:2] == 3'd0)), .rr(r[1:0]), .d(d), .common(common), .nz(nz[0]),
                 .halt(halt[0]), .out(o1), .chg(chg1));
@@ -596,7 +697,13 @@ module apu_ref (input clk, input ce, input res, input [15:0] a, input rw, input 
   // are $4008 bit 7 and $400C bit 5.
   apu_lens lens (.clk(clk), .ce(ce), .evt(evt), .res(res), .half(h), .we(we), .r(r), .d(d), .nz(nz),
                  .halt(halt));
-  apu_mix mixer (.clk(clk), .ce(ce), .upd(upd), .p1(o1), .p2(o2), .tnd({3'd0, ot, 1'b0} + {4'd0, ot} + {3'd0, on, 1'b0}), .mix(mix));
-  assign rd = {1'b0, irq, 2'b00, nz};
-  assign irq_n = ~irq;
+  apu_dmc dmc (.clk(clk), .ce(ce), .res(res), .phase(phase), .we(we & (r[4:2] == 3'd4)),
+               .rr(r[1:0]), .d(d), .ewe(we & (r == 5'h15)), .en(d[4]), .got(dmc_got), .data(dmc_data),
+               .want(dmc_want), .stop(dmc_stop), .addr(dmc_addr), .level(dlevel), .irq(dirq),
+               .bytes_nz(dnz), .chg(chgd));
+  apu_mix mixer (.clk(clk), .ce(ce), .upd(upd), .p1(o1), .p2(o2),
+                 .tnd({3'd0, ot, 1'b0} + {4'd0, ot} + {3'd0, on, 1'b0} + {1'd0, dlevel}), .mix(mix));
+  assign rd = {dirq, irq, 1'b0, dnz, nz};
+  assign irq_n = ~(irq | dirq);
+  assign phase_o = phase;
 endmodule

@@ -45,7 +45,9 @@
 //! `gb/workspace/manifest.json`) opens as well as a version 6 file.
 //!
 //! `--confirm` shows the unsaved-changes question (as when opening
-//! another workspace over unsaved edits).
+//! another workspace over unsaved edits); `--browser` the workspace
+//! browser; `--recover` the question after a crash (unsaved work of "My
+//! adder" from three minutes ago).
 //!
 //! Set `GATEQUEST_DATA_DIR` to a scratch folder so that nothing touches the
 //! player's saved workspaces.
@@ -57,15 +59,22 @@
 //!
 //! `--ui-scale auto|90|100|115|130` sets the UI scale setting (default
 //! `auto`, as for a new player; the settings stay in memory).
+//! `--theme KEY` picks a theme (`toybox`, `critters`, `bench`, `paper`,
+//! `clay`, `day`, `night`); `--colour-blind` uses the colour-blind-safe
+//! signal colours; `--dpi F`
+//! makes the window's scale factor F (a HiDPI screen: the shot is F times
+//! `--size` in pixels).
 //!
 //! `--map` shows the demo map instead of a demo (the id is ignored), with
 //! the demos listed by `--opened ID,ID,...` (the last one last) as the
 //! progress, kept in memory only; `--level N` picks a stop;
-//! `--completed ID,ID,...` marks challenges done.
+//! `--completed ID,ID,...` marks challenges done, `--skipped ID,ID,...`
+//! skipped.
 //!
 //! `--challenge ID` opens challenge ID as the editor would: the first
 //! argument `-` is its starter, a file path a circuit to open in its place
-//! (a solution, right or wrong). `--check` then presses Check:
+//! (a solution, right or wrong). `--check` then presses Check;
+//! `--hints N` shows its first N hints:
 //!
 //! ```sh
 //! cargo run --example screenshot -- - out.png --challenge half_adder
@@ -123,11 +132,13 @@ struct Shot {
     open_chip: bool,
     challenge: Option<String>,
     check: bool,
+    hints: usize,
     drag: Option<(String, Vec2)>,
     wire: Option<(PinSpec, PinSpec)>,
     hold: bool,
     hover: Option<PinSpec>,
     confirm: bool,
+    browser: bool,
     wait: bool,
     /// `--wait`: the ticks were stepped.
     stepped: bool,
@@ -250,9 +261,13 @@ fn main() {
     let (mut definition, mut fit) = (None, false);
     let mut settings = Settings::in_memory();
     let (mut editable, mut confirm, mut wait) = (false, false, false);
+    let (mut browser, mut recover) = (false, false);
+    let mut dpi: Option<f32> = None;
     let mut drag = None;
     let (mut wire, mut hold, mut hover) = (None, false, None);
     let (mut challenge, mut check, mut completed) = (None, false, String::new());
+    let mut hints = 0;
+    let mut skipped = String::new();
     let (mut multi, mut make_chip, mut open_chip) = (Vec::new(), None, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -263,6 +278,17 @@ fn main() {
             "--library" => library = true,
             "--editable" => editable = true,
             "--confirm" => confirm = true,
+            "--browser" => browser = true,
+            "--theme" => {
+                let key = args.next().unwrap_or_default();
+                settings.theme = gate_quest::theme::ThemeId::from_key(&key)
+                    .unwrap_or_else(|| panic!("--theme wants a theme key, got {key}"));
+            }
+            "--colour-blind" => {
+                settings.signals = gate_quest::theme::SignalColors::ColourBlindSafe;
+            }
+            "--dpi" => dpi = args.next().and_then(|d| d.parse().ok()),
+            "--recover" => recover = true,
             "--select" => select = args.next(),
             "--tab" => {
                 let name = args.next().unwrap_or_default().to_lowercase();
@@ -309,7 +335,9 @@ fn main() {
             "--open-chip" => open_chip = true,
             "--challenge" => challenge = args.next(),
             "--check" => check = true,
+            "--hints" => hints = args.next().and_then(|n| n.parse().ok()).unwrap_or(0),
             "--completed" => completed = args.next().unwrap_or_default(),
+            "--skipped" => skipped = args.next().unwrap_or_default(),
             "--drag" => {
                 let spec = args.next().unwrap_or_default();
                 let parsed = spec.rsplit_once(':').and_then(|(l, d)| {
@@ -333,15 +361,25 @@ fn main() {
         }
     }
     let mut progress = DemoProgress::with_opened(opened.split(',').filter(|id| !id.is_empty()));
+    for id in skipped.split(',').filter(|id| !id.is_empty()) {
+        progress.mark_skipped(id);
+    }
     for id in completed.split(',').filter(|id| !id.is_empty()) {
         progress.mark_completed(id);
     }
     App::new()
         .insert_resource(progress)
         .insert_resource(settings)
+        // No autosave: a screenshot never writes the player's files.
+        .insert_resource(recovery_question(recover))
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                resolution: WindowResolution::new(size.0, size.1),
+                resolution: match dpi {
+                    Some(factor) => {
+                        WindowResolution::new(size.0, size.1).with_scale_factor_override(factor)
+                    }
+                    None => WindowResolution::new(size.0, size.1),
+                },
                 ..default()
             }),
             ..default()
@@ -383,11 +421,13 @@ fn main() {
             open_chip,
             challenge,
             check,
+            hints,
             drag,
             wire,
             hold,
             hover,
             confirm,
+            browser,
             wait,
             stepped: false,
             frame: 0,
@@ -556,6 +596,7 @@ fn drive(
                 selected.0 = Some(found.expect("a part with that label").0);
             }
             editor.library_open = shot.library;
+            editor.browse_requested = shot.browser;
             if shot.confirm {
                 editor.pending_open = Some(PendingOpen {
                     request: OpenRequest::New,
@@ -663,6 +704,9 @@ fn drive(
                 camera.translation.x = at.x;
                 camera.translation.y = at.y;
             }
+        }
+        45 if shot.hints > 0 => {
+            open_challenge.hints_shown = shot.hints;
         }
         50 if shot.check => {
             // As the card's Check button: the circuit that was loaded.
@@ -815,5 +859,19 @@ fn scripted_wire(
         }
         56 if !shot.hold => buttons.release(MouseButton::Left),
         _ => {}
+    }
+}
+
+/// No autosave (a screenshot never writes the player's files); with
+/// `ask`, the recovery question waiting, as after a crash.
+fn recovery_question(ask: bool) -> gate_quest::editor::autosave::Autosave {
+    use gate_quest::editor::autosave::{Autosave, Recovery, now_unix};
+    let ws = WorkspaceDocument::new(gate_quest::sim::CircuitDocument::new("My adder"));
+    Autosave {
+        checked: true,
+        offer: ask
+            .then(|| Recovery::of("My adder", &ws, now_unix() - 180).ok())
+            .flatten(),
+        ..Autosave::default()
     }
 }

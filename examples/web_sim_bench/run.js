@@ -4,9 +4,15 @@
 //
 //   node examples/web_sim_bench/run.js <wasm-bindgen out dir> [design:ticks ...]
 //
+// `nes` runs nestest in the NES workspace's cartridge (committed empty):
+// NES_ROM, default nes/roms/other/nestest.nes (sh nes/tests/fetch_roms.sh
+// other), is handed to the page.
+//
 // Environment: REPS (rounds, default 5), SECONDS (per measurement, 2),
 // WARM (warm-up seconds, 1), CHUNK (ticks per run call, 4096), DEBUG=1
-// (compile with Options::debug, as the editor does).
+// (compile with Options::debug, as the editor does), OUT=file (also write
+// the rates as a `cargo xtask perf scenes` result, scenes `web.<name>@interp`
+// and `web.<name>@jit`, so that `perf scenes compare` reads it).
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -41,6 +47,14 @@ server.listen(0, async () => {
   page.on('pageerror', (e) => console.log(`  [page error] ${e}`));
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.waitForFunction(() => window.benchReady, null, { timeout: 120000 });
+  if (cases.some((c) => c.name === 'nes')) {
+    const rom = process.env.NES_ROM || path.join(__dirname, '../../nes/roms/other/nestest.nes');
+    if (!fs.existsSync(rom)) {
+      console.error(`nes needs nestest at ${rom}: sh nes/tests/fetch_roms.sh other, or set NES_ROM`);
+      process.exit(1);
+    }
+    await page.evaluate((b) => window.setNesRom(b), Array.from(fs.readFileSync(rom)));
+  }
   let ok = true;
   for (const c of cases) {
     const a = await page.evaluate((x) => check(x.name, false, x.debug, x.ticks, x.chunk), { ...c, debug, chunk });
@@ -68,6 +82,28 @@ server.listen(0, async () => {
     const i = median(rates[`${c.name} interp`]);
     const j = median(rates[`${c.name} jit`]);
     console.log(`${c.name}: interpreter ${(i / 1e3).toFixed(1)} k ticks/s, wasm JIT ${(j / 1e3).toFixed(1)} k ticks/s, ${(j / i).toFixed(2)}x`);
+  }
+  if (process.env.OUT) {
+    const scenes = {};
+    for (const c of cases) {
+      for (const [kind, jit] of [['interp', false], ['jit', true]]) {
+        const xs = rates[`${c.name} ${kind}`];
+        const s = [...xs].sort((a, b) => a - b);
+        const med = median(xs);
+        const mad = median(xs.map((x) => Math.abs(x - med)));
+        scenes[`web.${c.name}@${kind}`] = {
+          status: 'ok', metric: 'ticks_per_s', unit: 'ticks/s', better: 'higher', samples: xs,
+          median: med, min: s[0], max: s[s.length - 1], mad, extras: {},
+        };
+      }
+    }
+    const doc = {
+      schema: 1, kind: 'scenes', label: process.env.LABEL || 'web', rev: process.env.REV || '',
+      dirty: false, time: Math.floor(Date.now() / 1000), tier: 'web', scenes,
+    };
+    fs.mkdirSync(path.dirname(path.resolve(process.env.OUT)), { recursive: true });
+    fs.writeFileSync(process.env.OUT, JSON.stringify(doc, null, 2) + '\n');
+    console.log(`wrote ${process.env.OUT}`);
   }
   await browser.close();
   server.close();

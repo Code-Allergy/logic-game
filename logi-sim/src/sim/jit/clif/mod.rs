@@ -397,12 +397,23 @@ fn new_module(hint: usize) -> Result<Owned, JitError> {
             .set("probestack_strategy", "inline")
             .map_err(|e| err(&e))?;
     }
-    let isa = cranelift_native::builder()
-        .map_err(|e| err(&e))?
+    let t = super::tune::get();
+    let mut isa = cranelift_native::builder().map_err(|e| err(&e))?;
+    for (k, v) in t
+        .clif
+        .into_iter()
+        .flat_map(|s| s.split(','))
+        .filter_map(|kv| kv.split_once('='))
+    {
+        let (k, v) = (k.trim(), v.trim());
+        if flags.set(k, v).is_err() {
+            isa.set(k, v).map_err(|e| err(&format!("{k}={v}: {e}")))?;
+        }
+    }
+    let isa = isa
         .finish(settings::Flags::new(flags))
         .map_err(|e| err(&e))?;
     let mut builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
-    let t = super::tune::get();
     if t.arena || t.align > 1 {
         builder.memory_provider(Box::new(CodeMemory {
             arenas: Vec::new(),
@@ -724,6 +735,32 @@ fn ty_of(bound: u64) -> Type {
 /// whole word; [`Slots::narrow`] keeps the `I64` for that).
 fn bool64(b: &mut FunctionBuilder<'_>, c: Value) -> Value {
     b.ins().uextend(I64, c)
+}
+
+/// `a >> s`, of which only bits `keep` are used; `masked`: the caller
+/// masks the result to `keep`. Then a rotation gives the same bits when
+/// the bits it wraps around land outside `keep`, and is used instead:
+/// with BMI2 a rotation by a constant is `rorx`, which writes another
+/// register and may read its operand from memory, where a shift
+/// overwrites its operand (a register copy first when the operand is
+/// read again, as the many slices of one word are). Also whether it
+/// rotated: then the result has other bits outside `keep`.
+fn shift_right(
+    b: &mut FunctionBuilder<'_>,
+    a: Value,
+    s: u32,
+    masked: bool,
+    keep: u64,
+) -> (Value, bool) {
+    if s == 0 {
+        return (a, false);
+    }
+    let width = b.func.dfg.value_type(a).bits();
+    if masked && s < width && keep >> (width - s) == 0 {
+        (b.ins().rotr_imm_u(a, i64::from(s)), true)
+    } else {
+        (b.ins().ushr_imm_u(a, i64::from(s)), false)
+    }
 }
 
 /// `x & m`, left out when `x` (bits within `bound`) has no bits outside
@@ -1167,13 +1204,11 @@ fn emit_instr(
             if need == 0 {
                 ins.ins().iconst(t, 0)
             } else {
-                let x = if s > 0 {
-                    ins.ins().ushr_imm_u(a, i64::from(s))
-                } else {
-                    a
-                };
                 let bx = ba >> s;
-                let x = sl.to(ins, x, bx, t);
+                let (x, rotated) = shift_right(ins, a, s, bx & !m != 0, m);
+                // A rotated value has the wrapped bits above `bx` (the
+                // mask clears them).
+                let x = sl.to(ins, x, if rotated { u64::MAX } else { bx }, t);
                 mask_to(ins, x, bx, m)
             }
         }
@@ -1203,13 +1238,11 @@ fn emit_instr(
                 } else {
                     a
                 };
-                let x = if i.c > 0 {
-                    ins.ins().ushr_imm_u(a, i64::from(i.c))
-                } else {
-                    a
-                };
                 let bx = ba >> i.c;
-                let x = sl.to(ins, x, bx, t);
+                // Shifted left by `b`, then masked to `imm`: bits
+                // `imm >> b` of the right-shifted value matter.
+                let (x, rotated) = shift_right(ins, a, i.c, (bx << i.b) & !m != 0, m >> i.b);
+                let x = sl.to(ins, x, if rotated { u64::MAX } else { bx }, t);
                 let x = if i.b > 0 {
                     ins.ins().ishl_imm_u(x, i64::from(i.b))
                 } else {
@@ -1238,18 +1271,14 @@ fn emit_instr(
             let w = i.b;
             let at = ins.func.dfg.value_type(a);
             if at == I32 && t == I32 && w <= 32 {
-                let bit = if w > 1 {
-                    ins.ins().ushr_imm_u(a, i64::from(w - 1))
-                } else {
-                    a
-                };
+                let (bit, _) = shift_right(ins, a, w - 1, true, 1);
                 let bit = ins.ins().band_imm_u(bit, 1);
                 let ext = ins.ins().bor_imm_u(a, !mask(w as u8) as i64);
                 let ext = ins.ins().band_imm_u(ext, m as i64);
                 ins.ins().select(bit, ext, a)
             } else {
                 let a = sl.wide(ins, a);
-                let bit = ins.ins().ushr_imm_u(a, i64::from(w - 1));
+                let (bit, _) = shift_right(ins, a, w - 1, true, 1);
                 let bit = ins.ins().band_imm_u(bit, 1);
                 let ext = ins.ins().bor_imm_u(a, !mask(w as u8) as i64);
                 let ext = ins.ins().band_imm_u(ext, m as i64);

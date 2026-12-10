@@ -33,6 +33,10 @@ apu_test/rom_singles/1-len_ctr.nes apu_test/rom_singles/2-len_table.nes
 apu_test/rom_singles/3-irq_flag.nes apu_test/rom_singles/4-jitter.nes
 apu_test/rom_singles/5-len_timing.nes apu_test/rom_singles/6-irq_flag_timing.nes
 apu_test/rom_singles/7-dmc_basics.nes apu_test/rom_singles/8-dmc_rates.nes
+dmc_dma_during_read4/dma_2007_read.nes dmc_dma_during_read4/dma_2007_write.nes
+dmc_dma_during_read4/dma_4016_read.nes dmc_dma_during_read4/double_2007_read.nes
+dmc_dma_during_read4/read_write_2007.nes
+sprdma_and_dmc_dma/sprdma_and_dmc_dma.nes sprdma_and_dmc_dma/sprdma_and_dmc_dma_512.nes
 "
 for f in $ROMS; do
   case "$f" in "${1:-}"*) ;; *) continue ;; esac

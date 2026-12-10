@@ -14,6 +14,7 @@ use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::math::Affine2;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::text::FontSource;
 
 use super::GateKind;
 use super::shapes::{Shape, arc, quad_bezier};
@@ -153,6 +154,8 @@ impl PinLayout {
 pub enum Paint {
     Ink,
     Tile,
+    /// Body of a logic part.
+    Logic,
     StateTint,
     IoTint,
     Text,
@@ -169,6 +172,8 @@ pub enum Paint {
     Io,
     Fault,
     Screen,
+    /// Values on a readout's screen.
+    Readout,
     Halo,
     /// The bench, for the gap a wire cuts in the one it passes over.
     Bench,
@@ -177,9 +182,10 @@ pub enum Paint {
 }
 
 impl Paint {
-    pub const ALL: [Paint; 21] = [
+    pub const ALL: [Paint; 23] = [
         Paint::Ink,
         Paint::Tile,
+        Paint::Logic,
         Paint::StateTint,
         Paint::IoTint,
         Paint::Text,
@@ -196,6 +202,7 @@ impl Paint {
         Paint::Io,
         Paint::Fault,
         Paint::Screen,
+        Paint::Readout,
         Paint::Halo,
         Paint::Bench,
         Paint::FaultText,
@@ -205,6 +212,7 @@ impl Paint {
         match self {
             Paint::Ink => p.ink,
             Paint::Tile => p.tile,
+            Paint::Logic => p.logic,
             Paint::StateTint => p.state_tint,
             Paint::IoTint => p.io_tint,
             Paint::Text => p.text,
@@ -221,6 +229,7 @@ impl Paint {
             Paint::Io => p.io,
             Paint::Fault => p.fault,
             Paint::Screen => p.screen,
+            Paint::Readout => p.readout,
             Paint::Halo => p.halo,
             Paint::Bench => p.bench,
             Paint::FaultText => p.fault_text,
@@ -229,7 +238,7 @@ impl Paint {
 
     pub fn family_fill(family: Family) -> Paint {
         match family {
-            Family::Logic => Paint::Tile,
+            Family::Logic => Paint::Logic,
             Family::State => Paint::StateTint,
             Family::Io => Paint::IoTint,
         }
@@ -763,13 +772,30 @@ impl MeshKey {
 pub struct CanvasFonts {
     pub name: Handle<Font>,
     pub mono: Handle<Font>,
+    /// Nunito ExtraBold, the fallback for characters a theme's face lacks
+    /// (the theme faces are cut to Latin: without a fallback a name with
+    /// one missing character is not drawn whole).
+    pub fallback: Handle<Font>,
+    /// The theme face `name` holds, and every face loaded so far (a
+    /// theme's face is loaded when it is first chosen).
+    pub name_face: Option<crate::theme::UiFont>,
+    pub faces: HashMap<crate::theme::UiFont, Handle<Font>>,
 }
 
 impl CanvasFonts {
     pub fn name(&self, size: f32) -> TextFont {
         TextFont {
-            font: self.name.clone().into(),
+            font: self.name_source(),
             ..TextFont::from_font_size(size)
+        }
+    }
+
+    /// The font of names: the theme's face, then Nunito for what it lacks.
+    pub fn name_source(&self) -> FontSource {
+        if self.name == self.fallback {
+            FontSource::Handle(self.name.clone())
+        } else {
+            FontSource::list([self.name.clone(), self.fallback.clone()])
         }
     }
 
@@ -803,11 +829,26 @@ impl FromWorld for CanvasArt {
                 );
             }
         }
+        let face = world
+            .get_resource::<Theme>()
+            .map_or(crate::theme::UiFont::NunitoExtraBold, |t| t.fonts().heavy);
         let fonts = match world.get_resource_mut::<Assets<Font>>() {
-            Some(mut assets) => CanvasFonts {
-                name: assets.add(Font::from_bytes(fonts::NUNITO_EXTRABOLD.to_vec())),
-                mono: assets.add(Font::from_bytes(fonts::JETBRAINS_MONO_BOLD.to_vec())),
-            },
+            Some(mut assets) => {
+                let fallback = assets.add(Font::from_bytes(fonts::NUNITO_EXTRABOLD.to_vec()));
+                let mut faces =
+                    HashMap::from([(crate::theme::UiFont::NunitoExtraBold, fallback.clone())]);
+                let name = faces
+                    .entry(face)
+                    .or_insert_with(|| assets.add(Font::from_bytes(face.bytes().to_vec())))
+                    .clone();
+                CanvasFonts {
+                    mono: assets.add(Font::from_bytes(fonts::JETBRAINS_MONO_BOLD.to_vec())),
+                    name_face: Some(face),
+                    faces,
+                    name,
+                    fallback,
+                }
+            }
             None => CanvasFonts::default(),
         };
         Self {
@@ -819,6 +860,29 @@ impl FromWorld for CanvasArt {
 }
 
 impl CanvasArt {
+    /// Make `face` the font of names, loading it on first use. Returns
+    /// the old and new font sources when it changed (texts set in the old
+    /// one move to the new one: see `apply_theme_to_canvas_system`).
+    pub fn use_name_face(
+        &mut self,
+        face: crate::theme::UiFont,
+        assets: &mut Assets<Font>,
+    ) -> Option<(FontSource, FontSource)> {
+        if self.fonts.name_face == Some(face) {
+            return None;
+        }
+        let handle = self
+            .fonts
+            .faces
+            .entry(face)
+            .or_insert_with(|| assets.add(Font::from_bytes(face.bytes().to_vec())))
+            .clone();
+        self.fonts.name_face = Some(face);
+        let old = self.fonts.name_source();
+        self.fonts.name = handle;
+        Some((old, self.fonts.name_source()))
+    }
+
     pub fn material(&self, paint: Paint) -> Handle<ColorMaterial> {
         self.materials.get(&paint).cloned().unwrap_or_default()
     }
@@ -935,6 +999,34 @@ pub fn bench_material(image: Handle<Image>) -> ColorMaterial {
 
 #[cfg(test)]
 mod tests {
+
+    /// Canvas names in a theme's face fall back to Nunito for what the
+    /// face lacks (a name with one missing character would not be drawn
+    /// whole); the Workshop's Nunito needs no fallback.
+    #[test]
+    fn theme_faces_fall_back_to_nunito_on_the_canvas() {
+        use crate::theme::{SignalColors, ThemeId};
+        let mut world = World::new();
+        world.init_resource::<Assets<Font>>();
+        world.insert_resource(Theme::themed(ThemeId::Toybox, SignalColors::Standard));
+        let mut art = CanvasArt::from_world(&mut world);
+        let fonts = art.fonts.clone();
+        assert_eq!(
+            fonts.name(13.0).font,
+            FontSource::list([fonts.name.clone(), fonts.fallback.clone()])
+        );
+        let mut assets = world.resource_mut::<Assets<Font>>();
+        let (old, new) = art
+            .use_name_face(crate::theme::UiFont::NunitoExtraBold, &mut assets)
+            .unwrap();
+        assert_eq!(old, fonts.name(13.0).font);
+        assert_eq!(new, FontSource::Handle(fonts.fallback.clone()));
+        assert!(
+            art.use_name_face(crate::theme::UiFont::NunitoExtraBold, &mut assets)
+                .is_none()
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -1109,7 +1201,9 @@ mod tests {
         for paint in Paint::ALL {
             assert_eq!(
                 paint.color(&Palette::DAY) == paint.color(&Palette::NIGHT),
-                paint == Paint::On,
+                // Marigold is the same day and night, on wires and on
+                // readout screens.
+                matches!(paint, Paint::On | Paint::Readout),
                 "{paint:?}"
             );
         }

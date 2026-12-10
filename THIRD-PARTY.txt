@@ -1,0 +1,70 @@
+GateQuest: third-party content shipped with the game
+=====================================================
+
+This file ships with every desktop release (licenses/THIRD-PARTY.txt).
+
+
+Fonts (compiled into the executable)
+------------------------------------
+
+- Nunito, by the Nunito Project Authors. SIL Open Font License 1.1;
+  the licence text is in licenses/OFL-Nunito.txt.
+- JetBrains Mono, by the JetBrains Mono Project Authors. SIL Open Font
+  License 1.1; the licence text is in licenses/OFL-JetBrainsMono.txt.
+
+
+Built-in workspaces (assets/workspaces)
+---------------------------------------
+
+nes: the NES workspace. Its cartridges are empty: no ROM image ships
+with it (the player inserts one). The NES itself (the circuit) is part of
+GateQuest.
+
+gb: the Game Boy workspace. Its cartridge slot holds the ROM image of
+"Libbet and the Magic Floor":
+
+    Copyright 2002, 2012 Martin Korth (the original game, Magic Floor)
+    Copyright 2018, 2024 Damian Yerrick (this version)
+    https://github.com/pinobatch/libbet
+
+  Libbet is free software under the zlib License (its LICENSE file):
+
+    Copyright (c) 2018 Damian Yerrick
+
+    This software is provided 'as-is', without any express or implied
+    warranty. In no event will the authors be held liable for any damages
+    arising from the use of this software.
+
+    Permission is granted to anyone to use this software for any purpose,
+    including commercial applications, and to alter it and redistribute it
+    freely, subject to the following restrictions:
+
+    1. The origin of this software must not be misrepresented; you must not
+       claim that you wrote the original software. If you use this software
+       in a product, an acknowledgment in the product documentation would be
+       appreciated but is not required.
+    2. Altered source versions must be plainly marked as such, and must not be
+       misrepresented as being the original software.
+    3. This notice may not be removed or altered from any source distribution.
+
+  The ROM image is unaltered. The Game Boy itself (the circuit) is part of
+  GateQuest.
+
+riscv: the RISC-V computer workspace. Its ROM holds programs written for
+GateQuest (riscv/sw in the GateQuest sources), part of GateQuest.
+
+
+Sounds
+------
+
+Every sound is synthesized by the game's own code; there are no
+third-party recordings.
+
+
+Libraries
+---------
+
+The executable is built from Rust crates (Bevy, egui and their
+dependencies) under permissive licences. Each crate, its licence and the
+licence texts are listed in licenses/CRATE-LICENSES.txt, generated for
+every release by cargo-about (about.toml in the GateQuest sources).

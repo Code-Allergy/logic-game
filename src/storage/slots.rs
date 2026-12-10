@@ -130,6 +130,12 @@ pub struct Slots {
     next_seq: u64,
     failures: Vec<WriteFailure>,
     generation: u64,
+    /// Deletes waiting for a write: `(write, key to delete, that key's
+    /// last write when the delete was asked)`. The key is deleted once the
+    /// write succeeds, unless it was written again since (a newer version
+    /// under the old name), and kept if the write fails (see
+    /// [`Slots::remove_once_stored`]).
+    deferred: Vec<(u64, String, Option<u64>)>,
     persist: Box<dyn Persist>,
 }
 
@@ -174,6 +180,7 @@ impl Slots {
             next_seq: 0,
             failures: Vec::new(),
             generation: 0,
+            deferred: Vec::new(),
             persist,
         }
     }
@@ -262,13 +269,17 @@ impl Slots {
         Some((key, self.slot_state(key)?))
     }
 
-    /// Whether every slot is held by the storage and no write (or delete)
-    /// is running.
+    /// Whether every slot of the player's work is held by the storage and
+    /// no write (or delete) of it is running. The game's own records
+    /// (keys with a leading dot: the autosave) do not count: losing one
+    /// loses no saved work.
     pub fn all_durable(&self) -> bool {
-        self.pending.is_empty()
+        let work = |key: &str| !key.starts_with('.');
+        self.pending.values().all(|w| !work(&w.key))
             && self
                 .entries
                 .keys()
+                .filter(|key| work(key))
                 .all(|key| self.slot_state(key) == Some(SlotState::Durable))
     }
 
@@ -308,6 +319,29 @@ impl Slots {
         self.entries.remove(key);
         self.generation += 1;
         self.started(seq, started).map(|()| true)
+    }
+
+    /// Delete the entry under `old` once the entry under `new` is held by
+    /// the storage (a rename: the two are separate writes, and the old
+    /// one must not go if the new one fails). Now when it already is;
+    /// after its running write, if that succeeds; never when its last
+    /// write failed (both are kept), nor when `old` is written again in
+    /// the meantime (a newer version under the old name). `Ok(true)` when
+    /// the delete is made or waits.
+    pub fn remove_once_stored(&mut self, old: &str, new: &str) -> Result<bool, String> {
+        let latest = self.entries.get(new).and_then(|e| e.latest);
+        match self.slot_state(new) {
+            Some(SlotState::Durable) => self.remove(old),
+            Some(SlotState::Pending) => match latest.filter(|seq| self.pending.contains_key(seq)) {
+                Some(seq) => {
+                    let old_latest = self.entries.get(old).and_then(|e| e.latest);
+                    self.deferred.push((seq, old.to_string(), old_latest));
+                    Ok(true)
+                }
+                None => Ok(false),
+            },
+            _ => Ok(false),
+        }
     }
 
     fn begin(&mut self, key: &str, name: &str, delete: bool) -> u64 {
@@ -351,6 +385,22 @@ impl Slots {
             && entry.latest == Some(seq)
         {
             entry.outcome = Some(result.clone());
+        }
+        // Deletes that waited for this write: made now it is stored,
+        // dropped if it failed (the old entry is kept).
+        let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred)
+            .into_iter()
+            .partition(|(s, _, _)| *s == seq);
+        self.deferred = rest;
+        if result.is_ok() {
+            for (_, key, then) in due {
+                // Written again since the delete was asked (or deleted):
+                // that is newer work, and it stays.
+                let unchanged = self.entries.get(&key).is_some_and(|e| e.latest == then);
+                if unchanged {
+                    let _ = self.remove(&key);
+                }
+            }
         }
         if let Err(message) = result {
             self.failures.push(WriteFailure {
@@ -422,6 +472,22 @@ pub(crate) mod tests {
         assert!(err.contains("blocked by the browser"), "{err}");
         assert!(err.contains("Export"), "{err}");
         assert!(gone.get("a").is_none());
+    }
+
+    /// The game's own records (a leading dot: the autosave) never make
+    /// the player's work count as not kept.
+    #[test]
+    fn hidden_records_do_not_count_as_unkept_work() {
+        let persist = ManualPersist::default();
+        let mut slots = Slots::new(Box::new(persist.clone()));
+        slots.loaded(Vec::new());
+        slots.put(".autosave", slot(".autosave", "{}")).unwrap();
+        assert!(slots.all_durable(), "a running autosave write");
+        let seq = persist.started.lock().unwrap()[0].0;
+        slots.finish(seq, Err("QuotaExceededError".into()));
+        assert!(slots.all_durable(), "a failed autosave write");
+        slots.put("a", slot("A", "1")).unwrap();
+        assert!(!slots.all_durable(), "the player's work still counts");
     }
 
     #[test]

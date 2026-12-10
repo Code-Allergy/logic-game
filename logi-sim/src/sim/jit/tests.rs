@@ -358,6 +358,13 @@ fn shift_ops_match_their_definitions() {
     crate::sim::shift_cases::shlv_semantics(true);
 }
 
+/// The JIT's `Shr` and `Shl` on 64-, 32- and 12-bit operands, at the
+/// masks where it shifts by rotating (`clif::shift_right`).
+#[cfg_attr(test, test)]
+fn slices_match_their_definitions() {
+    crate::sim::shift_cases::slice_semantics(true);
+}
+
 /// Master/slave registers, a latch and a RAM written on clock high, per
 /// clock of `periods` (common period: their least common multiple).
 fn clocked(periods: &[u32]) -> Design {
@@ -449,11 +456,92 @@ fn superstep_mutations_are_caught() {
     for p in &programs {
         check_batches(p, 1).unwrap();
     }
-    for m in 1..=3 {
+    for m in 1..=4 {
         super::MUTATION.set(m);
         let caught = programs.iter().any(|p| check_batches(p, 1).is_err());
         super::MUTATION.set(0);
         assert!(caught, "mutation {m} is not caught");
+    }
+}
+
+/// Early copies (`superstep::early_copies`) never go between two items
+/// of one guarded range: that would split the range, which then tests
+/// its guard twice and stores what crosses the split. Exact either way,
+/// so `check_batches` cannot see it; this checks the stream itself (with
+/// mutation 6, which allows it, it must find a split).
+#[cfg_attr(test, test)]
+fn early_copies_never_split_a_guarded_range() {
+    use super::superstep::{MUTATION, SItem, stream};
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            MUTATION.set(0);
+        }
+    }
+    let _reset = Reset;
+    // A register `a` loading an input, and a register `b` that loads a
+    // chain of operations on `a` and itself when the input `en` is 1: the
+    // chain is a guarded range, and `a` is last read early inside it.
+    let mut d = Design::new("split");
+    let r = d.root;
+    let mut bb = d.builder(r);
+    let en = bb.input("en", 1);
+    let one = bb.one();
+    let (ra, a) = bb.state_placeholder(crate::netlist::NodeKind::Register { w: 8 });
+    let (rb, b) = bb.state_placeholder(crate::netlist::NodeKind::Register { w: 8 });
+    let din = bb.input("din", 8);
+    bb.connect(one, (ra, 0));
+    bb.connect(din, (ra, 1));
+    let mut x = bb.xor(a, b);
+    for k in 1..8u64 {
+        let c = bb.konst(8, k * 37);
+        x = if k % 2 == 0 {
+            bb.xor(x, c)
+        } else {
+            bb.add(x, c, None).0
+        };
+        x = bb.xor(x, b);
+    }
+    let bn = bb.mux(en, b, x);
+    bb.connect(one, (rb, 0));
+    bb.connect(bn, (rb, 1));
+    bb.output("b", b);
+    let p = program(&d, &Options::default());
+    for (m, splits) in [(0, false), (6, true)] {
+        MUTATION.set(m);
+        let s = Sim::with_options(
+            Arc::clone(&p),
+            SimOptions {
+                guard_min: 1,
+                // Two ticks: the first settle's commits follow it.
+                superstep_ticks: 2,
+                ..SimOptions::jit()
+            },
+        );
+        let bodies = s.body_refs();
+        let (parts, live_end) = s.super_parts(&bodies).expect("a superstep");
+        let sup = super::SuperRef {
+            parts: &parts,
+            ticks: parts.len() as u64 / 2,
+            live_end: &live_end,
+            chunk: usize::MAX,
+        };
+        let st = stream(&p, &bodies, &sup);
+        let flat = st.chunks.concat();
+        let split = flat
+            .windows(3)
+            .any(|w| matches!(w[1].0, SItem::Commit { .. }) && w[0].1 != 0 && w[0].1 == w[2].1);
+        let commits = flat
+            .iter()
+            .filter(|x| matches!(x.0, SItem::Commit { .. }))
+            .count();
+        assert!(
+            commits > 0 && !st.regions.is_empty(),
+            "a test with commits and guards: {commits} commits, {} regions, parts {parts:?}",
+            st.regions.len()
+        );
+        assert_eq!(split, splits, "mutation {m}");
+        check_batches(&p, 1).unwrap_or_else(|e| panic!("mutation {m}: {e}"));
     }
 }
 
@@ -697,6 +785,14 @@ pub fn all() -> Vec<(&'static str, fn())> {
         (
             "shift_ops_match_their_definitions",
             shift_ops_match_their_definitions,
+        ),
+        (
+            "slices_match_their_definitions",
+            slices_match_their_definitions,
+        ),
+        (
+            "early_copies_never_split_a_guarded_range",
+            early_copies_never_split_a_guarded_range,
         ),
         (
             "supersteps_match_single_ticks_over_every_common_period",

@@ -1,0 +1,11 @@
+{
+  "format": "gatequest-scene",
+  "version": 1,
+  "_comment": "The browser path (wasm32): the interpreter against the wasm JIT as the web build runs them, in headless Chromium. Slower tier, needs wasm-bindgen and Playwright: `cargo xtask perf scenes web`. `runtime: both` makes web.<name>@interp and web.<name>@jit. The native runner does not run these.",
+  "defaults": {"tier": "web", "runtime": "both", "reps": 5},
+  "scenes": [
+    {"name": "web.nes", "about": "the bundled NES workspace (nestest) in the browser", "workspace": "../../nes/workspace", "measure": {"ticks": 200000}},
+    {"name": "web.cpu16", "about": "the gate-level CPU in the browser", "workspace": "demo:cpu16", "measure": {"ticks": 200000}},
+    {"name": "web.cpu16_rtl", "about": "the RTL CPU in the browser", "workspace": "demo:cpu16_rtl", "measure": {"ticks": 400000}}
+  ]
+}

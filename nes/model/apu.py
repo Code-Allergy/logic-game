@@ -293,6 +293,123 @@ class Noise:
             self.env_start = 1
 
 
+# The DMC's timer periods (NTSC), in CPU cycles per output bit.
+DMC_PERIODS = (428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54)
+
+
+class Dmc:
+    """The delta modulation channel: a sample reader (a byte fetched by DMA
+    into a one-byte buffer), an output unit (an 8-bit shift register moved a
+    bit per timer period, adding or subtracting 2 from a 7-bit level) and the
+    IRQ at the end of a sample. Its DMA is the machine's (`nesrun.py`): the
+    channel only says when it wants a byte (`want_dma`, set by `start()`,
+    cleared by `fetched`), at which address, and is given the byte. The
+    $4015 enable and disable take effect with delays that depend on the
+    parity of the CPU cycle, as on the chip. Not modelled: the hardware's
+    sample-duplication glitches when a one-byte sample's fetch ends at the
+    moment the bit counter wraps."""
+
+    def __init__(self):
+        self.sample_addr = 0xC000
+        self.sample_len = 1
+        self.reset()
+
+    def reset(self):
+        self.irq_en = 0
+        self.loop = 0
+        self.level = 0
+        self.cur_addr = 0
+        self.bytes = 0
+        self.buffer = 0
+        self.empty = 1
+        self.shift = 0
+        self.bits = 8
+        self.silence = 1
+        self.start_delay = 0
+        self.disable_delay = 0
+        self.irq = 0
+        self.period = DMC_PERIODS[0] - 1
+        self.timer = self.period
+        self.want_dma = False         # set when a fetch is wanted; the machine clears it
+        self.stop_dma = False         # set when a pending fetch must be cancelled
+
+    def init_sample(self):
+        self.cur_addr = self.sample_addr
+        self.bytes = self.sample_len
+
+    def start(self):
+        if self.empty and self.bytes > 0:
+            self.want_dma = True
+
+    def fetched(self, value):
+        """The DMA read of the byte at `cur_addr` is done."""
+        if self.bytes > 0:
+            self.buffer = value
+            self.empty = 0
+            self.cur_addr = 0x8000 if self.cur_addr == 0xFFFF else self.cur_addr + 1
+            self.bytes -= 1
+            if self.bytes == 0:
+                if self.loop:
+                    self.init_sample()
+                elif self.irq_en:
+                    self.irq = 1
+
+    def set_enabled(self, enabled, even):
+        """A $4015 write (`even`: the CPU cycle count is even at the write)."""
+        if not enabled:
+            if self.disable_delay == 0:
+                self.disable_delay = 2 if even else 3
+        elif self.bytes == 0:
+            self.init_sample()
+            self.start_delay = 2 if even else 3
+
+    def cycle(self, regs):
+        """One CPU cycle: the register writes, the delays, the timer."""
+        if 0 in regs:
+            d = regs[0]
+            self.irq_en, self.loop = d >> 7, d >> 6 & 1
+            self.period = DMC_PERIODS[d & 15] - 1
+            if not self.irq_en:
+                self.irq = 0
+        if 1 in regs:
+            self.level = regs[1] & 127
+        if 2 in regs:
+            self.sample_addr = 0xC000 | regs[2] << 6
+        if 3 in regs:
+            self.sample_len = regs[3] << 4 | 1
+        if self.disable_delay:
+            self.disable_delay -= 1
+            if self.disable_delay == 0:
+                self.bytes = 0
+                self.stop_dma = True
+        if self.start_delay:
+            self.start_delay -= 1
+            if self.start_delay == 0:
+                self.start()
+        if self.timer == 0:
+            self.timer = self.period
+            if not self.silence:
+                if self.shift & 1:
+                    if self.level <= 125:
+                        self.level += 2
+                elif self.level >= 2:
+                    self.level -= 2
+                self.shift >>= 1
+            self.bits -= 1
+            if self.bits == 0:
+                self.bits = 8
+                if self.empty:
+                    self.silence = 1
+                else:
+                    self.silence = 0
+                    self.shift = self.buffer
+                    self.empty = 1
+                    if self.start_delay == 0:
+                        self.start()
+        else:
+            self.timer -= 1
+
+
 class Apu:
     def __init__(self):
         self.p1 = Pulse(1)
@@ -309,6 +426,7 @@ class Apu:
         self.noise_len = Length()
         self.tri = Triangle(self.tri_len)
         self.noise = Noise(self.noise_len)
+        self.dmc = Dmc()
         self.reset()
 
     def reset(self):
@@ -318,6 +436,7 @@ class Apu:
         inhibit bit stay, as do the channels' other registers."""
         for ln in (self.p1.len, self.p2.len, self.tri_len, self.noise_len):
             ln.reset()
+        self.dmc.reset()
         self.fc = 0
         self.delay = 0
         self.irq_flag = 0
@@ -325,16 +444,17 @@ class Apu:
     # outputs, of the state after a cycle
     @property
     def irq(self):
-        return self.irq_flag
+        return self.irq_flag | self.dmc.irq
 
     def status(self):
-        """The $4015 bits the channels drive (bit 5 is open bus; the DMC's
-        bits, 4 and 7, read 0 until stage C)."""
-        return self.irq_flag << 6 | (self.noise_len.count > 0) << 3 | (self.tri_len.count > 0) << 2 | (self.p2.len.count > 0) << 1 | (self.p1.len.count > 0)
+        """The $4015 value but for bit 5, the open bus: the channels' length
+        counters (bits 0-3), the DMC's bytes remaining (4), the frame IRQ flag
+        (6) and the DMC's IRQ flag (7)."""
+        return self.dmc.irq << 7 | (self.dmc.bytes > 0) << 4 | self.irq_flag << 6 | (self.noise_len.count > 0) << 3 | (self.tri_len.count > 0) << 2 | (self.p2.len.count > 0) << 1 | (self.p1.len.count > 0)
 
-    def mix(self, dmc=0):
+    def mix(self):
         return (PULSE_TABLE[self.p1.out() + self.p2.out()]
-                + TND_TABLE[3 * self.tri.out() + 2 * self.noise.out() + dmc])
+                + TND_TABLE[3 * self.tri.out() + 2 * self.noise.out() + self.dmc.level])
 
     @property
     def out(self):
@@ -352,7 +472,8 @@ class Apu:
             value = self.status()
         regs = ({}, {})
         tri_en = noise_en = tri_halt = tri_load = noise_halt = noise_load = None
-        tregs, nregs = {}, {}
+        tregs, nregs, dregs = {}, {}, {}
+        dmc_en = None
         if write is not None:
             addr, data = write
             if 0x4000 <= addr <= 0x4007:
@@ -369,7 +490,10 @@ class Apu:
                     noise_halt = data >> 5 & 1
                 elif addr == 0x400F:
                     noise_load = data >> 3
+            elif 0x4010 <= addr <= 0x4013:
+                dregs[addr & 3] = data
             elif addr == 0x4015:
+                dmc_en = data >> 4 & 1
                 regs[0]['en'] = data & 1
                 regs[1]['en'] = data >> 1 & 1
                 tri_en, noise_en = data >> 2 & 1, data >> 3 & 1
@@ -404,6 +528,10 @@ class Apu:
         self.p2.cycle(apu_tick, quarter, half, regs[1])
         self.tri.cycle(quarter, tregs)
         self.noise.cycle(apu_tick, quarter, nregs)
+        if dmc_en is not None:
+            self.dmc.irq = 0
+            self.dmc.set_enabled(dmc_en, self.cycles & 1 == 0)   # the CPU cycle count (here, counting the reset cycle) is even
+        self.dmc.cycle(dregs)
         self.tri_len.cycle(half, tri_load, tri_halt, tri_en)
         self.noise_len.cycle(half, noise_load, noise_halt, noise_en)
         self.cycles += 1

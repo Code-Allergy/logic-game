@@ -205,6 +205,7 @@ fn main() -> Result<(), String> {
          [--modes off,on,fallback] [--per-phase N]",
     )?;
     let w = workspace::load(Path::new(&folder))?;
+    w.refuse_empty_cartridge()?;
     let base = SimOptions {
         jit: cfg!(feature = "jit"),
         ..SimOptions::default()

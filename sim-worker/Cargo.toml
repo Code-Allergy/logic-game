@@ -1,6 +1,7 @@
 [package]
 name = "sim-worker"
 version = "0.1.0"
+publish = false
 edition = "2024"
 description = "The simulator in a Web Worker (docs/web-worker-plan.md). wasm32 only."
 

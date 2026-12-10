@@ -177,6 +177,12 @@ fn a_cartridge_goes_into_the_running_nes_and_resets_it() {
     assert_eq!(slot_definition(&mut app), nrom.id);
     run(&mut app, 20);
     assert!(app.world().resource::<SimBridge>().tick_count() >= 20);
+    // It ships with an empty cartridge slot, and says what to do.
+    assert!(
+        feedback(&app).starts_with("Insert a cartridge (.nes) to play"),
+        "{}",
+        feedback(&app)
+    );
 
     // MMC3: 256 KiB of PRG, 128 KiB of CHR.
     let file = ines(4, 16, 16, false);
@@ -298,6 +304,12 @@ fn a_game_boy_rom_goes_into_the_running_game_boy_and_resets_it() {
     )
     .unwrap();
     load(&mut app, ws);
+    run(&mut app, 2);
+    assert!(
+        !feedback(&app).contains("Insert a cartridge"),
+        "Libbet is in: no hint ({})",
+        feedback(&app)
+    );
     let cart_rom = def_named(&app, "cart_rom");
     let mbc1 = def_named(&app, "cart_mbc1");
     assert_eq!(slot_definition(&mut app), cart_rom.id);

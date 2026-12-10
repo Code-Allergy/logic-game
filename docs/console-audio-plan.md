@@ -303,7 +303,7 @@ their halt flags, and `rd` has the room for the other status bits.
 | Test | Result |
 |---|---|
 | `apu_test` 1 len_ctr, 2 len_table, 3 irq_flag, 4 jitter, 5 len_timing, 6 irq_flag_timing | pass, on the model and the console |
-| `apu_test` 7 dmc_basics, 8 dmc_rates | fail, as they must until stage C: 7 first checks the DMC channel's length, its `$4015` bit, IRQ and sample reads; 8 the 16 DMC periods |
+| `apu_test` 7 dmc_basics, 8 dmc_rates | failed until stage C (now pass): 7 first checks the DMC channel's length, its `$4015` bit, IRQ and sample reads; 8 the 16 DMC periods |
 | `instr_misc` 01 to 04, `instr_timing` 1 and 2, `cpu_interrupts_v2` 1 and 5, `cpu_exec_space_apu`, `instr_test-v5` 01 to 16 | pass |
 | `cpu_interrupts_v2` 2, 3 | fail (NMI timing against the CPU; 2 fails identically without the APU) |
 | `cpu_interrupts_v2` 4 | fail (the OAM DMA alignment cycle is not modelled) |
@@ -385,6 +385,37 @@ scripts, and `apu_check.py` covers them.
 SMB3 itself could not be recorded (no copy of the game), so the review by the
 user the milestone asks for is of that demo, a seeded register script, not of
 the game.
+
+### Stage C as built
+
+`apu_dmc` (rate timer, sample address and length, 8-bit shift register, 7-bit
+level with the delta clamp, the IRQ, the `$4015` enable/disable delay of 2 or
+3 cycles by parity) and `dma_ref.v`, one DMA unit that replaces
+`oam_dma_ref.v`: it arbitrates OAM DMA and the DMC's fetches (halt cycle,
+dummy cycle, alignment cycle, get-cycle read; a DMC fetch steals an OAM get
+cycle), repeats the halted read with its side effects (except `$4016/$4017`
+past the first cycle), and merges the read value with the internal-register
+reads on `$4000` to `$401F`. The model (`nes/model/apu.py`, `nesrun.py`) was
+written and checked against the ROMs first; the circuit is compared with it
+tick for tick by `apu_check.py` (five seeded scripts with DMC traffic, 20k to
+50k mixer changes each) and `screen_check.py` (the seven screen-printing ROMs,
+model against console, and against `nes/tests/screen/*.txt`).
+
+| Test | Result |
+|---|---|
+| `apu_test` 7 dmc_basics, 8 dmc_rates | pass on the console |
+| `sprdma_and_dmc_dma`, `_512` | pass |
+| `dmc_dma_during_read4`: `dma_2007_write`, `read_write_2007`, `dma_4016_read` | pass (the ROMs print a verdict) |
+| `dma_2007_read`, `double_2007_read` | the ROMs only print a CRC (`5E3DF9C4`, `D84F6815`); model and console agree, not checked against hardware |
+| whole NES suite | 33 of 36 configs pass; failing: `cpu_interrupts_v2` 2, 3, 4 |
+
+`cpu_interrupts_v2` 4-irq_and_dma still fails (the table ends `8 +525, 9 +526,
+9 +527` where `8 +525, 8 +526, 9 +527` is expected). The OAM DMA alignment is
+now modelled, so the cause is the CPU's interrupt poll, which advances only on
+committed cycles and not on DMA stall cycles. Not fixed here.
+
+Not modelled: the sample-duplication glitches of one-byte samples, OAM DMA
+reads from page `$40`.
 
 **Stage B cost.** The MMC3 script scene (the stand-in for SMB3), the three
 workspaces (before the APU, after stage A, after A and B) measured in five
@@ -534,7 +565,7 @@ Effort is in working days for one agent, rough.
 | 4b | **Built.** RISC-V speaker MMIO (`TONE`, `SAMPLE`) and `tone()` | 1 to 2 | A C program's recording has the expected notes |
 | 5 | **NES APU stage A** (pulses, frame counter, `$4015`, IRQ, pulse mixer), `nes/model/apu.py` | 4 to 6 | Tier-2 APU ROMs and `apu_test` 1 to 6 pass; pulse output events match the model tick for tick on recorded SMB3 register traffic; cost measured. **Built**: all of it except the traffic being SMB3's (seeded scripts instead, no copy of the game); the cost is 20 to 28%, not 5 to 12% (section 3) |
 | 6 | **NES APU stage B** (triangle, noise, full mixer) | 3 to 4 | `apu_test` complete except DMC; SMB3 recording reviewed by you. **Built**: the demo recording `docs/audio/nes-apu-demo.wav` stands in for SMB3 (not available); cost about 5% more than stage A (48% of real time against 51%, MMC3 script scene) |
-| 7 | **NES APU stage C** (DMC, DMA stealing, arbiter with OAM DMA) | 4 to 6 | `apu_test` 7 and 8, `dmc_dma_during_read4`, `sprdma_and_dmc_dma`; every earlier suite still passes |
+| 7 | **NES APU stage C** (DMC, DMA stealing, arbiter with OAM DMA) | 4 to 6 | `apu_test` 7 and 8, `dmc_dma_during_read4`, `sprdma_and_dmc_dma`; every earlier suite still passes. **Built**, see "Stage C as built" |
 | 8 | **Game Boy APU** (four channels, stereo): **built**, `dmg_sound` 12 of 12, `unused_hwio-GS` passes; costs 35% of the speed, not the 4 to 8% estimated (docs/audio.md) | 5 to 7 | `dmg_sound` singles; Libbet recording reviewed by you |
 | 9 | **Speed pass**: APU chips into guarded regions, specialization keys checked, the ring counter replaced by a tick op if it pays | 2 to 3 | The NES and Game Boy lose no more than the estimates above |
 

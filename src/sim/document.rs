@@ -16,6 +16,11 @@ use uuid::Uuid;
 
 use super::GateKind;
 
+/// The geometry type of documents (part positions and sizes), named here
+/// so that code working on documents alone (`crate::workbench`) does not
+/// name Bevy.
+pub use bevy::math::Vec2;
+
 /// Default authoring layer.
 pub const DEFAULT_LAYER_UUID: Uuid = Uuid::from_u128(1);
 

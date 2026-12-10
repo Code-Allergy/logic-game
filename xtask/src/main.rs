@@ -8,6 +8,7 @@
 //! cargo xtask perf compare <base> [<head>]   result files or git revisions
 //! cargo xtask perf check [--metrics FILE]    gate on perf/baseline.json
 //! cargo xtask perf bless                     rewrite perf/baseline.json
+//! cargo xtask perf scenes <list|run|compare|ab|calibrate|merge>   the scene catalog
 //! cargo xtask perf flamegraph <target> [-- args]
 //! cargo xtask perf stat <target> [-- args]
 //! ```
@@ -19,6 +20,7 @@ mod bench;
 mod check;
 mod compare;
 mod profile;
+mod scenes;
 mod util;
 
 use std::process::ExitCode;
@@ -46,6 +48,11 @@ commands:
       --baseline <file>        another baseline file
   bless [--instructions]       measure and rewrite perf/baseline.json
                                (--instructions: also gate perf-stat counts)
+  scenes <cmd> [options]       the scene catalog (perf/scenes/*.json), one process:
+      list | run | compare <base> [<head>] | ab <base-rev> [<head-rev>] | calibrate | merge
+      run: --tier quick|full|web --filter F --reps N --rounds N; results are stored
+      per commit in <target>/perf/scenes/<tier>-<rev>.json
+      ab: interleaved rounds of two builds (ABBA), merged, compared; --md for a table
   flamegraph <target> [-- args]  perf record -g, SVG under <target>/perf/
   stat <target> [-- args]        perf stat hardware counters
       targets: example:<name> (game example), bench:<suite>[/<filter>],
@@ -82,6 +89,7 @@ fn perf(args: &[String]) -> Result<ExitCode, String> {
         Some("compare") => compare::cmd(rest),
         Some("check") => check::check(rest),
         Some("bless") => check::bless(rest),
+        Some("scenes") => scenes::cmd(rest),
         Some("flamegraph") => profile::flamegraph(rest),
         Some("stat") => profile::stat(rest),
         Some("help" | "--help" | "-h") | None => {

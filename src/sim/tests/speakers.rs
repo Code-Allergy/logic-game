@@ -416,13 +416,15 @@ fn a_recording_runs_flat_out_and_hands_back_what_the_speakers_logged() {
     assert!(r.done && !r.broken && r.lost == 0);
     assert_eq!(r.end - r.start, 2000);
     assert_eq!(r.reached, r.end);
-    // An edge every four ticks, starting at the tick it began at.
+    // The level the speaker held when it began, then an edge every four
+    // ticks.
+    assert_eq!((r.events[0].0, r.events[0].1), (0, r.start));
     assert!(
-        r.events.len() >= 499 && r.events.len() <= 501,
+        r.events.len() >= 500 && r.events.len() <= 502,
         "{}",
         r.events.len()
     );
-    assert!(r.events.windows(2).all(|w| w[1].1 - w[0].1 == 4));
+    assert!(r.events[1..].windows(2).all(|w| w[1].1 - w[0].1 == 4));
     // The live ring got nothing during the recording.
     let ring = app
         .world()

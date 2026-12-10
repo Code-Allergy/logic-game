@@ -143,11 +143,51 @@ permissions it has.
   workspace (under a free name if a different workspace has taken its
   name). Read-only demos and untouched or never-saved empty workspaces are
   not saved.
-- The Library's Display section sets the UI size (Auto, 90% to 130%);
-  it and the theme are kept in `.settings.json` in the workspaces folder,
-  next to the demo progress.
+- Autosave: while the open workspace has unsaved changes, they are
+  written every 30 seconds to `.autosave.json` in the workspaces folder
+  (in the web build, a hidden record in browser storage). A save removes
+  it once the save is stored (in the web build, once IndexedDB has it),
+  and so does an exit whose save succeeded; if that save fails, the
+  record stays. If the game did not close cleanly, the editor offers
+  the work back at the next start: Restore opens it as an unsaved
+  workspace (under a free name if a different workspace has its name
+  now), Discard puts it aside as `.autosave.discarded.json`.
+- My workspaces (on the title menu), "Browse workspaces…" in the
+  Library, or `Ctrl+O` open the workspace browser: every saved workspace
+  with when it was saved and its size, the recent ones first, and Open,
+  Rename, Duplicate (a copy with its own identity), Export (web build)
+  and Delete. Deleting on the desktop moves the workspace's folder to
+  the hidden `.trash` folder in the workspaces folder; "Show folder"
+  opens the workspaces folder. The recent list is kept with the
+  settings.
+- The window title names the open workspace, with a `•` while it has
+  unsaved changes.
+- Themes: Workshop day and night, Toybox, Circuit Critters, Bench (a
+  dark instrument panel), Paper Craft and Soft Clay. They change colours
+  and fonts only; the shapes are the same. `T` steps through them, the
+  Library's Display section picks one, and the day/night button goes to
+  Workshop day or night. The colour-blind-safe signal colours (below)
+  work over any theme.
+- The Library's Display section sets the theme, the UI size (Auto, 90% to 130%),
+  the signal colours (Standard, or Colour-blind safe: orange on, slate
+  off, blue buses, brick-red faults, told apart with protanopia,
+  deuteranopia and tritanopia) and Reduce motion (no interface
+  animations; a running circuit's wires and readouts change at most three
+  times a second, so nothing flashes fast). They and the theme are kept
+  in `.settings.json` in the workspaces folder, next to the demo
+  progress. HiDPI screens are handled by the window's scale factor: the
+  UI size is chosen from the window's size in logical pixels.
 - The web build saves in the browser instead (see "Saving in the web
   build" below).
+- A desktop release lists the built-in console workspaces (`nes`, the
+  NES with an empty cartridge slot, `gb`, the Game Boy, and `riscv`,
+  the RISC-V computer) beside yours, read-only:
+  they ship in `assets/workspaces` (staged from `<name>/workspace` by
+  `scripts/stage-release.sh`; see `THIRD-PARTY.txt` for what is in
+  them). Saving one makes your copy in the workspaces folder, which
+  takes its place in the list; remove that folder to get the built-in
+  one back. To try this layout from a checkout:
+  `scripts/stage-release.sh /tmp/gq && BEVY_ASSET_ROOT=/tmp/gq cargo run`.
 
 ### Saving in the web build
 
@@ -203,19 +243,31 @@ returns to the editor. The app still starts on the title menu.
 Opened demos are recorded whenever a demo or gallery item is open, however
 it was opened, and so are passed challenges. Native builds keep the record
 in `.demo-progress.json` in the workspaces folder (see Saving;
-`{"format": "gatequest-progress", "version": 2, "opened": [...], "last":
-"...", "completed": [...]}`, written atomically with a `.bak` of the
-previous one; version 1 files still load; a file that cannot be read is
+`{"format": "gatequest-progress", "version": 3, "opened": [...], "last":
+"...", "completed": [...], "skipped": [...], "lesson": "new"}`, written
+atomically with a `.bak` of the previous one; version 1 and 2 files still
+load, with the lesson counted as skipped when they record any progress; a file that cannot be read is
 kept as `.demo-progress.json.corrupt` before starting over; hidden files
 are not listed as workspaces). The web build keeps it in localStorage
 (`gatequest.progress`).
 
+### First launch
+
+The title's first button follows the player: **Start** opens the first
+lesson, "Light it up", for a new player (place two Inputs, an AND and an
+Output, wire them, switch the Inputs; each step ticks itself off, the
+parts bar points at the part to place, and the circuit is checked by
+itself at the end); **Continue** opens the next challenge for a returning
+one; **Workshop** opens the workshop once every challenge is done or
+skipped. See [docs/onboarding.md](docs/onboarding.md).
+
 ### Challenges
 
-Levels 1 to 7 each have one or two build-it challenges (eleven in all:
-AND and XOR from NAND only, a half and a full adder, an 8-bit adder, a
+Levels 1 to 7 each have build-it challenges (thirteen in all: AND and
+XOR from NAND only, a half and a full adder, an 8-bit adder, a
 multiplexer and a 2-to-4 decoder, an SR latch, a D latch, a 4-bit
-register and a 4-bit counter). They are listed in the level panel under
+register and a 4-bit counter, then a 7-segment digit and a counter shown
+on it, the end of the beginner track). They are listed in the level panel under
 the demos and in the Library; a stop with challenges wears a "done/total"
 pill, and the progress card counts them.
 
@@ -228,7 +280,11 @@ the circuit on a separate simulation, so it is instant and leaves the
 running one alone, and shows "Passed" or the first failing case: its
 inputs, the expected outputs and what the circuit gave (or a part that is
 not allowed, a missing port, a loop). A pass ticks the challenge on the
-map. "Start over" (click twice) goes back to the bare ports. Challenges
+map and offers "Next", the next challenge on the track (manifest order;
+every challenge stays open). "Hint" shows the hints one at a time, "See
+it built" opens the matching demo with a button back, and "Skip" leaves
+a challenge for later. "Start over" (click twice) goes back to the bare
+ports. Challenges
 are defined in `assets/demos/manifest.json` with a starter file each; see
 [docs/save-format.md](docs/save-format.md#challenges).
 

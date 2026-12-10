@@ -8,6 +8,7 @@ use crate::sim::challenges::Challenge;
 use crate::ui_style::stroke;
 
 use super::progress::DemoProgress;
+use super::track::{self, ChallengeState};
 use super::{Action, Kit, thumbnail};
 
 /// The challenges of `level`, in manifest order.
@@ -62,14 +63,17 @@ pub(super) fn heading(ui: &mut Ui, kit: &Kit, done: usize, total: usize) {
 }
 
 /// A challenge card: the starter's ports, title, brief and parts rule, a
-/// done box and the button that opens it.
+/// done box and the button that opens it. `state` is where it stands on
+/// the track ([`track::state`]); the button of the `next` one is the
+/// marigold one.
 pub(super) fn card(
     ui: &mut Ui,
     kit: &Kit,
     challenge: &'static Challenge,
-    done: bool,
+    (state, next): (ChallengeState, bool),
     actions: &mut Vec<Action>,
 ) {
+    let done = state == ChallengeState::Done;
     let s = kit.s;
     let p = kit.p;
     let outline = 8.0 * s;
@@ -167,12 +171,29 @@ pub(super) fn card(
             ui.id().with(("challenge_tick", &challenge.id)),
             Sense::hover(),
         )
-        .on_hover_text(if done {
-            "Done: your circuit passed the check."
-        } else {
-            "Not done yet: open it, build it and press Check."
+        .on_hover_text(match state {
+            ChallengeState::Done => "Done: your circuit passed the check.",
+            ChallengeState::Skipped => "Skipped: open it any time to build it.",
+            ChallengeState::Locked => "Locked: the challenges before it come first.",
+            ChallengeState::Open => "Not done yet: open it, build it and press Check.",
         });
     kit.tick_box(&painter, tick_rect, done, tick_response.hovered());
+    let note = match state {
+        ChallengeState::Skipped => Some("Skipped"),
+        ChallengeState::Locked => Some("Locked"),
+        _ if next => Some("Up next"),
+        _ => None,
+    };
+    if let Some(note) = note {
+        kit.text(
+            &painter,
+            egui::pos2(tick_rect.min.x - 8.0 * s, tick_rect.center().y),
+            Align2::RIGHT_CENTER,
+            note,
+            kit.heavy(11.0),
+            if next { p.text } else { p.text_secondary },
+        );
+    }
     if done {
         // A tick in the box.
         let a = tick_rect.center();
@@ -185,16 +206,24 @@ pub(super) fn card(
         painter.line_segment([pts[0], pts[1]], line);
         painter.line_segment([pts[1], pts[2]], line);
     }
-    let label = if done { "Again" } else { "Build it" };
+    let label = match state {
+        ChallengeState::Done => "Again",
+        ChallengeState::Locked if track::LOCK_POLICY == track::LockPolicy::Soft => "Skip ahead",
+        _ => "Build it",
+    };
     if kit
         .button(
             ui,
             button,
             &format!("challenge_open_{}", challenge.id),
             label,
-            !done,
+            next,
         )
-        .on_hover_text("Open it as your own workspace, with the ports placed")
+        .on_hover_text(if state == ChallengeState::Locked {
+            "Finish the challenges before it first"
+        } else {
+            "Open it as your own workspace, with the ports placed"
+        })
         .clicked()
     {
         actions.push(Action::OpenChallenge(challenge));

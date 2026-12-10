@@ -5,7 +5,7 @@
 
 CPU (`cpu6502`) at one cycle per three PPU dots (`div3`), the reference
 PPU (`ppu_ref`, nes/rtl/ppu_ref.v) with the gate-level `ppu_timing`, OAM
-DMA (`oam_dma_ref`, nes/rtl/oam_dma_ref.v), the APU (`apu_ref`,
+the DMA unit (`dma_ref`, nes/rtl/dma_ref.v: OAM DMA and the DMC's fetches), the APU (`apu_ref`,
 nes/rtl/apu_ref.v) with a Speaker, a cartridge slot and the Screen.
 
     python3 nes/gen/console.py --apu-patch > nes/build/apu_patch.json
@@ -187,7 +187,8 @@ IO_EQ = eqc(12, 0x4016 >> 1 & 0xFFF)
 # is ORed with the cartridge's. Its mixer feeds a Speaker whose tick is one
 # PPU dot, the circuit's own clock (5 369 318 Hz).
 APU_PARTS = [
-    use("apu", "apu_ref"), gate("apu_res", "Not"), gate("irq_and", "And"),
+    use("apu", "apu_ref"), gate("p1_sh2", "And"), gate("p1_sh3", "Or"), gate("p1_nnp", "Not"),
+    gate("apu_res", "Not"), gate("irq_and", "And"),
     gate("apu_or", "Or"), gate("apu_nor", "Not"), gate("apu_n15", "Not"), gate("lat_en", "And"),
     {"name": "speaker", "type": "Speaker", "w": 16, "mode": "Level", "signed": False,
      "clock": 5369318, "volume": 100, "pan": 0},
@@ -203,9 +204,26 @@ APU_WIRES = [
     ["apu_nor", "s2.b"], ["apu_n15", "lat_en.b"], ["lat_en", "latch.En"],
     ["apu.rd:0..5", "din.D5:0..5"], ["latch.Q:5", "din.D5:5"], ["apu.rd:6..8", "din.D5:6..8"],
     ["apu.mix", "speaker.value"],
+    # The DMA unit: the DMC's requests and bytes, the pad shifts it hides or adds.
+    ["apu_res", "dma.res"], ["apu.phase_o", "dma.phase"],
+    ["apu.dmc_want", "dma.want"], ["apu.dmc_stop", "dma.stop"], ["apu.dmc_addr", "dma.dmc_addr"],
+    ["dma.got", "apu.dmc_got"], ["dma.data", "apu.dmc_data"], ["dma.int15", "apu.int15"],
+    ["apu.rd:0..5", "dma.status:0..5"], ["latch.Q:5", "dma.status:5"], ["apu.rd:6..8", "dma.status:6..8"],
+    ["pad1.q", "dma.pad_bit"], ["latch.Q", "dma.latch"],
+    ["p1_shift", "p1_sh2.a"], ["dma.nopad", "p1_nnp"], ["p1_nnp", "p1_sh2.b"], ["p1_sh2", "p1_sh3.a"], ["dma.intpad", "p1_sh3.b"],
+    ["p1_sh3", "pad1.shift"],
+]
+# The DMA unit's old wires, which a workspace made before it gets again when
+# the unit is replaced.
+DMA_WIRES = [
+    ["dma.rdy", "cpu.rdy"], ["cpu.addr", "dma.cpu_addr"], ["cpu.rw", "dma.cpu_rw"],
+    ["cpu.dout", "dma.cpu_dout"], ["dma.addr:0..8", "bus_lo.B"], ["dma.addr:8..16", "bus_hi.B"],
+    ["dma.dout", "bus_d.B"], ["dma.rw", "bus_rw.B"],
+    ["dma.own", "bus_lo.S", "bus_hi.S", "bus_d.S", "bus_rw.S"], ["din.Y", "dma.din"],
 ]
 # What an existing workspace must detach before the new wires go in.
-APU_UNWIRE = ["cpu.irq_n", "din.S5", "s2.b", "latch.En"]
+APU_UNWIRE = ["cpu.irq_n", "din.S5", "s2.b", "latch.En", "pad1.shift", "cpu.rdy", "bus_lo.B", "bus_hi.B",
+              "bus_d.B", "bus_rw.B", "bus_lo.S", "bus_hi.S", "bus_d.S", "bus_rw.S"]
 
 ONE = {"name": "one", "type": "Const", "value": 1}
 root = [
@@ -221,7 +239,7 @@ root = [
         {"name": "lxa_magic", "type": "Const", "w": 8, "value": 0xFF},
         {"name": "magic_shown", "type": "Display", "w": 8},
         use("por", "por"), gate("nrst", "Not"), gate("res", "And"),
-        use("div", "div3"), use("cpu", "cpu6502"), use("dma", "oam_dma_ref"),
+        use("div", "div3"), use("cpu", "cpu6502"), use("dma", "dma_ref"),
         *APU_PARTS,
         # The system bus: the CPU's, or the DMA unit's while it owns it.
         use("bus_lo", "mux2x8"), use("bus_hi", "mux2x8"), use("bus_d", "mux2x8"), use("bus_rw", "mux2"),
@@ -263,7 +281,7 @@ root = [
         ["io", "p1.a", "io_rd.a"], ["na0", "p1.b"], ["bus_rw.Y", "io_rd.b"],
         ["io_rd", "nio_rd", "din.S4"], ["s2", "din.S2"],
         ["p1", "p1_rd.a", "p1_wr.a", "p1_bit.b"], ["io_rd", "p1_rd.b"],
-        ["p1_rd", "p1_shift.a"], ["div.ce", "p1_shift.b", "p1_wrc.b"], ["p1_shift", "pad1.shift"],
+        ["p1_rd", "p1_shift.a"], ["div.ce", "p1_shift.b", "p1_wrc.b"], 
         ["wr", "p1_wr.b"], ["p1_wr", "p1_wrc.a"], ["p1_wrc", "strobe.En"], ["bus_d.Y:0", "strobe.D"],
         ["strobe.Q", "pad1.strobe"], ["div.ce", "pad1.ce"], ["pad1.q", "p1_bit.a"],
         *[["p1_" + b, f"pad1.{b}"] for b in BUTTONS],
@@ -296,8 +314,10 @@ if __name__ == "__main__":
         # `nio_rd` -> `s2.b` wire and `div.ce` -> `latch.En` are among them.
         patch = {"circuit": "main", "ops": [
             {"unwire": APU_UNWIRE},
-            {"add": APU_PARTS},
-            {"wire": APU_WIRES + [["div.ce", "apu.ce", "lat_en.a"]]},
+            # a swapped cell keeps its pin numbers, not its pin names: replace the unit
+            {"remove": ["dma"]},
+            {"add": [use("dma", "dma_ref"), *APU_PARTS]},
+            {"wire": APU_WIRES + DMA_WIRES + [["div.ce", "apu.ce", "lat_en.a", "dma.ce"]]},
         ]}
         json.dump({"edits": [patch]}, sys.stdout, indent=1)
         print()

@@ -304,6 +304,7 @@ fn main() -> Result<(), String> {
         .cloned()
         .unwrap_or_else(|| "raw,chunk:4096,local,engine".into());
     let w = workspace::load(Path::new(folder))?;
+    w.refuse_empty_cartridge()?;
     let design = Arc::new(w.design);
     let program = Arc::new(compile(&design, &options).map_err(|e| format!("{e:?}"))?);
     let sim_options = SimOptions {

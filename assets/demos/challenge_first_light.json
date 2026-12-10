@@ -1,0 +1,13 @@
+{
+  "format": "gatequest-workspace",
+  "version": 6,
+  "root": "main",
+  "circuits": [
+    {
+      "name": "main",
+      "title": "Light it up",
+      "nodes": [],
+      "wires": []
+    }
+  ]
+}

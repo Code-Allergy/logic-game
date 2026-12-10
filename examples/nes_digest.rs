@@ -68,7 +68,9 @@ fn main() -> Result<(), String> {
         .ok_or("usage: nes_digest <workspace folder> [interp|jit|interactive] [frames]")?;
     let config = args.get(1).map(String::as_str).unwrap_or("interp");
     let frames: u64 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(3000);
-    let design = design_of(&suite::read_workspace(Path::new(folder))?)?;
+    let ws = suite::read_workspace(Path::new(folder))?;
+    gate_quest::editor::romload::refuse_empty_cartridge(&ws)?;
+    let design = design_of(&ws)?;
     let program = Arc::new(compile(&design, &Options::default()).map_err(|e| format!("{e:?}"))?);
     let options = match config {
         "interp" => SimOptions::default(),

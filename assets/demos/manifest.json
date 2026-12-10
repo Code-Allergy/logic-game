@@ -129,10 +129,34 @@
   ],
   "challenges": [
     {
+      "id": "first_light",
+      "level": 1,
+      "title": "Light it up",
+      "brief": "Your first circuit: two switches, an AND gate and a light. Follow the steps; each one ticks itself off as you go.",
+      "guide": [
+        {"say": "Open the In & out tab of the parts bar and drag an Input (slot 1) onto the canvas. Or click the slot, then click the canvas.", "when": {"count": {"Input": 1}}},
+        {"say": "Place a second Input below the first one. The slot stays picked, so a click on the canvas is enough (Esc drops it).", "when": {"count": {"Input": 2}}},
+        {"say": "Open the Logic tab and place an AND gate (slot 2) to the right of the Inputs.", "when": {"count": {"And": 1}}},
+        {"say": "Back in In & out, place an Output (slot 2) to the right of the AND.", "when": {"count": {"Output": 1}}},
+        {"say": "Wire the Inputs to the AND: drag from an Input's pin, the dot on its right, to an input pin of the AND. Then wire the other Input to its other pin.", "when": {"wired": {"from": "Input", "to": "And", "inputs": 2}}},
+        {"say": "Drag from the AND's output pin to the Output.", "when": {"wired": {"from": "And", "to": "Output"}}},
+        {"say": "Try it: click the Inputs to switch them on and off. Make the Output light up, then go dark again.", "when": {"seen": [1, 0]}}
+      ],
+      "demo": "gates",
+      "ports": "by_kind",
+      "test": {"table": {"inputs": ["A", "B"], "outputs": ["Y"], "rows": [[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 1]]}}
+    },
+    {
       "id": "and_from_nand",
       "level": 1,
       "title": "AND from NAND",
       "brief": "Build AND using only NAND gates: Y is 1 when both A and B are 1. Hint: a NAND with both inputs tied together is a NOT.",
+      "hints": [
+        "A NAND gives the opposite of AND. What undoes an opposite?",
+        "A NAND with both of its inputs wired to the same signal is a NOT.",
+        "Feed A and B into one NAND, then send its output into both inputs of a second NAND."
+      ],
+      "demo": "universal",
       "allowed": ["Nand"],
       "test": {"table": {"inputs": ["A", "B"], "outputs": ["Y"], "rows": [[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 1]]}}
     },
@@ -141,6 +165,12 @@
       "level": 1,
       "title": "XOR from NAND",
       "brief": "Build XOR using only NAND gates: Y is 1 when exactly one of A and B is 1. Four NANDs are enough.",
+      "hints": [
+        "Start with one NAND of A and B: call its output N.",
+        "N is 0 only when both inputs are 1. NAND A with N, and B with N.",
+        "A third and fourth NAND: Y = NAND(NAND(A, N), NAND(B, N))."
+      ],
+      "demo": "universal",
       "allowed": ["Nand"],
       "test": {"table": {"inputs": ["A", "B"], "outputs": ["Y"], "rows": [[0, 0, 0], [0, 1, 1], [1, 0, 1], [1, 1, 0]]}}
     },
@@ -149,6 +179,12 @@
       "level": 2,
       "title": "Build a half adder",
       "brief": "Add two bits: outputs Sum and Carry from inputs A and B. 1 + 1 is 10 in binary, so Sum = 0 and Carry = 1.",
+      "hints": [
+        "Sum is 1 when exactly one of A and B is 1. Which gate does that?",
+        "Carry is 1 only when both are 1.",
+        "Sum = A XOR B, Carry = A AND B."
+      ],
+      "demo": "half_adder",
       "forbidden": ["Add", "half_adder/half_adder"],
       "test": {"table": {"inputs": ["A", "B"], "outputs": ["Sum", "Carry"], "rows": [[0, 0, 0, 0], [0, 1, 1, 0], [1, 0, 1, 0], [1, 1, 0, 1]]}}
     },
@@ -157,6 +193,12 @@
       "level": 2,
       "title": "Build a full adder",
       "brief": "Add three bits A, B and Cin: Sum is the low bit of the total, Cout the high bit. Two half adders and an OR will do.",
+      "hints": [
+        "A half adder adds two bits. Add A and B first, then add Cin to their sum.",
+        "There may be a carry from either half adder, never from both.",
+        "Sum is the second half adder's Sum; Cout is the OR of the two carries."
+      ],
+      "demo": "full_adder",
       "forbidden": ["Add", "full_adder/full_adder"],
       "test": {"formula": {"expect": {"Sum": "A ^ B ^ Cin", "Cout": "(A + B + Cin) >> 1"}}}
     },
@@ -165,6 +207,12 @@
       "level": 3,
       "title": "Build an 8-bit adder",
       "brief": "Add two 8-bit numbers A and B plus a carry in: Sum = A + B + Cin, cut to 8 bits, and Cout is the carry out of bit 7. Chain eight full adders; the Add part is off limits.",
+      "hints": [
+        "Use Split to take a bit out of A and B, and Merge to put the eight Sum bits back together.",
+        "Bit i is a full adder of A[i], B[i] and the carry out of bit i-1; bit 0 takes Cin.",
+        "Place eight full adders in a row; the carry out of the last one is Cout."
+      ],
+      "demo": "ripple_adder",
       "forbidden": ["Add", "ripple_adder/adder8"],
       "test": {"formula": {"expect": {"Sum": "A + B + Cin", "Cout": "(A + B + Cin) >> 8"}, "samples": 300, "seed": 95}}
     },
@@ -173,6 +221,12 @@
       "level": 4,
       "title": "Build a multiplexer",
       "brief": "A 2-to-1 multiplexer: Y is A when Sel is 0 and B when Sel is 1. Use gates, not the Mux or Switch parts.",
+      "hints": [
+        "Think of two doors: one lets A through when Sel is 0, the other lets B through when Sel is 1.",
+        "A AND (NOT Sel) is A when Sel is 0, else 0. B AND Sel is the other door.",
+        "Y = (A AND NOT Sel) OR (B AND Sel)."
+      ],
+      "demo": "mux",
       "forbidden": ["Mux", "Switch", "mux/mux2"],
       "test": {"formula": {"expect": {"Y": "Sel ? B : A"}}}
     },
@@ -181,6 +235,12 @@
       "level": 4,
       "title": "Build a 2-to-4 decoder",
       "brief": "The 2-bit number S picks one of four lines: Yi is 1 when S = i, the other three are 0. Split S into its bits first.",
+      "hints": [
+        "Split S into its two bits, S0 and S1, and make a NOT of each.",
+        "Each line is one AND of two of those four signals.",
+        "Y0 = !S1 & !S0, Y1 = !S1 & S0, Y2 = S1 & !S0, Y3 = S1 & S0."
+      ],
+      "demo": "decoder",
       "forbidden": ["Eq", "decoder/decoder2"],
       "test": {"formula": {"expect": {"Y0": "S == 0", "Y1": "S == 1", "Y2": "S == 2", "Y3": "S == 3"}}}
     },
@@ -189,6 +249,12 @@
       "level": 5,
       "title": "Build an SR latch",
       "brief": "Remember one bit: S sets Q to 1, R resets it to 0, and with both at 0 Q keeps its value. A loop of gates needs a Delay in it. Q may take a tick or two to follow.",
+      "hints": [
+        "Q must remember: its next value depends on its own last value. That loop needs a Delay.",
+        "Q stays 1 if it was 1 and R is 0; it becomes 1 when S is 1.",
+        "Next Q = S OR (Q AND NOT R): an OR, an AND and a NOT around a Delay."
+      ],
+      "demo": "sr_latch",
       "forbidden": ["SrLatch", "DLatch", "Register", "sr_latch/sr_latch"],
       "test": {
         "sequence": {
@@ -210,6 +276,12 @@
       "level": 6,
       "title": "Build a D latch",
       "brief": "While En is 1, Q follows D; while En is 0, Q holds the last value. Q may take a tick or two to follow. The DLatch and Register parts are off limits; an SrLatch or a Delay is fine.",
+      "hints": [
+        "While En is 1 the latch takes D; while En is 0 it takes its own last value.",
+        "That choice is a multiplexer (of gates or the Mux part) with En as the select.",
+        "Next Q = En ? D : Q, with a Delay holding Q from one tick to the next."
+      ],
+      "demo": "d_latch",
       "forbidden": ["DLatch", "Register", "d_latch/d_latch"],
       "test": {
         "sequence": {
@@ -231,6 +303,12 @@
       "level": 7,
       "title": "Build a 4-bit register",
       "brief": "Q holds a 4-bit number. On each tick while Load is 1 it takes the value of D; while Load is 0 it keeps its value. Build it from a Delay and a Mux, not the Register part.",
+      "hints": [
+        "A Delay holds a value for one tick. Feed it what Q should be next.",
+        "What should Q be next? D while Load is 1, else Q itself.",
+        "A Mux with Load as its select picks D or Q; its output goes into a 4-bit Delay, whose output is Q."
+      ],
+      "demo": "register",
       "forbidden": ["Register", "DLatch"],
       "test": {
         "sequence": {
@@ -251,6 +329,12 @@
       "level": 7,
       "title": "Build a 4-bit counter",
       "brief": "Count ticks: while En is 1, Count goes up by one every tick (after 15 comes 0); while En is 0 it stays. Feed a register its own value plus one.",
+      "hints": [
+        "A Register holds a number, and takes a new one at each tick while its enable is 1.",
+        "The new number is Count + 1: a Const 1 and an Add make it.",
+        "Wire the Register's output to Count and into the Add, the Add's sum into the Register, and En to the Register's enable."
+      ],
+      "demo": "counter",
       "test": {
         "sequence": {
           "steps": [
@@ -263,6 +347,59 @@
             {"ticks": 4, "expect": {"Count": 8}},
             {"set": {"En": 1}, "ticks": 9, "expect": {"Count": 0}},
             {"ticks": 3, "expect": {"Count": 3}}
+          ]
+        }
+      }
+    },
+    {
+      "id": "seg7",
+      "level": 7,
+      "title": "Light up a digit",
+      "brief": "The seven Outputs a to g are the segments of a digit, placed in its shape. Light the right ones for each digit D from 0 to 9: 0 lights all but g, 1 lights b and c. Gates or a Rom, either works.",
+      "hints": [
+        "Write down which segments each digit lights. 8 lights all seven; 7 lights a, b and c.",
+        "A Rom with D as its address can hold the seven segment bits of each digit in one 7-bit word; Split takes the word apart, one bit per segment.",
+        "Bit 0 is a, up to bit 6 for g: the words for 0 to 9 are 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F."
+      ],
+      "demo": "seven_segment",
+      "test": {"table": {"inputs": ["D"], "outputs": ["a", "b", "c", "d", "e", "f", "g"], "rows": [
+        [0, 1, 1, 1, 1, 1, 1, 0],
+        [1, 0, 1, 1, 0, 0, 0, 0],
+        [2, 1, 1, 0, 1, 1, 0, 1],
+        [3, 1, 1, 1, 1, 0, 0, 1],
+        [4, 0, 1, 1, 0, 0, 1, 1],
+        [5, 1, 0, 1, 1, 0, 1, 1],
+        [6, 1, 0, 1, 1, 1, 1, 1],
+        [7, 1, 1, 1, 0, 0, 0, 0],
+        [8, 1, 1, 1, 1, 1, 1, 1],
+        [9, 1, 1, 1, 1, 0, 1, 1]
+      ]}}
+    },
+    {
+      "id": "count_display",
+      "level": 7,
+      "title": "Count on a digit",
+      "brief": "The end of the beginner road: a counter you can read. While En is 1, Count goes up by one every tick, and after 9 comes 0; while En is 0 it stays. The segments a to g show Count as a digit.",
+      "hints": [
+        "Start from your 4-bit counter. Your 7-segment decoder is in the Chips tab as a saved workspace, or build it again.",
+        "After 9 comes 0: when Count is 9, the register takes 0 instead of Count + 1. An Eq part and a Mux make that choice.",
+        "Count goes to the Count output and into the decoder; the decoder's a to g go to the segments."
+      ],
+      "demo": "bcd_counter",
+      "test": {
+        "sequence": {
+          "steps": [
+            {"ticks": 2, "expect": {"Count": 0, "a": 1, "b": 1, "c": 1, "d": 1, "e": 1, "f": 1, "g": 0}},
+            {"set": {"En": 1}, "ticks": 1, "expect": {"Count": 0, "a": 1, "b": 1, "c": 1, "d": 1, "e": 1, "f": 1, "g": 0}},
+            {"ticks": 1, "expect": {"Count": 1, "a": 0, "b": 1, "c": 1, "d": 0, "e": 0, "f": 0, "g": 0}},
+            {"ticks": 4, "expect": {"Count": 5, "a": 1, "b": 0, "c": 1, "d": 1, "e": 0, "f": 1, "g": 1}},
+            {"ticks": 4, "expect": {"Count": 9, "a": 1, "b": 1, "c": 1, "d": 1, "e": 0, "f": 1, "g": 1}},
+            {"ticks": 1, "expect": {"Count": 0, "a": 1, "b": 1, "c": 1, "d": 1, "e": 1, "f": 1, "g": 0}},
+            {"ticks": 3, "expect": {"Count": 3, "a": 1, "b": 1, "c": 1, "d": 1, "e": 0, "f": 0, "g": 1}},
+            {"set": {"En": 0}, "ticks": 1, "expect": {"Count": 4, "a": 0, "b": 1, "c": 1, "d": 0, "e": 0, "f": 1, "g": 1}},
+            {"ticks": 3, "expect": {"Count": 4, "a": 0, "b": 1, "c": 1, "d": 0, "e": 0, "f": 1, "g": 1}},
+            {"set": {"En": 1}, "ticks": 6, "expect": {"Count": 9, "a": 1, "b": 1, "c": 1, "d": 1, "e": 0, "f": 1, "g": 1}},
+            {"ticks": 2, "expect": {"Count": 1, "a": 0, "b": 1, "c": 1, "d": 0, "e": 0, "f": 0, "g": 0}}
           ]
         }
       }

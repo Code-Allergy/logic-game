@@ -270,6 +270,18 @@ impl StreamCursor {
         sim.mem(self.mem)[1usize << self.ring_bits] as u32
     }
 
+    /// The value the speaker holds now: that of the last event it
+    /// wrote, 0 before any (the power-on level).
+    pub fn held(&self, sim: &Sim) -> u32 {
+        let written = self.written(sim);
+        if written == 0 {
+            return 0;
+        }
+        let ring = 1u32 << self.ring_bits;
+        let word = sim.mem(self.mem)[(written.wrapping_sub(1) & (ring - 1)) as usize];
+        (word & mask(SPEAKER_TICK_SHIFT as u8)) as u32
+    }
+
     /// Skip what is in the ring now.
     pub fn resync(&mut self, sim: &Sim) {
         self.seen = self.written(sim);
@@ -383,9 +395,32 @@ impl StreamState {
 
     /// Record the speakers' events from tick `start` on, for `ticks`
     /// ticks, into `recording` (which is reset). `None` stops.
-    pub fn set_recorder(&mut self, recorder: Option<(SharedRecording, u64, u64)>) {
+    ///
+    /// The recording begins with an event at `start` for each speaker
+    /// found in `sim`, of the value it holds then: a speaker's events are
+    /// its changes, and one that changes once during the recording must
+    /// be heard to change from where it was.
+    pub fn set_recorder(
+        &mut self,
+        recorder: Option<(SharedRecording, u64, u64)>,
+        sim: Option<&Sim>,
+    ) {
+        let held: Vec<(u16, u64, u32)> = match (&recorder, sim) {
+            (Some((_, start, _)), Some(sim)) => self
+                .cursors
+                .iter()
+                .enumerate()
+                .filter_map(|(k, c)| Some((k as u16, *start, c.as_ref()?.held(sim))))
+                .collect(),
+            _ => Vec::new(),
+        };
         self.recorder = recorder.map(|(rec, start, ticks)| {
             if let Ok(mut r) = rec.lock() {
+                let cap = if r.max_events == 0 {
+                    MAX_RECORDED_EVENTS
+                } else {
+                    r.max_events
+                };
                 *r = Recording {
                     start,
                     end: start.saturating_add(ticks),
@@ -393,6 +428,7 @@ impl StreamState {
                     max_events: r.max_events,
                     ..Recording::default()
                 };
+                r.events = held.into_iter().take(cap).collect();
             }
             rec
         });

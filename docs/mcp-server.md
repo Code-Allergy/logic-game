@@ -69,12 +69,41 @@ visuals, and they run the same in both hosts.
 UI readout, and (stage 2) screenshots and input. They exist only where
 an app runs.
 
-The tools are written once, on a `Session` (`mcp/session.rs`). Without
+The tools are written once, on a `Session` (`workbench/session.rs`). Without
 an app the session holds its workspace itself. With one it has an
 `AppLink`: read the open workspace as a document, commit a document as
 its new content, replace it, save it, drive the transport, read the
 state. Every tool call starts by reading the app's workspace, so the
 session always works on what the editor shows now.
+
+### Layers
+
+```
+ gatequest-mcp, gate_quest --mcp        gatequest (docs/cli.md)
+   src/mcp: server.rs, http.rs,           src/bin/gatequest/
+   app.rs (the game as host)                    |
+              \                                  /
+               gate_quest::workbench (src/workbench/)
+     session, batch, view, testing, compiled, rig, run, memfile,
+     import, chips, suite; open, console, machine, scene
+                            |
+     the document types (gate_quest::sim: WorkspaceDocument, ...)
+     and logi_sim (compiler, simulator)
+```
+
+The **workbench** is everything the tools do, with no protocol, no
+window and no Bevy app: plain functions on documents and `logi_sim`. A
+test checks that no file of it uses a Bevy path. The MCP server is one
+thin adapter over it (JSON-RPC in, `Session` calls, text out); the
+`gatequest` command line is another (arguments in, the same calls, text
+or JSON out). The game as host (`app.rs`, `--mcp`, `--app`) is the one
+part that needs the `World`, and it stays in `src/mcp`.
+
+The workbench is a module of the game crate, not a crate of its own: the
+document types it works on are the editor's (`GateKind` derives Bevy's
+`Reflect`, positions are `Vec2`, `CircuitLibrary` is a `Resource`). Moving
+them out, with those derives behind a feature, is what would make the
+workbench a crate.
 
 ### How an edit reaches the editor
 
@@ -272,7 +301,7 @@ demos are examples of the syntax and one parser serves both. Differences:
 the chip `Add_8_gates`: eight `full_adder_cell`s (two `Xor`, two `And`,
 one `Or`) placed as the array `fa[0..8]`, carries chained, between ports
 named after the part's pins. Gate chips are built the way a person would
-build them with `edit` (`mcp/chips.rs` writes the `add` and `wire` ops
+build them with `edit` (`workbench/chips.rs` writes the `add` and `wire` ops
 and the batch editor applies them), so every part is labelled, arrays can
 be addressed (`fa[3].cout`) and the chip is laid out. They are made on
 first use, shared by every part of that kind and width, and are ordinary
@@ -740,16 +769,20 @@ for a server to start:
 cargo build -p gate_quest --features mcp --bin gatequest-mcp
 ```
 
-The code is in `src/mcp/`: `batch.rs` (the edit function), `view.rs`,
-`chips.rs` (gate-level chips), `compiled.rs` (what the compiler did,
-build errors with parts named, the `compiled` and `unoptimized` tests),
-`import.rs` (Verilog and netlists), `suite/` (the native suite runner),
-`testing.rs` (stored tests), `rig.rs` (a private simulation with signals
-by name), `run.rs` (experiment scripts), `memfile.rs` (memory files),
-`session.rs` (the tools as plain functions on one open workspace, its
-own or an app's), `app.rs` (the app side of the link), `server.rs` (the
-tools over `rmcp`) and `http.rs` (the game's HTTP endpoint). Only
-`server.rs`, `http.rs` and the programs need the `mcp` feature.
+The tools live in the workbench, `src/workbench/` (module
+`gate_quest::workbench`, "Layers" above): `batch.rs` (the edit function),
+`view.rs`, `chips.rs` (gate-level chips), `compiled.rs` (what the
+compiler did, build errors with parts named, the `compiled` and
+`unoptimized` tests), `import.rs` (Verilog and netlists), `suite/` (the
+native suite runner), `testing.rs` (stored tests), `rig.rs` (a private
+simulation with signals by name), `run.rs` (experiment scripts),
+`memfile.rs` (memory files) and `session.rs` (the tools as plain
+functions on one open workspace, its own or an app's). The server's own
+code is in `src/mcp/`: `app.rs` (the app side of the link), `server.rs`
+(the tools over `rmcp`) and `http.rs` (the game's HTTP endpoint).
+`src/mcp/mod.rs` re-exports the workbench modules under their old paths
+(`gate_quest::mcp::suite`, ...). Only `server.rs`, `http.rs` and the
+programs need the `mcp` feature.
 
 ## Where it stands
 
@@ -777,7 +810,7 @@ close in later milestones:
 ## Testing the server
 
 Unit tests of the document tools (`src/mcp/tests.rs` and
-`src/mcp/tests/`; no feature needed, so the default CI runs them): the
+`src/mcp/tests/`, which test the workbench through the session; no feature needed, so the default CI runs them): the
 batch editor, chips and expansion (every word-level kind against its
 gates, by simulation), stored tests, experiment scripts, imports, and
 the app host against a headless app (an edit is one undo step, untouched
