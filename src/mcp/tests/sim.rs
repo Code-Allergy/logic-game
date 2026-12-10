@@ -1595,6 +1595,15 @@ fn a_terminal_restarts_with_a_reset_and_marks_what_it_lost() {
         ]}),
     );
     assert!(!out.failed, "{}", out.text);
+    // As many bytes after the reset as before it.
+    let out = script(
+        &ws,
+        json!({"steps": [
+            {"set": {"Take": 1}}, {"type": "abc"}, {"ticks": 10}, {"expect_text": "abc"},
+            {"reset": true}, {"type": "xyz"}, {"ticks": 10}, {"expect_text": "xyz"}
+        ]}),
+    );
+    assert!(!out.failed, "{}", out.text);
     // More than the ring holds (8 KiB) sent between two reads, almost all
     // of it sequences that print nothing: what is left of it lands after
     // the text before the gap, with the marker between them.
