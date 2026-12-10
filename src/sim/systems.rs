@@ -146,10 +146,10 @@ pub fn fit_camera_to_circuit_system(
     let (centre, wpp) = fit_view_around(content, bounds(true), screen, free, FIT_PADDING);
     if let Projection::Orthographic(ortho) = projection.as_mut() {
         ortho.scale = scale_for_wpp(ortho, screen.y, wpp);
-        ortho.near = -10_000.0;
-        ortho.far = 10_000.0;
+        ortho.near = -crate::CAMERA_DEPTH;
+        ortho.far = crate::CAMERA_DEPTH;
     }
-    transform.translation = Vec3::new(centre.x, centre.y, 1000.0);
+    transform.translation = Vec3::new(centre.x, centre.y, crate::CAMERA_Z);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
