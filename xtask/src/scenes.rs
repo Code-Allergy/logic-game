@@ -296,6 +296,26 @@ fn ab(args: &[String]) -> Result<ExitCode, String> {
     result
 }
 
+/// The ROM images are untracked (`perf/roms.sh`), so a fresh worktree has
+/// none: link the directories of `from` into `to` so that the ROM scenes
+/// run on both sides.
+fn link_roms(from: &Path, to: &Path) -> Result<(), String> {
+    for rel in ROM_DIRS {
+        let (src, dst) = (from.join(rel), to.join(rel));
+        if !src.is_dir() || dst.exists() {
+            continue;
+        }
+        if let Some(d) = dst.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        std::os::unix::fs::symlink(&src, &dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    }
+    Ok(())
+}
+
+/// Where `perf/roms.sh` puts what the console scenes load.
+const ROM_DIRS: [&str; 3] = ["nes/roms", "gb/roms", "riscv/sw/build"];
+
 /// One side of an A/B run: its checkout and its binary.
 fn prepare(
     root: &Path,
@@ -316,6 +336,7 @@ fn prepare(
             if overlay_on {
                 overlay(root, &wt)?;
             }
+            link_roms(root, &wt)?;
             wt
         }
         None => root.to_path_buf(),
@@ -389,5 +410,29 @@ fn web(args: &[String]) -> Result<ExitCode, String> {
         c.env("SECONDS", s);
     }
     util::run(&mut c)?;
+    // As `run` does: the latest result of the tier, for `compare --tier web`.
+    if out.exists() {
+        std::fs::copy(&out, results_dir().join("latest-web.json")).map_err(|e| e.to_string())?;
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worktrees_get_the_rom_directories() {
+        let base = std::env::temp_dir().join(format!("xtask-roms-{}", std::process::id()));
+        let (from, to) = (base.join("from"), base.join("to"));
+        std::fs::create_dir_all(from.join("nes/roms/other")).unwrap();
+        std::fs::write(from.join("nes/roms/other/x.nes"), b"rom").unwrap();
+        std::fs::create_dir_all(to.join("nes")).unwrap();
+        link_roms(&from, &to).unwrap();
+        assert!(to.join("nes/roms/other/x.nes").is_file());
+        // A directory that is not there is skipped, and a second call is harmless.
+        assert!(!to.join("gb/roms").exists());
+        link_roms(&from, &to).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
