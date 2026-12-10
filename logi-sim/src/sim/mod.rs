@@ -225,20 +225,23 @@ impl Default for SimOptions {
 /// Default [`SimOptions::superstep_ticks`].
 pub const DEFAULT_SUPERSTEP_TICKS: u64 = 1;
 /// Default [`SimOptions::superstep_chunk`]: 128 items on native targets,
-/// 8192 on wasm32.
+/// 2048 on wasm32.
 ///
-/// On wasm32 (V8 in headless Chromium, `examples/web_sim_bench`), larger
+/// On wasm32, measured in V8 only (headless Chromium,
+/// `examples/web_sim_bench`; Firefox and Safari not measured), larger
 /// chunks ran faster up to one chunk per superstep: against chunks of 64,
 /// chunks of 512 ran the Game Boy (Libbet), NES and RISC-V workspaces
 /// 15 %, 21 % and 28 % faster, chunks of 2048 19 %, 35 % and 28 %, and
 /// chunks of 8192 (one per superstep on all three) 28 %, 35 % and 28 %
-/// (`cpu16` and `cpu16_rtl` 20 %; the editor's `Options::debug` builds
-/// likewise), with the same time to ready. V8 keeps a function's locals
-/// in registers, while every value forwarded from one chunk to the next
-/// goes through memory and a call. The code reaches TurboFan before the
-/// hot loop (the first quarter second runs as fast as the rest, and as
-/// with `--no-liftoff`). A chunk declares about one local per item, well
-/// within V8's limit of 50 000 locals per function.
+/// (`cpu16` and `cpu16_rtl` 20 % at 2048 and 8192; the editor's
+/// `Options::debug` builds likewise), with the same time to ready. V8
+/// keeps a function's locals in registers, while every value forwarded
+/// from one chunk to the next goes through memory and a call. The code
+/// reaches TurboFan before the hot loop (the first quarter second runs as
+/// fast as the rest, and as with `--no-liftoff`). A chunk declares about
+/// one local per item. 2048 rather than 8192: most of the gain at a
+/// quarter of the function size, since other engines may compile or
+/// optimize very large functions differently.
 ///
 /// On native targets, chunks of 128 ran 2-4 % faster than chunks of 64 on the NES workspaces
 /// (spec off), the same on dense generated designs, and cost 5-10 % more
@@ -249,7 +252,7 @@ pub const DEFAULT_SUPERSTEP_TICKS: u64 = 1;
 /// another machine favored 256-512 with chunks laid out a page each, see
 /// `jit::ARENA`.)
 pub const DEFAULT_SUPERSTEP_CHUNK: usize = if cfg!(target_arch = "wasm32") {
-    8192
+    2048
 } else {
     128
 };
