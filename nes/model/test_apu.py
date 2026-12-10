@@ -44,6 +44,8 @@ class Tables(unittest.TestCase):
         self.assertEqual([tt[i] for i in range(203)], list(apu.TND_TABLE))
         lens = {int(i): int(v) for i, v in re.findall(r"tbl\[(\d+)\] = 8'd(\d+);", text)}
         self.assertEqual([lens[i] for i in range(32)], list(apu.LENGTHS))
+        np = {int(i): int(v) for i, v in re.findall(r"np\[(\d+)\] = 11'd(\d+);", text)}
+        self.assertEqual([np[i] for i in range(16)], [p // 2 - 1 for p in apu.NOISE_PERIODS])
 
     def test_mixer_range(self):
         self.assertEqual(apu.PULSE_TABLE[0], 0)
@@ -104,9 +106,10 @@ class Pulse(unittest.TestCase):
         out, last = [], 0
         for c in range(cycles):
             a.cycle()
-            if a.out != last:
+            v = a.p1.out() + a.p2.out()
+            if v != last:
                 out.append(c)
-                last = a.out
+                last = v
         return out
 
     def test_period_and_volume(self):
@@ -121,7 +124,7 @@ class Pulse(unittest.TestCase):
             a.cycle(w)
         for _ in range(2000):
             a.cycle()
-        self.assertIn(a.out, (0, apu.PULSE_TABLE[15]))
+        self.assertIn(a.p1.out(), (0, 15))
 
     def test_period_under_8_is_silent(self):
         self.assertEqual(self.play([(0x4000, 0xBF), (0x4002, 7), (0x4003, 0xF8)], 5000), [])
@@ -148,6 +151,64 @@ class Pulse(unittest.TestCase):
             a.cycle()
         self.assertEqual(a.p1.period, 199)
         self.assertEqual(a.p2.period, 200)
+
+
+class TriangleNoise(unittest.TestCase):
+    def test_triangle_sequence_and_gating(self):
+        a = Apu()
+        for w in ((0x4015, 4), (0x4008, 0xFF), (0x400A, 3), (0x400B, 0xF8)):
+            a.cycle(w)
+        for _ in range(3):
+            a.cycle()
+        # linear counter not loaded yet (a quarter-frame clock loads it): held at step 0
+        self.assertEqual(a.tri.out(), 15)
+        for _ in range(7500):
+            a.cycle()
+        seen = set()
+        for _ in range(4000):
+            a.cycle()
+            seen.add(a.tri.out())
+        self.assertEqual(seen, set(range(16)))        # the whole 15..0..15 ramp
+        # a step is `period + 1` CPU cycles: period 3, 32 steps = 128 cycles
+        steps = []
+        for c in range(600):
+            before = a.tri.step
+            a.cycle()
+            if a.tri.step != before:
+                steps.append(c)
+        self.assertEqual({b - x for x, b in zip(steps, steps[1:])}, {4})
+
+    def test_triangle_halts_when_length_runs_out(self):
+        a = Apu()
+        for w in ((0x4015, 4), (0x4008, 0x7F), (0x400A, 3), (0x400B, 0x18)):   # length 2
+            a.cycle(w)
+        for _ in range(40000):
+            a.cycle()
+        s = a.tri.step
+        for _ in range(100):
+            a.cycle()
+        self.assertEqual(a.tri.step, s)
+        self.assertEqual(a.status() & 4, 0)
+
+    def test_noise_lfsr(self):
+        a = Apu()
+        for w in ((0x4015, 8), (0x400C, 0x3F), (0x400E, 0x00), (0x400F, 0x08)):
+            a.cycle(w)
+        seen = []
+        for _ in range(2000):
+            a.cycle()
+            seen.append(a.noise.lfsr)
+        # mode 0: the register is 15 bits and never zero; period 4 CPU cycles = one step per 2 APU cycles
+        self.assertTrue(all(0 < v < 0x8000 for v in seen))
+        self.assertGreater(len(set(seen)), 400)
+        b = Apu()
+        for w in ((0x4015, 8), (0x400C, 0x3F), (0x400E, 0x80), (0x400F, 0x08)):
+            b.cycle(w)
+        short = set()
+        for _ in range(30000):
+            b.cycle()
+            short.add(b.noise.lfsr)
+        self.assertLess(len(short), 100)               # mode 1: a 93-step sequence
 
 
 if __name__ == "__main__":
