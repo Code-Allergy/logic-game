@@ -317,6 +317,13 @@ fn rom_bytes(doc: &CircuitDocument, label: &str) -> Vec<u8> {
 }
 
 impl GbConsole {
+    /// Whether the plugged-in cartridge holds no ROM (or there is none).
+    pub fn is_empty(&self, library: &CircuitLibrary) -> bool {
+        library.get(self.plugged).is_none_or(|doc| {
+            rom_bytes(doc, "rom").is_empty() && rom_bytes(doc, "rom_hi").is_empty()
+        })
+    }
+
     /// A line for the player: which chip is in, the game's title and how
     /// much ROM it holds.
     pub fn describe(&self, library: &CircuitLibrary) -> String {

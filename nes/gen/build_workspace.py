@@ -4,7 +4,7 @@ server (nes/gen/README.md lists the steps this runs).
 
     cargo build --release --features mcp --bin gatequest-mcp
     python3 nes/gen/build_workspace.py [--data DIR]    # default .gatequest/build
-    python3 nes/gen/cartridge.py strip DIR/workspaces/nes --rom nes/roms/other/nestest.nes
+    python3 nes/gen/cartridge.py strip DIR/workspaces/nes
 
 It writes the request files (`build.sh`), makes a new workspace `nes` in the
 data folder `DIR` (which must not already hold one), applies every step in

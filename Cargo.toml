@@ -16,6 +16,12 @@ name = "gatequest-mcp"
 path = "src/bin/gatequest-mcp.rs"
 required-features = ["mcp"]
 
+# The command line over the workbench (docs/cli.md). No window, no
+# Bevy app; nothing but std on top of the library.
+[[bin]]
+name = "gatequest"
+path = "src/bin/gatequest/main.rs"
+
 [features]
 default = []
 # Native development: Bevy as a dynamic library (faster incremental links)
@@ -158,6 +164,12 @@ web-sys = { version = "0.3", features = [
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 js-sys = "0.3"
 wasm-bindgen = "0.2"
+
+# The window icon (`main.rs`). Already in the tree through bevy_winit,
+# which does not re-export `winit::window::Icon`; keep it at the version
+# Bevy uses.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+winit = { version = "0.30.13", default-features = false }
 
 # Blake3 pure on windows, for cross compilation
 [target.'cfg(all(target_os = "windows", target_env = "gnu"))'.dependencies]

@@ -26,12 +26,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use bevy::math::Vec2;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::{chips, memfile, testing};
 use crate::sim::chip::plan_chip;
+use crate::sim::document::Vec2;
 use crate::sim::layout::{self, LayoutNode};
 use crate::sim::source::{
     self, Context, Dir, Element, Externals, NodeBody, NodeEntry, NodeTable, SourceError,

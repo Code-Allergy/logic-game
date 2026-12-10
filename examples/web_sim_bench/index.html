@@ -41,6 +41,8 @@ window.check = async (name, jit, debug, ticks, chunk) => {
   for (let done = 0; done < ticks; done += chunk) m.run(Math.min(chunk, ticks - done));
   return { ...l, digest: m.digest() };
 };
+// nestest's bytes for the `nes` workspace's (empty) cartridge.
+window.setNesRom = (bytes) => m.set_nes_rom(new Uint8Array(bytes));
 window.benchReady = true;
 document.getElementById('out').textContent = 'ready';
 </script>

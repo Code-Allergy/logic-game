@@ -9,6 +9,7 @@ pub mod audio;
 pub mod camera;
 pub mod editor;
 pub mod fonts;
+pub mod icon;
 pub mod mcp;
 pub mod settings;
 pub mod sim;
@@ -16,6 +17,7 @@ pub mod storage;
 pub mod theme;
 pub mod title;
 pub mod ui_style;
+pub mod workbench;
 
 pub mod temp {
     use bevy::prelude::*;
@@ -33,6 +35,12 @@ pub const WORKSPACE_DIR: &str = "./workspaces";
 pub const DEFAULT_WORKSPACE_EXT: &str = ".json";
 pub const SIMULATION_TICK_RATE: f64 = 10.0;
 pub const GAME_TITLE: &str = "GateQuest";
+/// The game's version: `GATEQUEST_VERSION` at build time (the release
+/// workflow sets it from the tag, without the `v`), else the package's.
+pub const GAME_VERSION: &str = match option_env!("GATEQUEST_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 pub const GAME_WEB_TAG: &str = "#gatequest-canvas";
 
 #[derive(Component)]

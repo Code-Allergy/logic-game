@@ -804,7 +804,9 @@ checks both: the queue at a refill with and without the early refill, and
 the cursor against a suspended clock.
 
 Measured with `scripts/web-audio-underruns.js` (headless Chromium, software
-rendering; a late buffer is one scheduled behind the context clock):
+rendering; a late buffer is one scheduled behind the context clock; the
+NES scenarios hand the page nestest for the NES's empty cartridge, from
+`nes/roms`: `sh nes/tests/fetch_roms.sh other`):
 
 | Case | before | after (`early` 1.0) |
 | --- | --- | --- |

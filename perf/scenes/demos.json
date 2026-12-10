@@ -1,0 +1,11 @@
+{
+  "format": "gatequest-scene",
+  "version": 1,
+  "_comment": "Curriculum demos (assets/demos): small circuits with random inputs, and the small CPU.",
+  "defaults": {"runtime": "interp", "measure": {"ticks": 2000000}, "warmup": {"ticks": 0}, "reps": 5},
+  "scenes": [
+    {"name": "demos.alu.stim", "about": "combinational: the curriculum ALU, random inputs", "workspace": "demo:alu", "measure": {"ticks": 4200000}, "stim": true},
+    {"name": "demos.register_file.stim", "about": "state: a register file with random writes", "workspace": "demo:register_file", "measure": {"ticks": 3000000}, "stim": true},
+    {"name": "demos.cpu.interp", "about": "the curriculum's small CPU", "workspace": "demo:cpu", "measure": {"ticks": 3400000}}
+  ]
+}
