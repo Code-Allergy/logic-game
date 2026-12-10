@@ -46,7 +46,7 @@ def script(seed, frames):
         ev.append((gap, addr, val))
 
     w(3000, 0x4017, 0x00)
-    w(4, 0x4015, 0x03)
+    w(4, 0x4015, 0x0F)
     for f in range(frames):
         frame_gap = 29780 + r.choice((0, 0, 1, -1, 2, r.randint(-300, 300)))
         # a note on each channel, with small gaps between the writes
@@ -63,15 +63,20 @@ def script(seed, frames):
                 period = r.choice((r.randrange(2048), r.randrange(8, 600), r.randrange(8, 100), 0x7FF, 7, 8))
                 w(r.randint(2, 30), ch + 2, period & 0xFF)
                 w(r.randint(2, 30), ch + 3, r.randrange(32) << 3 | period >> 8)
-        # the triangle's and noise length counters ($4015 sees them)
-        if r.random() < 0.3:
-            w(r.randint(2, 30), 0x4008, r.choice((0x00, 0x80, 0xFF)))
-            w(r.randint(2, 30), 0x400B, r.randrange(256))
-        if r.random() < 0.3:
-            w(r.randint(2, 30), 0x400C, r.choice((0x00, 0x20, 0x30)))
+        # the triangle: control and linear reload, period, length load (which also
+        # sets the linear counter's reload flag)
+        if r.random() < 0.45:
+            w(r.randint(2, 30), 0x4008, r.choice((0x00, 0x80, 0xFF, 0x40 | r.randrange(128), r.randrange(256))))
+            tp = r.choice((r.randrange(2048), r.randrange(2, 200), r.randrange(0, 8)))
+            w(r.randint(2, 30), 0x400A, tp & 0xFF)
+            w(r.randint(2, 30), 0x400B, r.randrange(32) << 3 | tp >> 8)
+        # the noise channel: envelope, mode and period, length load
+        if r.random() < 0.45:
+            w(r.randint(2, 30), 0x400C, r.choice((0x00, 0x20, 0x30, 0x1F, r.randrange(64))))
+            w(r.randint(2, 30), 0x400E, r.randrange(256) & 0x8F)
             w(r.randint(2, 30), 0x400F, r.randrange(256))
         if r.random() < 0.25:
-            w(r.randint(1, 40), 0x4015, r.choice((0x00, 0x01, 0x02, 0x03, 0x0F, 0x1F, 0x0C)))
+            w(r.randint(1, 40), 0x4015, r.choice((0x00, 0x01, 0x02, 0x03, 0x0F, 0x1F, 0x0C, 0x04, 0x08)))
         if r.random() < 0.15:
             w(r.randint(1, 40), 0x4017, r.choice((0x00, 0x40, 0x80, 0xC0)))
         # writes aimed at the frame clocks: a $4017 write then a length/sweep write a
@@ -79,7 +84,7 @@ def script(seed, frames):
         if r.random() < 0.1:
             w(r.randint(1, 8), 0x4017, r.choice((0x80, 0xC0, 0x00)))
             w(r.randint(1, 8), 0x4003, r.randrange(256))
-        w(max(1, frame_gap - 600), 0x4015, 0x03 if r.random() < 0.9 else 0x00)
+        w(max(1, frame_gap - 600), 0x4015, 0x0F if r.random() < 0.9 else 0x00)
     return ev
 
 
@@ -102,6 +107,55 @@ def build(seed=1, frames=60, mapper=0):
     return header + bytes(prg) + bytes(8192)
 
 
+def song():
+    """A short tune on every channel, for `record_audio`: eight seconds at 120
+    beats a minute, in C major. Pulse 1 plays a melody (50% duty, constant
+    volume), pulse 2 a quiet third above it (25% duty, decaying), the
+    triangle a bass line (C, A, F, G) and the noise channel a kick on the
+    beats and a snare between them. Straight-line code like `build`: every
+    eighth note (15 video frames) writes the registers that change."""
+    CPU = 1789773
+    note = lambda f: round(CPU / (16 * f)) - 1             # pulse timer for a frequency
+    bass = lambda f: round(CPU / (32 * f)) - 1             # triangle timer
+    C4, D4, E4, F4, G4, A4, B4, C5 = 261.63, 293.66, 329.63, 349.23, 392.0, 440.0, 493.88, 523.25
+    melody = [E4, G4, C5, G4, E4, G4, C5, E4 * 2, A4, C5, E4 * 2, C5, A4, C5, E4 * 2, C5,
+              F4, A4, C5, A4, F4, A4, C5, F4 * 2, G4, B4, D4 * 2, B4, G4, B4, D4 * 2, G4 * 2]
+    low = [65.41] * 8 + [55.0] * 8 + [43.65] * 8 + [49.0] * 8
+    ev = [(3000, 0x4017, 0x40), (4, 0x4015, 0x0F), (4, 0x4008, 0xFF)]
+    for k in range(32):
+        frame = 29780
+        gap = 15 * frame - 400 if k else 1000
+        m, mt = melody[k], None
+        t = note(m)
+        ev.append((gap, 0x4000, 0xBA))
+        ev.append((4, 0x4002, t & 0xFF))
+        ev.append((4, 0x4003, 0xF8 | t >> 8))
+        t2 = note(m * 1.2599) if k % 2 == 0 else note(m * 1.3348)    # a major or minor third above
+        ev.append((4, 0x4004, 0x84))                            # duty 2, decaying, rate 4
+        ev.append((4, 0x4006, t2 & 0xFF))
+        ev.append((4, 0x4007, 0xF8 | t2 >> 8))
+        if k % 8 == 0 or low[k] != low[k - 1]:
+            tb = bass(low[k])
+            ev.append((4, 0x400A, tb & 0xFF))
+            ev.append((4, 0x400B, 0xF8 | tb >> 8))
+        if k % 2 == 0:                                          # kick on the beat
+            ev += [(4, 0x400C, 0x04), (4, 0x400E, 0x0E), (4, 0x400F, 0x08)]
+        elif k % 4 == 1:                                        # snare
+            ev += [(4, 0x400C, 0x05), (4, 0x400E, 0x05), (4, 0x400F, 0x08)]
+        else:                                                   # hat
+            ev += [(4, 0x400C, 0x02), (4, 0x400E, 0x83), (4, 0x400F, 0x08)]
+    code = bytearray([0x78, 0xD8, 0xA2, 0xFF, 0x9A])
+    for gap, addr, val in ev:
+        code += delay(max(1, gap - 6))
+        code += bytes([0xA9, val, 0x8D, addr & 0xFF, addr >> 8])
+    code += bytes([0x4C, 0x00, 0x80])
+    assert len(code) < 0x7FF0
+    prg = bytearray(0x8000)
+    prg[:len(code)] = code
+    prg[0x7FFC:0x7FFE] = bytes([0x00, 0x80])
+    return bytes([0x4E, 0x45, 0x53, 0x1A, 2, 1, 1, 0]) + bytes(8) + bytes(prg) + bytes(8192)
+
+
 def tone(timer=253):
     """A steady pulse note: duty 50%, constant volume 15, length counter halted,
     timer `timer` (253 is A4: 1 789 773 / (16 * 254) = 440.4 Hz). For
@@ -122,6 +176,8 @@ if __name__ == "__main__":
     ap.add_argument("--frames", type=int, default=60)
     ap.add_argument("--mapper", type=int, default=0, choices=(0, 4),
                     help="4: an MMC3 board (the cartridge's IRQ line is live, as in SMB3's)")
+    ap.add_argument("--song", action="store_true", help="an eight-second tune on all four channels")
     ap.add_argument("--tone", type=int, help="a steady note with this timer value instead of the script")
     a = ap.parse_args()
-    open(a.out, "wb").write(tone(a.tone) if a.tone is not None else build(a.seed, a.frames, a.mapper))
+    open(a.out, "wb").write(song() if a.song else tone(a.tone) if a.tone is not None
+                              else build(a.seed, a.frames, a.mapper))
