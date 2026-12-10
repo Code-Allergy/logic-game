@@ -1,4 +1,5 @@
-//! The player's settings: the UI scale, the theme and the sound.
+//! The player's settings: the UI scale, the theme, the signal colours,
+//! reduced motion, the sound and the recent workspaces.
 //!
 //! On native builds they are a small JSON file next to the demo progress,
 //! `.settings.json` in the workspaces folder of the player's data folder
@@ -10,7 +11,8 @@
 //!   "ui_scale": "auto", "theme": "night",
 //!   "audio": { "master": 80, "interface": 100, "circuit": 80, "ambient": 60,
 //!              "muted": [], "reduce_sound": false, "clock_ticks": true },
-//!   "recent": ["Adder", "CPU (copy)"] }
+//!   "recent": ["Adder", "CPU (copy)"],
+//!   "signal_colours": "standard", "reduce_motion": false }
 //! ```
 //!
 //! `ui_scale` is `"auto"` or a percentage (`90`, `100`, `115`, `130`).
@@ -20,7 +22,9 @@
 //! without it (written before the game had sound), or with only some of
 //! its values, takes the defaults for what is missing. `recent` lists the
 //! workspaces opened or saved most recently, newest first (left out when
-//! empty).
+//! empty). `signal_colours` is `"standard"` or `"colour-blind"`
+//! ([`SignalColors`]); `reduce_motion` turns off UI animations and slows
+//! the canvas's signal changes to [`REDUCED_MOTION_HZ`].
 //! The web build keeps the same JSON in the page's localStorage, under
 //! [`SETTINGS_KEY`] (see [`crate::storage::kv`]).
 //!
@@ -37,7 +41,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio::{AudioSettings, Bus};
 use crate::storage::kv::{self, Place};
-use crate::theme::{Theme, ThemeMode};
+use crate::theme::{SignalColors, Theme, ThemeMode};
 
 /// The settings file, inside [`settings_dir`].
 pub const SETTINGS_FILE: &str = ".settings.json";
@@ -147,6 +151,11 @@ pub fn effective_ui_scale(scale: UiScale, window: Vec2) -> f32 {
     f32::from(scale.requested_percent(window).min(max_ui_percent(window))) / 100.0
 }
 
+/// The most times a second the canvas shows signal changes with "Reduce
+/// motion" on (WCAG 2.3.1: nothing flashes more than three times a
+/// second).
+pub const REDUCED_MOTION_HZ: f64 = 3.0;
+
 /// The most recent workspaces remembered.
 pub const MAX_RECENT: usize = 8;
 
@@ -185,6 +194,10 @@ struct SettingsFile {
     audio: serde_json::Value,
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     recent: serde_json::Value,
+    #[serde(default)]
+    signal_colours: Option<String>,
+    #[serde(default)]
+    reduce_motion: serde_json::Value,
 }
 
 /// A bus volume as the file keeps it: a whole percentage.
@@ -260,6 +273,12 @@ pub struct Settings {
     /// The player's workspaces opened or saved most recently, newest
     /// first (at most [`MAX_RECENT`]).
     pub recent: Vec<String>,
+    /// The colours of signal values ([`SignalColors`]).
+    pub signals: SignalColors,
+    /// "Reduce motion": no UI animations, and the canvas shows signal
+    /// changes at most [`REDUCED_MOTION_HZ`] times a second while the
+    /// simulation runs (no fast flashing).
+    pub reduce_motion: bool,
     /// Where the settings are saved after every change (a file, or a
     /// localStorage key on the web); `None` keeps them in memory (tests,
     /// tools).
@@ -338,6 +357,11 @@ impl Settings {
             },
             audio: audio_from_value(&file.audio),
             recent: clean_recent(&file.recent),
+            signals: match file.signal_colours.as_deref() {
+                Some("colour-blind") => SignalColors::ColourBlindSafe,
+                _ => SignalColors::Standard,
+            },
+            reduce_motion: file.reduce_motion.as_bool().unwrap_or(false),
             place: None,
         })
     }
@@ -359,6 +383,14 @@ impl Settings {
             } else {
                 self.recent.clone().into()
             },
+            signal_colours: Some(
+                match self.signals {
+                    SignalColors::Standard => "standard",
+                    SignalColors::ColourBlindSafe => "colour-blind",
+                }
+                .into(),
+            ),
+            reduce_motion: self.reduce_motion.into(),
         };
         serde_json::to_string_pretty(&file).unwrap_or_default()
     }
@@ -435,10 +467,15 @@ impl Settings {
     }
 }
 
-/// Keep the theme in the settings, and save the settings when they change.
-pub fn persist_settings_system(theme: Res<Theme>, mut settings: ResMut<Settings>) {
+/// Keep the theme in the settings (day or night is switched on the
+/// theme, the signal colours in the settings), and save the settings when
+/// they change.
+pub fn persist_settings_system(mut theme: ResMut<Theme>, mut settings: ResMut<Settings>) {
     if theme.is_changed() && settings.theme != theme.mode {
         settings.theme = theme.mode;
+    }
+    if settings.is_changed() && theme.signals != settings.signals {
+        theme.set_signals(settings.signals);
     }
     if settings.is_changed()
         && !settings.is_added()
@@ -458,8 +495,8 @@ impl Plugin for SettingsPlugin {
         if !app.world().contains_resource::<Settings>() {
             app.insert_resource(Settings::for_player());
         }
-        let mode = app.world().resource::<Settings>().theme;
-        app.insert_resource(Theme::of(mode))
+        let settings = app.world().resource::<Settings>();
+        app.insert_resource(Theme::with(settings.theme, settings.signals))
             .add_systems(Update, persist_settings_system);
     }
 }
@@ -477,6 +514,8 @@ mod tests {
                     theme,
                     audio: AudioSettings::default(),
                     recent: vec!["Adder".into(), "CPU (copy)".into()],
+                    signals: SignalColors::ColourBlindSafe,
+                    reduce_motion: true,
                     place: None,
                 };
                 assert_eq!(Settings::from_json(&s.to_json()).unwrap(), s);
@@ -569,6 +608,62 @@ mod tests {
         // Not an object at all.
         let text = r#"{"format":"gatequest-settings","version":1,"audio":[1,2]}"#;
         assert_eq!(Settings::from_json(text).unwrap().audio, default);
+    }
+
+    #[test]
+    fn accessibility_settings_persist_and_default_off() {
+        let s = Settings::default();
+        assert_eq!(s.signals, SignalColors::Standard);
+        assert!(!s.reduce_motion);
+        let text = s.to_json();
+        assert!(text.contains("\"signal_colours\": \"standard\""), "{text}");
+        assert!(text.contains("\"reduce_motion\": false"), "{text}");
+        let dir = std::env::temp_dir().join(format!("gq-settings-{}", uuid::Uuid::new_v4()));
+        let mut s = Settings::load_in(&dir);
+        s.signals = SignalColors::ColourBlindSafe;
+        s.reduce_motion = true;
+        s.save().unwrap();
+        let back = Settings::load_in(&dir);
+        assert_eq!(back.signals, SignalColors::ColourBlindSafe);
+        assert!(back.reduce_motion);
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Unknown values: the defaults, the rest kept.
+        let text = r#"{"format":"gatequest-settings","version":1,"theme":"night",
+            "signal_colours":"sepia","reduce_motion":"yes"}"#;
+        let s = Settings::from_json(text).unwrap();
+        assert_eq!(
+            (s.signals, s.reduce_motion),
+            (SignalColors::Standard, false)
+        );
+        assert_eq!(s.theme, ThemeMode::Night);
+    }
+
+    /// The plugin starts the theme with the saved signal colours, a
+    /// change of them in the settings reaches the theme, and the theme's
+    /// day or night reaches the settings.
+    #[test]
+    fn the_theme_follows_the_settings() {
+        let mut settings = Settings::in_memory();
+        settings.theme = ThemeMode::Night;
+        settings.signals = SignalColors::ColourBlindSafe;
+        let mut app = App::new();
+        app.insert_resource(settings).add_plugins(SettingsPlugin);
+        app.update();
+        let theme = *app.world().resource::<Theme>();
+        assert_eq!(
+            theme,
+            Theme::with(ThemeMode::Night, SignalColors::ColourBlindSafe)
+        );
+        app.world_mut().resource_mut::<Settings>().signals = SignalColors::Standard;
+        app.update();
+        assert_eq!(*app.world().resource::<Theme>(), Theme::night());
+        app.world_mut().resource_mut::<Theme>().toggle();
+        app.update();
+        assert_eq!(app.world().resource::<Settings>().theme, ThemeMode::Day);
+        assert_eq!(
+            app.world().resource::<Theme>().signals,
+            SignalColors::Standard
+        );
     }
 
     #[test]

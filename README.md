@@ -159,9 +159,15 @@ permissions it has.
   settings.
 - The window title names the open workspace, with a `•` while it has
   unsaved changes.
-- The Library's Display section sets the UI size (Auto, 90% to 130%);
-  it and the theme are kept in `.settings.json` in the workspaces folder,
-  next to the demo progress.
+- The Library's Display section sets the UI size (Auto, 90% to 130%),
+  the signal colours (Standard, or Colour-blind safe: orange on, slate
+  off, blue buses, brick-red faults, told apart with protanopia,
+  deuteranopia and tritanopia) and Reduce motion (no interface
+  animations; a running circuit's wires and readouts change at most three
+  times a second, so nothing flashes fast). They and the theme are kept
+  in `.settings.json` in the workspaces folder, next to the demo
+  progress. HiDPI screens are handled by the window's scale factor: the
+  UI size is chosen from the window's size in logical pixels.
 - The web build saves in the browser instead (see "Saving in the web
   build" below).
 

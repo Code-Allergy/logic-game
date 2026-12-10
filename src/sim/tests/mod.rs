@@ -12,6 +12,7 @@ pub mod geometry_tests;
 mod history;
 mod instance_views;
 mod keybind;
+mod motion;
 mod romload;
 mod routing;
 mod rtl;

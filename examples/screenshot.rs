@@ -58,6 +58,9 @@
 //!
 //! `--ui-scale auto|90|100|115|130` sets the UI scale setting (default
 //! `auto`, as for a new player; the settings stay in memory).
+//! `--colour-blind` uses the colour-blind-safe signal colours; `--dpi F`
+//! makes the window's scale factor F (a HiDPI screen: the shot is F times
+//! `--size` in pixels).
 //!
 //! `--map` shows the demo map instead of a demo (the id is ignored), with
 //! the demos listed by `--opened ID,ID,...` (the last one last) as the
@@ -233,6 +236,7 @@ fn main() {
     let mut settings = Settings::in_memory();
     let (mut editable, mut confirm, mut wait) = (false, false, false);
     let (mut browser, mut recover) = (false, false);
+    let mut dpi: Option<f32> = None;
     let mut drag = None;
     let (mut wire, mut hold, mut hover) = (None, false, None);
     let (mut challenge, mut check, mut completed) = (None, false, String::new());
@@ -247,6 +251,10 @@ fn main() {
             "--editable" => editable = true,
             "--confirm" => confirm = true,
             "--browser" => browser = true,
+            "--colour-blind" => {
+                settings.signals = gate_quest::theme::SignalColors::ColourBlindSafe;
+            }
+            "--dpi" => dpi = args.next().and_then(|d| d.parse().ok()),
             "--recover" => recover = true,
             "--select" => select = args.next(),
             "--tab" => {
@@ -328,7 +336,12 @@ fn main() {
         .insert_resource(recovery_question(recover))
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                resolution: WindowResolution::new(size.0, size.1),
+                resolution: match dpi {
+                    Some(factor) => {
+                        WindowResolution::new(size.0, size.1).with_scale_factor_override(factor)
+                    }
+                    None => WindowResolution::new(size.0, size.1),
+                },
                 ..default()
             }),
             ..default()

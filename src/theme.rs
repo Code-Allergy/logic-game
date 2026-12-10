@@ -16,6 +16,19 @@ pub enum ThemeMode {
     Night,
 }
 
+/// Which colours carry signal values on the canvas and in the HUD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
+pub enum SignalColors {
+    /// The workshop's own: marigold on, slate off, teal buses, tomato
+    /// faults.
+    #[default]
+    Standard,
+    /// Told apart with any colour vision (protanopia, deuteranopia,
+    /// tritanopia): orange on, slate off, blue buses (pale when zero),
+    /// brick-red faults. See [`Palette::colour_blind_safe`].
+    ColourBlindSafe,
+}
+
 /// What a part is, for its tile colour: logic is white, things that
 /// remember are violet, inputs and outputs are sky.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -160,6 +173,36 @@ impl Palette {
         halo: hex(0xE8ECF4),
     };
 
+    /// This palette with its signal colours (on, off, buses, faults and
+    /// their text) replaced by ones that stay apart under protanopia,
+    /// deuteranopia and tritanopia (checked by a test that simulates
+    /// them). `night` picks the set made for the dark bench.
+    pub fn colour_blind_safe(self, night: bool) -> Palette {
+        if night {
+            Palette {
+                on: hex(0xFFB627),
+                off: hex(0x4A556C),
+                bus: hex(0x6CB4FF),
+                bus_zero: hex(0x2A3F5C),
+                bus_text: hex(0x6CB4FF),
+                fault: hex(0xE0453A),
+                fault_text: hex(0xFF8A8A),
+                ..self
+            }
+        } else {
+            Palette {
+                on: hex(0xF5A000),
+                off: hex(0xA3AEC0),
+                bus: hex(0x1E5AA8),
+                bus_zero: hex(0xB5CFEA),
+                bus_text: hex(0x1E5AA8),
+                fault: hex(0xC0392B),
+                fault_text: hex(0xC0392B),
+                ..self
+            }
+        }
+    }
+
     /// Tile fill of a family.
     pub fn family_fill(&self, family: Family) -> Color {
         match family {
@@ -204,6 +247,8 @@ impl Palette {
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct Theme {
     pub mode: ThemeMode,
+    /// The signal colours (a setting, kept across day and night).
+    pub signals: SignalColors,
     pub palette: Palette,
 }
 
@@ -215,32 +260,46 @@ impl Default for Theme {
 
 impl Theme {
     pub fn day() -> Self {
-        Self {
-            mode: ThemeMode::Day,
-            palette: Palette::DAY,
-        }
+        Self::with(ThemeMode::Day, SignalColors::Standard)
     }
 
     pub fn night() -> Self {
-        Self {
-            mode: ThemeMode::Night,
-            palette: Palette::NIGHT,
-        }
+        Self::with(ThemeMode::Night, SignalColors::Standard)
     }
 
     pub fn of(mode: ThemeMode) -> Self {
-        match mode {
-            ThemeMode::Day => Self::day(),
-            ThemeMode::Night => Self::night(),
+        Self::with(mode, SignalColors::Standard)
+    }
+
+    /// `mode` with the signal colours `signals`.
+    pub fn with(mode: ThemeMode, signals: SignalColors) -> Self {
+        let base = match mode {
+            ThemeMode::Day => Palette::DAY,
+            ThemeMode::Night => Palette::NIGHT,
+        };
+        let palette = match signals {
+            SignalColors::Standard => base,
+            SignalColors::ColourBlindSafe => base.colour_blind_safe(mode == ThemeMode::Night),
+        };
+        Self {
+            mode,
+            signals,
+            palette,
         }
+    }
+
+    /// Switch the signal colours, keeping day or night.
+    pub fn set_signals(&mut self, signals: SignalColors) {
+        *self = Self::with(self.mode, signals);
     }
 
     pub fn is_night(&self) -> bool {
         self.mode == ThemeMode::Night
     }
 
+    /// Switch day or night, keeping the signal colours.
     pub fn set(&mut self, mode: ThemeMode) {
-        *self = Self::of(mode);
+        *self = Self::with(mode, self.signals);
     }
 
     pub fn toggle(&mut self) {
@@ -352,6 +411,129 @@ mod tests {
         assert_eq!(p.family_fill(Family::Logic), p.tile);
         assert_eq!(p.family_fill(Family::State), p.state_tint);
         assert_eq!(p.family_fill(Family::Io), p.io_tint);
+    }
+
+    /// Colour-vision deficiency simulation (Machado, Oliveira and
+    /// Fernandes 2009, full severity) on linear RGB, and the CIELAB
+    /// distance (ΔE*76) between what is seen.
+    fn simulate(c: Color, kind: usize) -> [f32; 3] {
+        const M: [[[f32; 3]; 3]; 4] = [
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [
+                [0.152_286, 1.052_583, -0.204_868],
+                [0.114_503, 0.786_281, 0.099_216],
+                [-0.003_882, -0.048_116, 1.051_998],
+            ],
+            [
+                [0.367_322, 0.860_646, -0.227_968],
+                [0.280_085, 0.672_501, 0.047_413],
+                [-0.011_820, 0.042_940, 0.968_881],
+            ],
+            [
+                [1.255_528, -0.076_749, -0.178_779],
+                [-0.078_411, 0.930_809, 0.147_602],
+                [0.004_733, 0.691_367, 0.303_900],
+            ],
+        ];
+        let l = c.to_linear();
+        let rgb = [l.red, l.green, l.blue];
+        M[kind].map(|row| (row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2]).clamp(0.0, 1.0))
+    }
+
+    fn lab(rgb: [f32; 3]) -> [f32; 3] {
+        let [r, g, b] = rgb;
+        let x = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.950_47;
+        let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.088_83;
+        let f = |t: f32| {
+            if t > 0.008_856 {
+                t.cbrt()
+            } else {
+                7.787 * t + 16.0 / 116.0
+            }
+        };
+        let (fx, fy, fz) = (f(x), f(y), f(z));
+        [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+    }
+
+    /// The smallest difference between two signal colours, as seen with
+    /// typical vision, protanopia, deuteranopia and tritanopia.
+    fn worst_signal_difference(p: &Palette) -> (f32, String) {
+        let colours = [
+            ("on", p.on),
+            ("off", p.off),
+            ("bus", p.bus),
+            ("bus_zero", p.bus_zero),
+            ("fault", p.fault),
+        ];
+        let mut worst = (f32::MAX, String::new());
+        for kind in 0..4 {
+            for (i, (a, ca)) in colours.iter().enumerate() {
+                for (b, cb) in &colours[i + 1..] {
+                    // A 1-bit wire at 0 and a bus at 0 are told apart by
+                    // their width (and the bus's value pill).
+                    if (*a, *b) == ("off", "bus_zero") {
+                        continue;
+                    }
+                    let (la, lb) = (lab(simulate(*ca, kind)), lab(simulate(*cb, kind)));
+                    let d = la
+                        .iter()
+                        .zip(lb)
+                        .map(|(x, y)| (x - y).powi(2))
+                        .sum::<f32>()
+                        .sqrt();
+                    if d < worst.0 {
+                        worst = (d, format!("{a}/{b} (vision {kind})"));
+                    }
+                }
+            }
+        }
+        worst
+    }
+
+    /// The colour-blind-safe signal colours stay clearly apart under
+    /// every common colour-vision deficiency, by much more than the
+    /// workshop's own colours do.
+    #[test]
+    fn colour_blind_safe_signals_stay_apart() {
+        for night in [false, true] {
+            let mode = if night {
+                ThemeMode::Night
+            } else {
+                ThemeMode::Day
+            };
+            let standard = Theme::of(mode).palette;
+            let safe = Theme::with(mode, SignalColors::ColourBlindSafe).palette;
+            let (std_worst, _) = worst_signal_difference(&standard);
+            let (worst, pair) = worst_signal_difference(&safe);
+            assert!(worst >= 30.0, "night {night}: {pair} only {worst:.1} apart");
+            assert!(
+                worst > std_worst + 10.0,
+                "night {night}: {worst:.1} vs {std_worst:.1}"
+            );
+            // Only the signal colours change.
+            assert_eq!(safe.tile, standard.tile);
+            assert_eq!(safe.text, standard.text);
+            assert_eq!(safe.state, standard.state);
+            // Their text still reads on cards, and values on bus pills.
+            for text in [safe.bus_text, safe.fault_text, safe.on_text] {
+                assert!(contrast(text, safe.tile) >= 4.5);
+            }
+            assert!(contrast(safe.tile, safe.bus) >= 4.5);
+            assert!(contrast(safe.text, safe.bus_zero) >= 4.5);
+            assert!(contrast(safe.on_ink, safe.on) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn the_signal_colours_are_kept_across_day_and_night() {
+        let mut theme = Theme::with(ThemeMode::Day, SignalColors::ColourBlindSafe);
+        theme.toggle();
+        assert!(theme.is_night());
+        assert_eq!(theme.signals, SignalColors::ColourBlindSafe);
+        assert_eq!(theme.palette, Palette::NIGHT.colour_blind_safe(true));
+        theme.set_signals(SignalColors::Standard);
+        assert_eq!(theme, Theme::night());
     }
 
     #[test]

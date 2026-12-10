@@ -1098,6 +1098,8 @@ pub fn editor_ui_system(
                 .show(ui, |ui| {
                     if let Some(settings) = settings.as_deref_mut() {
                         display_settings(ui, &palette, settings, window.size());
+                        ui.add_space(6.0);
+                        accessibility_settings(ui, &palette, settings);
                     }
                 });
 
@@ -1494,6 +1496,51 @@ pub fn display_settings(
     );
 }
 
+/// The Display section's accessibility switches: colour-blind-safe
+/// signal colours and "Reduce motion".
+pub fn accessibility_settings(
+    ui: &mut egui::Ui,
+    palette: &crate::theme::Palette,
+    settings: &mut Settings,
+) {
+    use crate::theme::SignalColors;
+    ui.label(caption(palette, "Signal colours"));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        for (choice, label, tip) in [
+            (
+                SignalColors::Standard,
+                "Standard",
+                "Marigold on, slate off, teal buses, tomato faults",
+            ),
+            (
+                SignalColors::ColourBlindSafe,
+                "Colour-blind safe",
+                "Orange on, slate off, blue buses, brick-red faults: told apart with any \
+                 colour vision",
+            ),
+        ] {
+            if chip(ui, palette, label, settings.signals == choice)
+                .on_hover_text(tip)
+                .clicked()
+                && settings.signals != choice
+            {
+                settings.signals = choice;
+            }
+        }
+    });
+    ui.add_space(4.0);
+    if crate::ui_style::toggle_chip(ui, palette, "Reduce motion", settings.reduce_motion)
+        .on_hover_text(
+            "No interface animations; a running circuit's wires and readouts change at most \
+             three times a second",
+        )
+        .clicked()
+    {
+        settings.reduce_motion = !settings.reduce_motion;
+    }
+}
+
 /// What the player did in [`sound_settings`] this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SoundSettingsResponse {
@@ -1754,6 +1801,25 @@ mod tests {
 
     /// The Display section's chips wrap inside the library drawer, in
     /// both layouts, at every setting.
+    #[test]
+    fn accessibility_settings_fit_the_library_drawer() {
+        for theme in [Theme::day(), Theme::night()] {
+            let ctx = crate::ui_style::test_ui::ctx(&theme);
+            for (w, h) in [(1280.0, 720.0), (1920.0, 1080.0)] {
+                let layout = HudLayout::new(Vec2::new(w, h));
+                let room = layout.library_width - 2.0 * 14.0;
+                let mut settings = Settings::in_memory();
+                let rect = crate::ui_style::test_ui::measure(&ctx, |ui| {
+                    ui.set_max_width(room);
+                    accessibility_settings(ui, &theme.palette, &mut settings);
+                });
+                assert!(rect.width() <= room + 0.5, "{} at {w}x{h}", rect.width());
+                assert!(rect.height() < 120.0, "{} at {w}x{h}", rect.height());
+                assert_eq!(settings, Settings::in_memory(), "drawing changes nothing");
+            }
+        }
+    }
+
     #[test]
     fn display_settings_fit_the_library_drawer() {
         let theme = Theme::night();
