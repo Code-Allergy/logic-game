@@ -1,0 +1,15 @@
+{
+  "format": "gatequest-scene",
+  "version": 1,
+  "_comment": "The RISC-V computer with CSRs, traps and the CLINT (riscv-os/workspace), running riscv's plasma (riscv/sw/build.sh, `sh perf/roms.sh`): the same program as riscv.plasma.*, so the two compare the cost of the privileged CPU.",
+  "defaults": {"optional": true, "workspace": "../../riscv-os/workspace", "runtime": "interp", "measure": {"ticks": 2000000}, "warmup": {"ticks": 100000}, "reps": 5},
+  "presets": {
+    "plasma": {"load": [{"circuit": "rom_port", "part": "rom", "file": "../../riscv/sw/build/plasma.bin", "at": 0}]}
+  },
+  "scenes": [
+    {"name": "riscv_os.plasma.interp", "about": "plasma on the privileged CPU, interpreter", "use": ["plasma"], "measure": {"ticks": 330000}},
+    {"name": "riscv_os.plasma.jit", "about": "plasma on the privileged CPU, JIT", "use": ["plasma"], "runtime": "jit", "measure": {"ticks": 5000000}},
+    {"name": "riscv_os.compile.default", "about": "full compile of the computer", "kind": "compile", "reps": 5},
+    {"name": "riscv_os.jit_compile", "about": "Cranelift compile of the computer", "kind": "jit_compile", "reps": 5}
+  ]
+}

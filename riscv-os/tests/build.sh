@@ -69,5 +69,28 @@ for set_name in $sets; do
 }
 EOF
   done
+  # Co-simulation of the sets with traps: the model's PC at the end of every
+  # instruction (or the trap it takes), which the circuit must follow.
+  case "$set_name" in rv32mi|hand)
+    for b in "$out"/$set_name-*.bin; do
+      t="$(basename "$b" .bin)"
+      [ -e "$out/$t.json" ] || continue
+      python3 "$here/../model/rv32os.py" "$b" --max 300000 --trace "$out/cosim-$t.log" > /dev/null
+      cat > "$out/cosim-$t.json" <<EOF
+{
+  "kind": "nestest",
+  "signals": {"ready": "program.ready", "busy": "cpu/mul_div.busy"},
+  "registers": {"pc": "cpu/pc"},
+  "boundary": "ready == 1 && busy == 0",
+  "timing": {"ticks_per_cycle": 1, "sample": 0},
+  "log": "cosim-$t.log",
+  "record": ["pc"],
+  "compare": {"columns": ["pc"], "radix": 16, "context": 8},
+  "max_cycles": 300000,
+  "start": [{"load": {"part": "program/rom", "file": "$t.bin"}}]
+}
+EOF
+    done ;;
+  esac
   echo "built $(ls "$out"/$set_name-*.bin | wc -l) $set_name tests (all pass on the model)"
 done
