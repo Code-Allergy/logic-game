@@ -30,6 +30,7 @@ use crate::ui_style::{caption, card, chunky_button, egui_color, heavy, stroke};
 
 use super::EditorState;
 use super::demo_map::progress::DemoProgress;
+use super::demo_map::track;
 use super::files::{OpenRequest, open_now, request_open};
 use super::hud::hud_layout;
 
@@ -191,6 +192,7 @@ pub fn challenge_card_system(
     reader: CircuitReader,
     mut load: MessageWriter<LoadWorkspaceEvent>,
     mut sfx: crate::audio::Sfx,
+    mut next_state: ResMut<NextState<GameState>>,
 ) -> Result {
     if game_state.get() != &GameState::Simulating || editor.library_open {
         return Ok(());
@@ -210,6 +212,8 @@ pub fn challenge_card_system(
     let completed = progress.is_completed(&current.id);
     let (mut check, mut restart, mut fold) = (false, false, false);
     let (mut hint, mut see_demo) = (false, None);
+    let (mut skip, mut go) = (false, None::<Onward>);
+    let onward = onward(current, &progress);
     egui::Area::new(egui::Id::new("hud_challenge"))
         .fixed_pos(egui::pos2(room.min.x, room.min.y))
         .order(Order::Middle)
@@ -276,6 +280,17 @@ pub fn challenge_card_system(
                         {
                             restart = true;
                         }
+                        if !completed
+                            && !progress.is_skipped(&current.id)
+                            && chunky_button(ui, &palette, "Skip", false)
+                                .on_hover_text(
+                                    "Leave this one for later and go on to the next; \
+                                     it stays open on the demo map",
+                                )
+                                .clicked()
+                        {
+                            skip = true;
+                        }
                     }
                 });
                 if !challenge.folded {
@@ -306,12 +321,51 @@ pub fn challenge_card_system(
                 }
                 if let Some((report, at)) = &challenge.report {
                     result(ui, &palette, current, report, *at != revision.current);
+                    if report.passed() {
+                        let (label, tip) = match onward {
+                            Onward::Challenge(next) => (
+                                format!("Next: {}", next.title),
+                                format!("Stop {}: {}", next.level, next.brief),
+                            ),
+                            Onward::Map => (
+                                "Back to the demo map".to_string(),
+                                "Every challenge is done or skipped: the road and the \
+                                 gallery have more to take apart"
+                                    .to_string(),
+                            ),
+                        };
+                        if chunky_button(ui, &palette, label, true)
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            go = Some(onward);
+                        }
+                    }
                 }
             });
         });
 
     if fold {
         challenge.folded = !challenge.folded;
+    }
+    if skip {
+        if progress.mark_skipped(&current.id)
+            && let Err(e) = progress.save()
+        {
+            warn!("Cannot save the demo map progress: {e}");
+        }
+        go = Some(onward);
+    }
+    match go {
+        Some(Onward::Challenge(next)) => request_open(
+            &mut editor,
+            &mut load,
+            &reader.active,
+            &revision,
+            challenge_request(next, false),
+        ),
+        Some(Onward::Map) => next_state.set(GameState::DemoMap),
+        None => {}
     }
     if hint {
         challenge.hints_shown = (challenge.hints_shown + 1).min(current.hints.len());
@@ -374,6 +428,24 @@ fn record_check(
         warn!("Cannot save the demo map progress: {e}");
     }
     challenge.report = Some((report, revision));
+}
+
+/// Where the card leads after a pass or a skip.
+#[derive(Debug, Clone, Copy)]
+pub enum Onward {
+    /// The next challenge on the track.
+    Challenge(&'static Challenge),
+    /// The track is done: back to the road.
+    Map,
+}
+
+/// After `current` passes or is skipped: the next challenge on the track
+/// neither done nor skipped (never `current` itself), else the map.
+pub fn onward(current: &Challenge, progress: &DemoProgress) -> Onward {
+    demos::catalog()
+        .ok()
+        .and_then(|catalog| track::next_in_after(catalog, &current.id, progress))
+        .map_or(Onward::Map, Onward::Challenge)
 }
 
 /// The hint button's label: "Hint", then "Another hint"; `None` once
@@ -811,6 +883,35 @@ mod tests {
         app.world_mut().resource_mut::<ActiveChallenge>().came_from = Some(c.id.clone());
         open(&mut app, "my circuit", false);
         assert_eq!(state(&mut app).2, None);
+    }
+
+    /// After a pass, or a skip, the card leads down the track, and to the
+    /// map once it is done.
+    #[test]
+    fn onward_follows_the_track_then_the_map() {
+        let catalog = demos::catalog().unwrap();
+        let ids = track::ids(catalog);
+        let first = catalog.challenge(ids[0]).unwrap();
+        let second = ids[1];
+        let mut progress = DemoProgress::in_memory();
+        progress.mark_completed(&first.id);
+        assert!(
+            matches!(onward(first, &progress), Onward::Challenge(c) if c.id == second),
+            "the next one down the track"
+        );
+        // A skipped one is passed over.
+        progress.mark_skipped(second);
+        assert!(matches!(onward(first, &progress), Onward::Challenge(c) if c.id == ids[2]));
+        // Everything else done or skipped: back to the map.
+        for id in &ids[2..] {
+            progress.mark_completed(id);
+        }
+        assert!(matches!(onward(first, &progress), Onward::Map));
+        // From the last one, with an earlier one left: back up the track.
+        let last = catalog.challenge(ids[ids.len() - 1]).unwrap();
+        let mut progress = DemoProgress::in_memory();
+        progress.mark_completed(&last.id);
+        assert!(matches!(onward(last, &progress), Onward::Challenge(c) if c.id == ids[0]));
     }
 
     /// A check says how it went, and only the player's check does: the

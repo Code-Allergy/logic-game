@@ -14,12 +14,27 @@
 //! [`DemoProgress`] record, so it is tested without an app.
 
 use crate::sim::DemoCatalog;
+use crate::sim::challenges::Challenge;
 
 use super::progress::DemoProgress;
 
 /// The ids of the catalog's challenges in track order (manifest order).
 pub fn ids(catalog: &DemoCatalog) -> Vec<&str> {
     catalog.challenges.iter().map(|c| c.id.as_str()).collect()
+}
+
+/// The catalog's next challenge for the player ([`next_challenge`]).
+pub fn next_in<'a>(catalog: &'a DemoCatalog, progress: &DemoProgress) -> Option<&'a Challenge> {
+    next_challenge(&ids(catalog), progress).and_then(|id| catalog.challenge(id))
+}
+
+/// The catalog's challenge to go to after `current` ([`next_after`]).
+pub fn next_in_after<'a>(
+    catalog: &'a DemoCatalog,
+    current: &str,
+    progress: &DemoProgress,
+) -> Option<&'a Challenge> {
+    next_after(&ids(catalog), current, progress).and_then(|id| catalog.challenge(id))
 }
 
 /// How the track gates the challenges.

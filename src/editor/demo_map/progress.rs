@@ -378,6 +378,23 @@ pub struct RoadStatus {
     pub total: usize,
 }
 
+impl RoadStatus {
+    /// Stand "You are here" on `stop` instead (the stop of the next
+    /// challenge): the stop that had it is a visited one (it had it for a
+    /// demo opened there), and the road is travelled at least that far.
+    pub fn put_current(&mut self, stop: usize) {
+        if stop >= self.stops.len() || self.current == Some(stop) {
+            return;
+        }
+        if let Some(old) = self.current {
+            self.stops[old] = StopState::Visited;
+        }
+        self.stops[stop] = StopState::Current;
+        self.current = Some(stop);
+        self.travelled_to = self.travelled_to.max(Some(stop));
+    }
+}
+
 /// The road's state for the `levels` (in order) and the curriculum
 /// `demos` as `(level, id)`.
 ///
@@ -715,6 +732,38 @@ mod tests {
         let s = status(&["a1", "a2", "b", "c1", "c2", "d"]);
         assert_eq!(s.next, None);
         assert_eq!((s.opened, s.total), (6, 6));
+    }
+
+    #[test]
+    fn the_pin_can_stand_on_another_stop() {
+        let mut s = status(&["a1", "b"]);
+        assert_eq!(s.current, Some(1));
+        s.put_current(0);
+        assert_eq!(s.current, Some(0));
+        assert_eq!(
+            s.stops,
+            [
+                StopState::Current,
+                StopState::Visited,
+                StopState::Unopened,
+                StopState::Unopened
+            ]
+        );
+        assert_eq!(s.travelled_to, Some(1), "the road stays travelled");
+        // Forward, onto an unvisited stop: the road is travelled to it.
+        s.put_current(3);
+        assert_eq!(s.stops[0], StopState::Visited);
+        assert_eq!(s.stops[3], StopState::Current);
+        assert_eq!(s.travelled_to, Some(3));
+        // Nothing opened yet: just the pin.
+        let mut s = status(&[]);
+        s.put_current(2);
+        assert_eq!(s.current, Some(2));
+        assert_eq!(s.stops[0], StopState::Unopened);
+        // Off the road: nothing changes.
+        let before = s.clone();
+        s.put_current(9);
+        assert_eq!(s, before);
     }
 
     #[test]

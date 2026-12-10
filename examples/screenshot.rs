@@ -60,7 +60,8 @@
 //! `--map` shows the demo map instead of a demo (the id is ignored), with
 //! the demos listed by `--opened ID,ID,...` (the last one last) as the
 //! progress, kept in memory only; `--level N` picks a stop;
-//! `--completed ID,ID,...` marks challenges done.
+//! `--completed ID,ID,...` marks challenges done, `--skipped ID,ID,...`
+//! skipped.
 //!
 //! `--challenge ID` opens challenge ID as the editor would: the first
 //! argument `-` is its starter, a file path a circuit to open in its place
@@ -235,6 +236,7 @@ fn main() {
     let (mut wire, mut hold, mut hover) = (None, false, None);
     let (mut challenge, mut check, mut completed) = (None, false, String::new());
     let mut hints = 0;
+    let mut skipped = String::new();
     let (mut multi, mut make_chip, mut open_chip) = (Vec::new(), None, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -293,6 +295,7 @@ fn main() {
             "--check" => check = true,
             "--hints" => hints = args.next().and_then(|n| n.parse().ok()).unwrap_or(0),
             "--completed" => completed = args.next().unwrap_or_default(),
+            "--skipped" => skipped = args.next().unwrap_or_default(),
             "--drag" => {
                 let spec = args.next().unwrap_or_default();
                 let parsed = spec.rsplit_once(':').and_then(|(l, d)| {
@@ -316,6 +319,9 @@ fn main() {
         }
     }
     let mut progress = DemoProgress::with_opened(opened.split(',').filter(|id| !id.is_empty()));
+    for id in skipped.split(',').filter(|id| !id.is_empty()) {
+        progress.mark_skipped(id);
+    }
     for id in completed.split(',').filter(|id| !id.is_empty()) {
         progress.mark_completed(id);
     }
