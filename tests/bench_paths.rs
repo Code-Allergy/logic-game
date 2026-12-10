@@ -75,3 +75,64 @@ fn gatequest_bench_and_the_xtask_runner_agree_on_the_quick_tier() {
     assert_eq!(sa, sb);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What one scene measured: its status and the compiled program's size.
+fn measured(cwd: &Path, out: &Path) -> (Value, Value) {
+    let status = Command::new(env!("CARGO_BIN_EXE_gatequest"))
+        .args([
+            "bench",
+            "--filter",
+            "gallery.lfsr.interp",
+            "--scale",
+            "0.001",
+            "--reps",
+            "1",
+        ])
+        .arg("--out")
+        .arg(out)
+        .current_dir(cwd)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("gatequest runs");
+    assert!(
+        status.success(),
+        "gatequest bench from {}: {status}",
+        cwd.display()
+    );
+    let scene = &read(out)["scenes"]["gallery.lfsr.interp"];
+    (scene["status"].clone(), scene["extras"]["instrs"].clone())
+}
+
+/// A `demo:` scene measures the circuit built into the binary, wherever it
+/// runs from: not the `assets/` of the working directory (another
+/// checkout's, or the head's for the base of an A/B).
+#[test]
+fn demo_scenes_do_not_depend_on_the_working_directory() {
+    let dir = std::env::temp_dir().join(format!("gq-bench-cwd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // A working directory whose gallery has another LFSR: its register's
+    // load enable tied to 0, which the compiler folds to a smaller program.
+    for sub in ["demos", "gallery"] {
+        let (from, to) = (root.join("assets").join(sub), dir.join("assets").join(sub));
+        std::fs::create_dir_all(&to).unwrap();
+        for entry in std::fs::read_dir(&from).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                std::fs::copy(&path, to.join(path.file_name().unwrap())).unwrap();
+            }
+        }
+    }
+    let lfsr = dir.join("assets/gallery/lfsr.json");
+    let text = std::fs::read_to_string(&lfsr).unwrap();
+    let one = r#""name": "one", "type": "Const", "value": 1"#;
+    assert!(text.contains(one), "the LFSR's load constant moved");
+    std::fs::write(&lfsr, text.replace(one, &one.replace("1", "0"))).unwrap();
+    let here = measured(root, &dir.join("here.json"));
+    let there = measured(&dir, &dir.join("there.json"));
+    assert_eq!(here.0, Value::from("ok"));
+    assert!(here.1.is_number(), "{here:?}");
+    assert_eq!(here, there);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -94,7 +94,7 @@ fn build_model(scene: &Scene) -> Result<Model, String> {
     let mut ws = match &scene.source {
         Source::Workspace(folder) => Some(suite::read_workspace(&scene.base.join(folder))?),
         Source::Demo(id) => {
-            let catalog = crate::sim::demos::catalog().map_err(str::to_string)?;
+            let catalog = crate::workbench::scenes::demos()?;
             let demo = catalog.get(id).ok_or_else(|| format!("no demo {id}"))?;
             Some((*demo.workspace).clone())
         }

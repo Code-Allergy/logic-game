@@ -50,6 +50,20 @@ pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// The built-in demos and gallery as compiled into this binary: what a
+/// `demo:<id>` scene measures. Not `sim::demos::catalog()`, which prefers
+/// the `assets/` folders of the working directory: a binary run from
+/// another checkout (or the base of an A/B, run from the head's) would
+/// measure that checkout's circuits.
+pub fn demos() -> Result<&'static crate::sim::demos::DemoCatalog, String> {
+    static DEMOS: std::sync::OnceLock<Result<crate::sim::demos::DemoCatalog, String>> =
+        std::sync::OnceLock::new();
+    DEMOS
+        .get_or_init(crate::sim::demos::DemoCatalog::embedded)
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 /// The catalog directory of `root`.
 pub fn catalog_dir(root: &Path) -> PathBuf {
     root.join("perf").join("scenes")
