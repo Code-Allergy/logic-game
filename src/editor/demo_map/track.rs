@@ -105,7 +105,7 @@ pub fn next_after<'a>(
         .iter()
         .chain(&track[..start])
         .copied()
-        .find(|id| todo(&id))
+        .find(todo)
 }
 
 /// Whether the track is finished: every challenge done or skipped.

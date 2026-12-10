@@ -281,13 +281,12 @@ pub fn challenge_card_system(
                 if !challenge.folded {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if let Some(label) = hint_button_label(challenge.hints_shown, current) {
-                            if chunky_button(ui, &palette, label, false)
+                        if let Some(label) = hint_button_label(challenge.hints_shown, current)
+                            && chunky_button(ui, &palette, label, false)
                                 .on_hover_text("Show one more hint")
                                 .clicked()
-                            {
-                                hint = true;
-                            }
+                        {
+                            hint = true;
                         }
                         if let Some(demo) = current
                             .demo
@@ -449,7 +448,7 @@ pub fn back_to_challenge_system(
                     .size(13.0)
                     .color(egui_color(palette.text_secondary)),
                 );
-                if chunky_button(ui, &palette, &format!("Back to {}", from.title), true).clicked() {
+                if chunky_button(ui, &palette, format!("Back to {}", from.title), true).clicked() {
                     back = true;
                 }
             });
