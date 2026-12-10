@@ -8,10 +8,9 @@
 //! - the window icon at run time (`main.rs`, native only);
 //! - the Windows executable's icon: `build.rs` includes this file and
 //!   writes an `.ico` for the resource compiler;
-//! - the macOS `.app` bundle's `.icns` and the store's PNGs:
-//!   `cargo run --example icons -- <dir>` writes PNGs at the usual sizes
-//!   and an `.iconset` folder for `iconutil` (see the release workflow and
-//!   `docs/store/`).
+//! - the macOS `.app` bundle's `.icns`, and PNGs at the usual sizes:
+//!   `cargo run --example icons -- <dir>` writes them and an `.iconset`
+//!   folder for `iconutil` (see the release workflow).
 //!
 //! Only `std`: `build.rs` compiles this file on its own.
 

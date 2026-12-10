@@ -1,9 +1,8 @@
 name: release-flow
 
 # Builds the game for Linux, Windows, macOS and the web on a version tag
-# (or by hand), attaches the packages to the GitHub release of that tag,
-# and pushes them to itch.io when the repository has the secret
-# BUTLER_API_KEY and the variable ITCH_GAME (docs/store/publishing.md).
+# (or by hand), and attaches the packages to the GitHub release of that
+# tag.
 #
 # Every package ships the executable, assets/audio (the only files the
 # game reads at run time; Git LFS, hence `lfs: true`) and the font
@@ -91,12 +90,6 @@ jobs:
           scripts/stage-release.sh pkg/GateQuest
       - name: Bundle release
         run: tar -czf ${{ env.GAME_EXECUTABLE_NAME }}_linux.tar.gz -C pkg GateQuest
-      - name: Keep the package for itch.io
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux
-          path: ${{ env.GAME_EXECUTABLE_NAME }}_linux.tar.gz
-          retention-days: 7
       - name: Upload release
         uses: svenstaro/upload-release-action@v2
         with:
@@ -136,12 +129,6 @@ jobs:
           scripts/stage-release.sh pkg/GateQuest
       - name: Zip release
         run: cd pkg && 7z a -tzip ../${{ env.GAME_EXECUTABLE_NAME }}_windows.zip GateQuest
-      - name: Keep the package for itch.io
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows
-          path: ${{ env.GAME_EXECUTABLE_NAME }}_windows.zip
-          retention-days: 7
       - name: Upload release
         uses: svenstaro/upload-release-action@v2
         with:
@@ -194,8 +181,7 @@ jobs:
           sed "s/@VERSION@/$GATEQUEST_VERSION/g" build-files/macos/Info.plist > "$app/Contents/Info.plist"
           plutil -lint "$app/Contents/Info.plist"
           # Ad-hoc signature (Apple silicon runs only signed code; a
-          # Developer ID and notarization are a separate step, see
-          # docs/store/publishing.md).
+          # Developer ID and notarization would be a separate step).
           codesign --force --deep --sign - "$app"
       - name: Make the disk image
         run: |
@@ -203,14 +189,6 @@ jobs:
           hdiutil create -fs HFS+ -volname "${{ env.GAME_OSX_APP_NAME }}" -srcfolder pkg \
             -ov -format UDZO ${{ env.GAME_EXECUTABLE_NAME }}_macos.dmg
           rm pkg/Applications
-          # For itch.io: the bundle as it is (a tar keeps its permissions).
-          tar -czf ${{ env.GAME_EXECUTABLE_NAME }}_macos_app.tar.gz -C pkg ${{ env.GAME_OSX_APP_NAME }}.app
-      - name: Keep the package for itch.io
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos
-          path: ${{ env.GAME_EXECUTABLE_NAME }}_macos_app.tar.gz
-          retention-days: 7
       - name: Upload release
         uses: svenstaro/upload-release-action@v2
         with:
@@ -267,14 +245,8 @@ jobs:
       - name: Check the built page's sound files
         run: scripts/check-audio-assets.sh dist/assets/audio
       - name: Zip release
-        # index.html at the top of the zip, as itch.io's HTML5 games want.
+        # index.html at the top of the zip.
         run: cd dist && zip -r ../${{ env.GAME_EXECUTABLE_NAME }}_web.zip .
-      - name: Keep the package for itch.io
-        uses: actions/upload-artifact@v4
-        with:
-          name: web
-          path: ${{ env.GAME_EXECUTABLE_NAME }}_web.zip
-          retention-days: 7
       - name: Upload release
         uses: svenstaro/upload-release-action@v2
         with:
@@ -284,57 +256,3 @@ jobs:
           release_name: ${{ env.VERSION }}
           tag: ${{ env.VERSION }}
           overwrite: true
-
-  # itch.io, with butler (docs/store/publishing.md). Skipped, with a note,
-  # unless the repository has the secret BUTLER_API_KEY and the variable
-  # ITCH_GAME (`user/game`, as in the game's itch.io address).
-  publish-itch:
-    runs-on: ubuntu-latest
-    needs: [get-version, build-linux, build-windows, build-macos, build-web]
-    env:
-      BUTLER_API_KEY: ${{ secrets.BUTLER_API_KEY }}
-      ITCH_GAME: ${{ vars.ITCH_GAME }}
-      NUMBER: ${{ needs.get-version.outputs.number }}
-      # butler's own release channel; pin a version (e.g. 15.24.0) here
-      # to stop following its latest release.
-      BUTLER_CHANNEL: LATEST
-    steps:
-      - name: Check for itch.io credentials
-        id: check
-        run: |
-          if [ -n "$BUTLER_API_KEY" ] && [ -n "$ITCH_GAME" ]; then
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::No BUTLER_API_KEY secret or ITCH_GAME variable: not publishing to itch.io."
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Download the packages
-        if: steps.check.outputs.publish == 'true'
-        uses: actions/download-artifact@v4
-        with:
-          path: packages
-      - name: Install butler
-        if: steps.check.outputs.publish == 'true'
-        run: |
-          curl -sSfL -o butler.zip "https://broth.itch.zone/butler/linux-amd64/${BUTLER_CHANNEL}/archive/default"
-          unzip -q butler.zip -d butler
-          chmod +x butler/butler
-          echo "$PWD/butler" >> "$GITHUB_PATH"
-          butler/butler -V
-      - name: Unpack
-        if: steps.check.outputs.publish == 'true'
-        run: |
-          mkdir -p itch/linux itch/windows itch/mac itch/html5
-          tar -xzf packages/linux/${{ env.GAME_EXECUTABLE_NAME }}_linux.tar.gz -C itch/linux
-          unzip -q packages/windows/${{ env.GAME_EXECUTABLE_NAME }}_windows.zip -d itch/windows
-          tar -xzf packages/macos/${{ env.GAME_EXECUTABLE_NAME }}_macos_app.tar.gz -C itch/mac
-          unzip -q packages/web/${{ env.GAME_EXECUTABLE_NAME }}_web.zip -d itch/html5
-          ls -R itch | head -50
-      - name: Push to itch.io
-        if: steps.check.outputs.publish == 'true'
-        # One channel per platform; itch.io tags them by the names
-        # (linux, windows, mac, html5).
-        run: |
-          for channel in linux windows mac html5; do
-            butler push "itch/$channel" "$ITCH_GAME:$channel" --userversion "$NUMBER"
-          done

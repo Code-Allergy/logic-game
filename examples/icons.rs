@@ -1,5 +1,5 @@
 //! Write the game's icon (drawn in code, `src/icon.rs`) as files, for the
-//! release packages and the store pages.
+//! release packages.
 //!
 //! ```sh
 //! cargo run --example icons -- out/
