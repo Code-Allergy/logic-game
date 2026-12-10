@@ -12,7 +12,7 @@ use super::kind::{GateKind, ScreenMode, ScreenPalette, TEXT_CELL};
 /// (`Palette::on`, the same in both themes).
 pub const PHOSPHOR: [u8; 4] = [0xFF, 0xB6, 0x27, 0xFF];
 
-const CLEAR: [u8; 4] = [0, 0, 0, 0];
+pub const CLEAR: [u8; 4] = [0, 0, 0, 0];
 
 /// The 16 colours of [`ScreenPalette::Colors16`], IRGB: bit 0 blue, bit 1
 /// green, bit 2 red, bit 3 bright. Index 0 (black) is drawn transparent.
