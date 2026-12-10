@@ -15,7 +15,7 @@ export GATEQUEST_DATA_DIR="$PWD/gb/build/data"
 mkdir -p gb/build/tmp "$GATEQUEST_DATA_DIR"
 # `workspace new` does not replace a saved workspace.
 rm -rf "$GATEQUEST_DATA_DIR/workspaces/gb"
-cat gb/rtl/sm83.v gb/rtl/gb.v > gb/build/gameboy.v
+cat gb/rtl/sm83.v gb/rtl/apu.v gb/rtl/gb.v > gb/build/gameboy.v
 python3 gb/gen/console.py > gb/build/console.json
 cat > gb/build/calls.json <<JSON
 [

@@ -16,7 +16,8 @@ playable copy.
     # put back in.
     python3 nes/gen/cartridge.py strip .gatequest/workspaces/nes --rom nes/roms/other/nestest.nes
 
-`insert` reads the iNES header: mapper 0 plugs `cart_nrom` into the slot
+`insert` reads the iNES header (skipping a trainer, and refusing a file
+shorter than the header says): mapper 0 plugs `cart_nrom` into the slot
 (16 KiB of PRG is mirrored to 32 KiB), mapper 4 `cart_mmc3` (with its bank
 masks set from the ROM's size). The other cartridge is emptied, so a
 workspace holds one ROM. An NROM game's mirroring is the root input
@@ -33,6 +34,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 COMMITTED = os.path.normpath(os.path.join(HERE, "../workspace"))
 CARTS = {0: "cart_nrom", 4: "cart_mmc3"}
+# An iNES trainer: 512 bytes after the header when flags 6 bit 2 is set.
+TRAINER_LEN = 512
 # (circuit, part label, field): the memories that hold a ROM image.
 ROM_MEMORIES = [(cart, part, field) for cart in CARTS.values()
                 for part, field in (("prg_rom", "contents"), ("chr", "init"))]
@@ -124,8 +127,18 @@ def insert(args):
     if mapper not in CARTS:
         raise SystemExit(f"mapper {mapper} has no cartridge yet (there are: {sorted(CARTS)})")
     prg_len, chr_len = rom[4] * 16384, rom[5] * 8192
-    prg = list(rom[16:16 + prg_len])
-    chr_ = list(rom[16 + prg_len:16 + prg_len + chr_len])
+    if prg_len == 0:
+        raise SystemExit(f"{args.rom}: the iNES header has no PRG ROM")
+    # A trainer (flags 6 bit 2) sits between the header and the PRG ROM, as
+    # in the game's loader (src/editor/cartridge.rs `parse`).
+    start = 16 + (TRAINER_LEN if rom[6] & 0x04 else 0)
+    need = start + prg_len + chr_len
+    if len(rom) < need:
+        raise SystemExit(f"{args.rom}: the file is {len(rom)} bytes, but its iNES header says "
+                         f"{prg_len // 1024} KiB of PRG and {chr_len // 1024} KiB of CHR "
+                         f"({need} bytes with the header)")
+    prg = list(rom[start:start + prg_len])
+    chr_ = list(rom[start + prg_len:need])
     doc = load(args.workspace)
     empty_carts(doc)
     cart = circuit(doc, CARTS[mapper])

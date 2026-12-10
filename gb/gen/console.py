@@ -20,7 +20,11 @@ Needs the imported chips `sm83`, `gameboy`, `gb_mbc1`, `gb_mbc3`,
 """
 
 import json
+import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import apu_tests  # noqa: E402
 
 EDITS = []
 
@@ -86,6 +90,55 @@ EDITS.append({"circuit": "cpu_tb", "ops": [{"tests": [
     irq_test("EI RETI dispatches once", [0xFB, 0xD9], {"sp": 0, "ime": 0, "ei": 0}),
 ]}]})
 
+# The sound hardware on its own, with a clock enable of its own, for the
+# stored tests that compare it with the Python model (apu_tests.py).
+chip("tb_apu",
+     [inp("res"), inp("a", 8), inp("d", 8), inp("we"), inp("fs_edge"),
+      {"name": "clk", "type": "Clock", "period": 4, "duty": 1, "phase": 1},
+      {"name": "mid", "type": "Clock", "period": 4, "duty": 1, "phase": 3}, use("apu", "gb_apu"),
+      out("left", 10), out("right", 10), out("q", 8)],
+     [["clk", "apu.ce"], ["mid", "apu.half"], ["res", "apu.res"], ["a", "apu.a"], ["d", "apu.d"], ["we", "apu.we"],
+      ["fs_edge", "apu.fs_edge"], ["apu.left", "left"], ["apu.right", "right"], ["apu.q", "q"]])
+EDITS.append({"circuit": "tb_apu", "ops": [{"tests": apu_tests.tests()}]})
+
+# The timer's DIV write against the sound's frame sequencer: `edges` counts
+# the clocks the timer gives it (one M-cycle a tick, `ce` always on). A
+# write to DIV is a clock when the M-cycle's tick has left DIV's bit 4 up
+# (tick, then the CPU's access); gb/model/apu.py `fs_edge` says when.
+chip("tb_div",
+     [inp("res"), inp("w_div"), const("on", 1), const("zero", 0), const("zero8", 0, 8),
+      const("one", 1, 8), use("timer", "gb_timer"),
+      {"name": "edges", "type": "Register", "w": 8}, {"name": "inc", "type": "Add", "w": 8},
+      out("count", 8), out("div", 8)],
+     [["on", "timer.ce"], ["res", "timer.res"], ["w_div", "timer.w_div"], ["zero8", "timer.d"],
+      ["zero", "timer.w_tima", "timer.w_tma", "timer.w_tac"],
+      ["timer.fs_edge", "edges.en"], ["edges", "inc.a", "count"], ["one", "inc.b"],
+      ["inc.sum", "edges.d"], ["timer.div", "div"]])
+
+
+
+def div_test():
+    """DIV writes at and around the M-cycle where bit 10 of the counter is
+    raised by the tick: the model's `Div` says how many clocks the frame
+    sequencer gets (cumulative: `edges` is not reset)."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "model"))
+    import apu
+    steps, total = [], 0
+    for n, write in ((100, True), (1022, True), (1023, True), (1500, True), (2046, True),
+                     (1023, False), (2060, True)):
+        div = apu.Div()
+        for _ in range(n):
+            total += div.step(False)
+        total += div.step(write)
+        steps += [{"set": {"res": 1, "w_div": 0}, "ticks": 2}, {"set": {"res": 0}, "ticks": n},
+                  {"set": {"w_div": int(write)}, "ticks": 1},
+                  {"set": {"w_div": 0}, "ticks": 3, "expect": {"count": total & 0xFF}}]
+    return {"name": "DIV writes clock the frame sequencer by tick, then access",
+            "sequence": {"steps": steps}}
+
+
+EDITS.append({"circuit": "tb_div", "ops": [{"tests": [div_test()]}]})
+
 CART_PORTS = [inp("a", 16), inp("d", 8), inp("wr"), inp("res"), out("q", 8)]
 
 # ROM only: 32 KiB at $0000-$7FFF, nothing at $A000.
@@ -146,20 +199,31 @@ def console(cart):
             *[dict(inp(name), key=key) for name, key in KEYS],
             # One M-cycle per four dots: ce at ticks 3, 7, 11, ...
             {"name": "clk", "type": "Clock", "period": 4, "duty": 1, "phase": 1},
+            # Two dots before it: the middle of the M-cycle, where the
+            # sound's wave channel takes its other step.
+            {"name": "mid", "type": "Clock", "period": 4, "duty": 1, "phase": 3},
             use("gb", "gameboy"), use("cart", cart), use("printer", "serial_printer"),
+            # The two outputs of the sound hardware, hard left and hard
+            # right, at the dot clock (a tick is a dot): 10-bit signed
+            # mixes that change when a channel's output does.
+            {"name": "speaker_left", "type": "Speaker", "w": 10, "mode": "Level", "signed": True,
+             "clock": 4194304, "pan": -100, "volume": 60},
+            {"name": "speaker_right", "type": "Speaker", "w": 10, "mode": "Level", "signed": True,
+             "clock": 4194304, "pan": 100, "volume": 60},
             # 256 x 256 of memory (the PPU's lines are 256 words apart), of
             # which the screen shows the LCD's 160 x 144.
             {"name": "screen", "type": "Screen", "mode": "Scanline", "width": 256, "height": 256,
              "palette": "Gray", "scale": 4, "visible": [160, 144]},
         ]},
         {"wire": [
-            ["clk", "gb.ce"], ["reset", "gb.res", "cart.res"],
+            ["clk", "gb.ce"], ["mid", "gb.ce_mid"], ["reset", "gb.res", "cart.res"],
             *[[name, f"gb.keys:{i}"] for i, (name, _) in enumerate(KEYS)],
             ["gb.cart_a", "cart.a"], ["gb.cart_d", "cart.d"], ["gb.cart_wr", "cart.wr"],
             ["cart.q", "gb.cart_q"],
             ["gb.colour", "screen.colour"], ["gb.hsync", "screen.hsync"],
             ["gb.vsync", "screen.vsync"],
             ["gb.ser_byte", "printer.byte"], ["gb.ser_stb", "printer.stb"],
+            ["gb.snd_l", "speaker_left.value"], ["gb.snd_r", "speaker_right.value"],
         ]},
     ]
 

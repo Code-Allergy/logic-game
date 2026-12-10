@@ -72,6 +72,19 @@ use super::{Block, Body, Cond, FastMap, FastSet, Guard, Op, Program};
 /// past 24 too little is guarded.
 pub const MIN_REGION: usize = 12;
 
+/// Fewest instructions a guarded range of blocks holds (at most the
+/// region size asked for: [`guard_with`]'s `min_region`). A region that
+/// holds nested regions, or values other regions read, is cut into
+/// several ranges, each its own test and branch, and many are a handful of
+/// instructions that are skipped about as often as they run: on the Game
+/// Boy console the fused phase that clocks the whole machine has 337
+/// ranges of 5 instructions on average, and running those unguarded runs
+/// Libbet about 40% faster, while the NES console is not slower (4 to 8
+/// ran the same; 8 is the middle of the Game Boy's plateau). Running them
+/// is exact: nothing but the guarded cone reads their values, as when
+/// guards are off.
+pub const MIN_RANGE: usize = 8;
+
 const NONE: u32 = u32::MAX;
 
 /// A region: the exclusive cone of one mux arm, of several arms with one
@@ -179,7 +192,7 @@ pub fn guard_with(
             UNDONE.with(|u| u.set(u.get() + if *group { 1 << 16 } else { 1 }));
         }
         match result {
-            Ok(b) => return b,
+            Ok(b) => return b.map(|b| drop_small_ranges(b, min_region.min(MIN_RANGE))),
             Err((arms, group)) => {
                 let set = if group {
                     &mut undo.ungroup
@@ -1080,6 +1093,20 @@ impl Tree {
         close(&mut out, seg_region, seg_start);
         Ok((!out.guards.is_empty()).then_some(out))
     }
+}
+
+/// `body` without the guards of fewer than `min` instructions (they run
+/// whatever their conditions say).
+fn drop_small_ranges(mut body: Body, min: usize) -> Body {
+    let blocks = &body.blocks;
+    body.guards.retain(|g| {
+        blocks[g.start as usize..g.end as usize]
+            .iter()
+            .map(|b| b.len as usize)
+            .sum::<usize>()
+            >= min
+    });
+    body
 }
 
 #[cfg(test)]
