@@ -1,0 +1,6 @@
+{
+  "defaults": {"ticks": 200000, "warm": 20000, "reps": 7},
+  "scenes": [
+    {"id": "gallery/cpu16/interp", "about": "gate-level 16-bit CPU, interpreter", "source": {"demo": "cpu16"}, "halt": "Halted"}
+  ]
+}
