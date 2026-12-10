@@ -604,6 +604,12 @@ pub(crate) fn expected(spec: &Value, columns: &[Signal]) -> Result<Expected, Str
             if out.is_empty() {
                 return Err("\"rows\" is empty: there is nothing to compare with".into());
             }
+            // Wildcards (null, or a row shorter than the columns) skip a
+            // cell; a comparison of nothing but wildcards checks nothing
+            // and would always match, as a file of no values is refused.
+            if out.iter().flatten().all(Option::is_none) {
+                return Err("\"rows\" gives no values: there is nothing to compare with".into());
+            }
             Ok(Expected {
                 what: "rows".into(),
                 rows: out,

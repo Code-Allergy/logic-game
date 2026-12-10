@@ -350,6 +350,21 @@ fn recordings_go_to_a_trace_and_compare_with_expected_rows() {
     );
     assert!(e.contains("\"context\" is at most 1000"), "{e}");
 
+    // A comparison of nothing but wildcards checks nothing (it would
+    // always match): refused before anything runs. A wildcard among
+    // values is kept (below).
+    for rows in [json!([[]]), json!([[null], []])] {
+        let e = script_error(
+            &ws,
+            json!({"steps": [
+                {"record": ["Count"]},
+                {"compare": {"rows": rows}},
+                {"ticks": 1}
+            ]}),
+        );
+        assert!(e.contains("\"rows\" gives no values"), "{e}");
+    }
+
     // Inline rows, with nothing expected where null; a log with names.
     let out = script(
         &ws,
