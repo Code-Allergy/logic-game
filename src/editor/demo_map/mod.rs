@@ -25,6 +25,7 @@ pub mod challenges;
 pub mod progress;
 pub mod road;
 pub mod thumbnail;
+pub mod track;
 
 use std::sync::Arc;
 
