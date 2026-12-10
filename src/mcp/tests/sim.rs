@@ -1575,6 +1575,34 @@ fn a_script_types_into_a_terminal_and_reads_its_text() {
     assert!(!out.failed, "{}", out.text);
 }
 
+/// A snapshot keeps the bytes still waiting to go into a terminal: those
+/// typed after it do not leak into the run restored from it.
+#[test]
+fn a_snapshot_keeps_what_waits_to_be_typed() {
+    let ws = echo_terminal(json!([]));
+    let flood = "x".repeat(4097);
+    let out = script(
+        &ws,
+        json!({"steps": [
+            {"set": {"Take": 1}},
+            {"type": "hi"},
+            {"ticks": 10},
+            {"set": {"Take": 0}},
+            {"ticks": 1},
+            {"snapshot": "before"},
+            // The queue (4096) fills, one byte waits outside it.
+            {"type": flood},
+            {"ticks": 10},
+            {"restore": "before"},
+            {"set": {"Take": 1}},
+            {"type": "!"},
+            {"ticks": 50},
+            {"expect_text": "hi!"}
+        ]}),
+    );
+    assert!(!out.failed, "{}", out.text);
+}
+
 /// `until_text` runs within what the script has left: its own maximum
 /// may be more, and the screen is read after the last ticks too.
 #[test]

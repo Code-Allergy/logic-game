@@ -34,15 +34,16 @@ pub struct TerminalTarget {
 /// Bytes on their way into terminals (what an engine keeps): a backlog
 /// per terminal, moved into its receive queue as the circuit makes room,
 /// after every run. Bytes are never merged or reordered. With no
-/// terminal written to, it costs a check of an empty list.
-#[derive(Debug, Default)]
+/// terminal written to, it costs a check of an empty list. A clone is the
+/// backlog at one moment (a snapshot's).
+#[derive(Debug, Default, Clone)]
 pub struct TerminalFeeds {
     feeds: Vec<Feed>,
     /// Bytes dropped because a backlog was full.
     pub dropped: u64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Feed {
     target: TerminalTarget,
     port: Option<TerminalPort>,

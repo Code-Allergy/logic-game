@@ -192,6 +192,9 @@ pub struct Snapshot {
     /// The root inputs the logic had seen, and as last set.
     settled: Vec<u64>,
     staged: Vec<u64>,
+    /// Bytes typed and not yet in a terminal's queue: they belong to this
+    /// moment, as the queue itself (in `state`) does.
+    feeds: logi_sim::terminal::TerminalFeeds,
 }
 
 /// Import `state` into `sim` and settle it with the inputs `settled`,
@@ -660,6 +663,7 @@ impl Rig {
             state: self.sim.export_state(),
             settled,
             staged,
+            feeds: self.feeds.clone(),
         }
     }
 
@@ -670,6 +674,8 @@ impl Rig {
             &snapshot.settled,
             &snapshot.staged,
         );
+        self.feeds = snapshot.feeds.clone();
+        self.feeds.resolve(Some(&self.sim));
         // The terminals show again what the restored state sent (as much
         // as their rings hold).
         self.restarts += 1;
