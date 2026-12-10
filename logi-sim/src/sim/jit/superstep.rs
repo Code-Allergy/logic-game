@@ -24,6 +24,10 @@
 //!   state slot rewritten by the next tick's commit with no load in
 //!   between is never stored; a value nothing reads at all is not even
 //!   computed.
+//! - **Early copies.** A settle followed by its own commits has each
+//!   `Commit::Copy` placed inside it, after the last write of the copy's
+//!   `next` and the last read of its state (`early_copies`), where `next`
+//!   is usually still in a register.
 //!
 //! # Guards
 //!
@@ -48,7 +52,8 @@ use crate::compile::{Commit, Program};
 
 // Deliberate bugs for the tests to catch (0: none): 1, the stores after
 // the superstep are dropped; 2, a superstep starts at any phase
-// (`Sim::run`); 3, values read by a later chunk are not stored.
+// (`Sim::run`); 3, values read by a later chunk are not stored; 4, a
+// copy placed early ignores the reads of its state (`early_copies`).
 #[cfg(any(test, feature = "selftest"))]
 thread_local! {
     pub(crate) static MUTATION: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
@@ -122,13 +127,19 @@ pub(super) struct Stream {
     pub regions: Vec<(u32, u32)>,
 }
 
-pub(super) fn stream(bodies: &[BodyRef<'_>], s: &SuperRef<'_>) -> Stream {
+pub(super) fn stream(p: &Program, bodies: &[BodyRef<'_>], s: &SuperRef<'_>) -> Stream {
     let mut flat: Vec<(SItem, u32)> = Vec::new();
     let mut regions = Vec::new();
-    for part in s.parts {
+    for (pi, part) in s.parts.iter().enumerate() {
         match *part {
             Part::Commit { body } => {
-                for k in 0..bodies[body].commits.len() {
+                // After the settle of the same body in this stream, its
+                // copies were placed in that settle (`early_copies`).
+                let placed = early(s.parts, pi);
+                for (k, c) in bodies[body].commits.iter().enumerate() {
+                    if placed && matches!(c, Commit::Copy { .. }) {
+                        continue;
+                    }
                     flat.push((
                         SItem::Commit {
                             body: body as u32,
@@ -142,22 +153,128 @@ pub(super) fn stream(bodies: &[BodyRef<'_>], s: &SuperRef<'_>) -> Stream {
                 let base = regions.len() as u32;
                 let b = &bodies[body];
                 regions.extend((0..b.guards.len()).map(|g| (body as u32, g as u32)));
-                for (item, seg) in super::chunks(b).into_iter().flatten() {
-                    let seg = if seg == 0 { 0 } else { base + seg };
-                    flat.push((
-                        SItem::Settle {
+                let items: Vec<(SItem, u32)> = super::chunks(b)
+                    .into_iter()
+                    .flatten()
+                    .map(|(item, seg)| {
+                        let seg = if seg == 0 { 0 } else { base + seg };
+                        let it = SItem::Settle {
                             body: body as u32,
                             item,
                             offset,
-                        },
-                        seg,
-                    ));
+                        };
+                        (it, seg)
+                    })
+                    .collect();
+                if early(s.parts, pi + 1) {
+                    early_copies(p, bodies, body, base, items, &mut flat);
+                } else {
+                    flat.extend(items);
                 }
             }
         }
     }
     let chunks = flat.chunks(s.chunk.max(1)).map(<[_]>::to_vec).collect();
     Stream { chunks, regions }
+}
+
+/// Whether part `pi` commits the body the part before it settles: its
+/// `Commit::Copy`s then go into that settle (`early_copies`).
+fn early(parts: &[Part], pi: usize) -> bool {
+    match (pi.checked_sub(1).map(|k| parts[k]), parts.get(pi)) {
+        (Some(Part::Settle { body: a, .. }), Some(&Part::Commit { body: b })) => a == b,
+        _ => false,
+    }
+}
+
+/// Push the settle `items` of `body` onto `out`, with each of the body's
+/// `Commit::Copy`s placed as early as it can go: after the last item
+/// that writes its `next` slot and the last that reads its state (a
+/// guarded range reads its conditions where it starts), and never inside
+/// a guarded range. Within the settle nothing reads the state after that
+/// point and nothing writes `next`, so the copy gives what the commit
+/// after the settle would; and it then finds `next` in a register in the
+/// same chunk more often than not, rather than stored and loaded back.
+/// Commits read only slots no commit writes, so their order among
+/// themselves does not matter.
+fn early_copies(
+    p: &Program,
+    bodies: &[BodyRef<'_>],
+    body: usize,
+    base: u32,
+    items: Vec<(SItem, u32)>,
+    out: &mut Vec<(SItem, u32)>,
+) {
+    let b = &bodies[body];
+    // Per slot: one past the last item that reads (`.0`) or writes (`.1`) it.
+    let mut last: foldhash::HashMap<u32, (usize, usize)> = Default::default();
+    let (mut rs, mut ws) = (Vec::new(), Vec::new());
+    for (k, &(item, _)) in items.iter().enumerate() {
+        rs.clear();
+        ws.clear();
+        accesses(p, bodies, item, |s| rs.push(s), |s| ws.push(s));
+        for &s in &rs {
+            last.entry(s).or_default().0 = k + 1;
+        }
+        for &s in &ws {
+            last.entry(s).or_default().1 = k + 1;
+        }
+    }
+    // Guard conditions: read where their range starts (segment
+    // `base + g + 1` is `b.guards[g]`).
+    let mut regions_seen = foldhash::HashSet::default();
+    for (k, &(_, seg)) in items.iter().enumerate() {
+        if seg != 0 && regions_seen.insert(seg) {
+            let g = (seg - base - 1) as usize;
+            for s in b.guards[g].slots() {
+                let e = last.entry(s).or_default();
+                e.0 = e.0.max(k + 1);
+            }
+        }
+    }
+    // The positions where a commit can go: between two items not in one
+    // guarded range.
+    let ok = |at: usize| {
+        at == 0 || at == items.len() || items[at - 1].1 == 0 || items[at - 1].1 != items[at].1
+    };
+    let mut at: Vec<(usize, u32)> = Vec::new();
+    for (k, c) in b.commits.iter().enumerate() {
+        if let Commit::Copy { state, next } = *c {
+            let r = last.get(&state).map_or(0, |e| e.0);
+            #[cfg(any(test, feature = "selftest"))]
+            let r = if MUTATION.get() == 4 { 0 } else { r };
+            let w = last.get(&next).map_or(0, |e| e.1);
+            let mut pos = r.max(w);
+            while !ok(pos) {
+                pos += 1;
+            }
+            at.push((pos, k as u32));
+        }
+    }
+    at.sort_by_key(|&(pos, _)| pos);
+    let mut j = 0;
+    for (k, x) in items.into_iter().enumerate() {
+        while j < at.len() && at[j].0 == k {
+            out.push((
+                SItem::Commit {
+                    body: body as u32,
+                    k: at[j].1,
+                },
+                0,
+            ));
+            j += 1;
+        }
+        out.push(x);
+    }
+    for &(_, k) in &at[j..] {
+        out.push((
+            SItem::Commit {
+                body: body as u32,
+                k,
+            },
+            0,
+        ));
+    }
 }
 
 /// Call `r` with every slot `item` reads and `w` with every slot it writes
@@ -485,6 +602,54 @@ pub(super) fn run_stats(p: &Program, bodies: &[BodyRef<'_>], st: &Stream, pl: &P
         eprintln!(
             "  runs >=2 with every operand vectorizable by layout: {} unguarded, {} guarded instrs (literal fields and masks equal); {vec_ok_ops:?}",
             vec_ok[0], vec_ok[1]
+        );
+    }
+    // Commits: whether a Copy's `next` is in a register (written earlier
+    // in the same chunk and region-free) or loaded, and whether its state
+    // write is stored.
+    {
+        let mut wi = 0usize;
+        let (mut copies, mut fwd, mut loaded, mut st_stored) = (0, 0, 0, 0);
+        let mut first_chunk = 0;
+        for (ci, ch) in st.chunks.iter().enumerate() {
+            let mut written: foldhash::HashSet<u32> = Default::default();
+            let mut cur = 0;
+            for &(item, seg) in ch {
+                if seg != cur {
+                    written.clear();
+                    cur = seg;
+                }
+                let mut ws = smallvec::SmallVec::<[u32; 4]>::new();
+                accesses(p, bodies, item, |_| {}, |s| ws.push(s));
+                if let SItem::Commit { body, k } = item
+                    && let Commit::Copy { next, .. } = bodies[body as usize].commits[k as usize]
+                {
+                    copies += 1;
+                    if written.contains(&next) {
+                        fwd += 1;
+                    } else {
+                        loaded += 1;
+                        first_chunk += usize::from(ci == 0);
+                    }
+                    st_stored += usize::from(pl.store[wi]);
+                }
+                if let SItem::Settle {
+                    item: Item::Instr { .. },
+                    ..
+                } = item
+                    && !pl.used[wi]
+                {
+                    wi += ws.len();
+                    continue;
+                }
+                wi += ws.len();
+                for s in ws {
+                    written.insert(s);
+                }
+            }
+        }
+        eprintln!(
+            "  commit copies: {copies}: next in a register {fwd}, loaded {loaded} ({first_chunk} in the first chunk); state stored {st_stored}"
         );
     }
     // Bit slices (`Shr`): who reads them, and whether they are stored.

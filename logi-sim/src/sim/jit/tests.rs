@@ -456,7 +456,7 @@ fn superstep_mutations_are_caught() {
     for p in &programs {
         check_batches(p, 1).unwrap();
     }
-    for m in 1..=3 {
+    for m in 1..=4 {
         super::MUTATION.set(m);
         let caught = programs.iter().any(|p| check_batches(p, 1).is_err());
         super::MUTATION.set(0);
