@@ -126,12 +126,46 @@ fn main() {
         app = app.add_systems(bevy_egui::EguiPrimaryContextPass, update_ui_pointer_state);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app = app.add_systems(Update, set_window_icon);
+    }
+
     #[cfg(feature = "mcp")]
     if env::args().any(|arg| arg == "--mcp") {
         serve_mcp(app);
     }
 
     app.run();
+}
+
+/// Give the primary window the game's icon (`gate_quest::icon`), once its
+/// winit window exists: the title bar and the taskbar on Windows and X11.
+/// (macOS takes the bundle's icon and Wayland the desktop file's; winit
+/// ignores the call there.) Runs on the main thread, where winit wants it.
+#[cfg(not(target_arch = "wasm32"))]
+fn set_window_icon(
+    mut done: Local<bool>,
+    windows: Query<Entity, With<bevy::window::PrimaryWindow>>,
+    _main_thread: bevy::ecs::system::NonSendMarker,
+) {
+    if *done {
+        return;
+    }
+    let Ok(entity) = windows.single() else {
+        return;
+    };
+    bevy::winit::WINIT_WINDOWS.with_borrow(|winit_windows| {
+        let Some(window) = winit_windows.get_window(entity) else {
+            return;
+        };
+        const SIZE: u32 = 64;
+        match winit::window::Icon::from_rgba(gate_quest::icon::rgba(SIZE), SIZE, SIZE) {
+            Ok(icon) => window.set_window_icon(Some(icon)),
+            Err(e) => warn!("Window icon: {e}"),
+        }
+        *done = true;
+    });
 }
 
 /// The assets folder: `assets` beside the executable (Bevy's default;
