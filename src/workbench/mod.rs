@@ -22,7 +22,8 @@
 //! - [`console`] – the NES and Game Boy consoles: frames, real time,
 //!   cartridges.
 //! - [`machine`] – one circuit compiled and run for a while, timed.
-//! - [`scene`] – performance scenes, the `bench` command's input.
+//! - [`scenes`] – the performance scene catalog's runner (native only):
+//!   `gatequest bench` and `cargo xtask perf scenes` both run it.
 //! - [`suite`] – the native suite runner: large CPU test suites (Tom
 //!   Harte's single-step tests, nestest, Klaus Dormann's, blargg's) run
 //!   on every core.
@@ -42,7 +43,8 @@ pub mod memfile;
 pub mod open;
 pub mod rig;
 pub mod run;
-pub mod scene;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod scenes;
 pub mod session;
 pub mod suite;
 pub mod testing;

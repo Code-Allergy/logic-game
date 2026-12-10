@@ -6,8 +6,6 @@
 //! See `docs/performance.md` for how the suites are run (`cargo xtask perf
 //! bench`) and how to add one.
 
-pub mod scenes;
-
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 

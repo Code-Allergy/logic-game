@@ -112,14 +112,56 @@ path, and the compiled program's size.
 ### `bench`
 
 ```sh
-gatequest bench [scene ...] [--rounds N] [--tag t,..] [--tier quick|full] [--catalog dir] [--ab <other gatequest>]
+gatequest bench [run] [--tier quick|full] [--filter A,B] [--reps N] [--rounds N] [--scale X]
+                [--out file] [--label L] [--require-roms] [--json]
+gatequest bench list|compare|merge|calibrate|history-line ...
+gatequest bench --ab <other gatequest> [--rounds N] [--md] [--floor PCT] [run options]
 ```
 
-Time scenes (below). The arguments are scene files, folders, or scene
-names looked up in the catalog (`perf/scenes/`, or `--catalog`); none
-means the whole catalog. `--rounds` defaults to 5. `--tag` keeps the
-scenes with one of the tags. `--ab B` compares this binary (A) with
-another `gatequest` binary B: see "A/B" below.
+The performance scene catalog (`perf/scenes/*.json`), run by its one
+runner, `gate_quest::workbench::scenes` (`src/workbench/scenes/`). The
+format, the catalog, the measurements and the result file are described
+in `docs/performance.md`, "Scenes". `gatequest bench` and the perf
+crate's `scenes` program (what `cargo xtask perf scenes run|ab|compare`
+builds and drives) are two front ends of the same code: the same
+arguments give the same scenes and the same JSON result. A first argument
+that is not one of the runner's commands means `run`.
+
+`list`, `run` and `calibrate` take options only: a stray word
+(`gatequest bench nes.idle`, `gatequest bench help`) is an error that
+points to `--filter`; `gatequest bench --help` prints the usage.
+
+`--ab B` compares this binary with another `gatequest` binary B that has
+the same runner: rounds alternate (A B, B A, ...), each a fresh `bench
+run` of each binary, `--rounds` of them (default 3); the rounds of each
+side are merged and compared, B as the base and this binary as the head,
+with the comparison of `docs/performance.md` "Reading a result" (`--md`
+for a markdown table, `--floor` for the noise floor). With `--json` it
+prints the two merged result files instead.
+
+- Both sides read the catalog and ROMs of this binary's checkout (its
+  `--root`), unless `--root` is given.
+- `--out` and `--label` do not go with `--ab` (each round writes its
+  own result, in a temporary folder that is removed at the end).
+- A side that fails a round (crashes, or writes no result) has that
+  round left out and the comparison goes on with the others; a side that
+  fails every round is an error.
+- A round that writes its result but exits with a failure (a scene
+  failed, or a ROM is missing with `--require-roms`) is kept, and the
+  comparison then exits 1, naming the rounds.
+- Demo scenes measure the circuits built into each binary, not the
+  `assets/` of the working directory.
+- B must have the shared runner: a `gatequest` from before the runner
+  moved into it (or any other program) is recognised before anything
+  runs, and refused. To compare with an older revision, use `cargo xtask
+  perf scenes ab <rev>`, which builds that revision with the current
+  runner.
+
+```sh
+gatequest bench --filter nes.nestest
+gatequest bench --tier full --out results.json
+gatequest bench --ab ../base/target/release/gatequest --filter 'nes.*' --rounds 4
+```
 
 ### `suite`
 
@@ -140,161 +182,6 @@ per config, a total, and exit 1 when anything failed or could not run (a
 test ROM that is not fetched: `nes/tests/README.md`, `gb/tests/README.md`).
 For the full reports (`report.md`, `repro.json`) run one config with
 `examples/nes_suite.rs`.
-
-## Scenes (`bench`)
-
-A **scene** is one timed run of one circuit: what to load, what to hold,
-how long to warm up and how long to measure. Scenes are JSON files; by
-convention the catalog lives in `perf/scenes/` (one file per scene, or a
-catalog file holding several). `bench` takes scene files, folders (every
-`*.json` in them, recursively, sorted) or names (looked up as
-`perf/scenes/<name>.json`, then as a scene `name` inside the catalog
-files there).
-
-### Format, version 1
-
-```json
-{
-  "format": "gatequest-scene",
-  "version": 1,
-  "name": "nes-nestest",
-  "about": "The NES console running nestest from power-on, interpreted.",
-  "workspace": "../../nes/workspace",
-  "circuit": "nes",
-  "rom": "../../nes/roms/other/nestest.nes",
-  "inputs": { "reset": 0 },
-  "press": [ { "input": "p1_start", "frame": 30, "frames": 6 } ],
-  "warmup": { "frames": 10 },
-  "measure": { "frames": 60 },
-  "runtime": "interp",
-  "off": [],
-  "tags": ["nes", "console"],
-  "optional": true
-}
-```
-
-| Field | Meaning |
-|---|---|
-| `format`, `version` | `"gatequest-scene"`, `1`. Required. A newer version is refused. |
-| `name` | Unique id: letters, digits, `-`, `_`, `.`. Required. Results are keyed by it. |
-| `about` | One line for people. |
-| `workspace` | Required. A path relative to the scene file (a folder with `manifest.json`, or a workspace file), or `demo:<id>` for a built-in demo or gallery item. |
-| `circuit` | The circuit to run as the root (default: the workspace's root). |
-| `rom` | A cartridge image (iNES, or Game Boy), relative to the scene file, inserted into the console's cartridge slot as the editor does. |
-| `inputs` | `{root input: value}` held from tick 0. Inputs not named are 0. |
-| `press` | Inputs held at 1 for a while: `{input, frame, frames}` (needs a known console's frame length) or `{input, tick, ticks}`. |
-| `warmup` | `{ "ticks": N }` or `{ "frames": N }` run after compiling, not timed. Default none. |
-| `measure` | `{ "ticks": N }` or `{ "frames": N }`, timed. Required. |
-| `runtime` | `"interp"`, `"jit"` or `"both"` (two results, `<name>@interp` and `<name>@jit`). Default `"interp"`. `"jit"` needs a build with the `jit` feature; without it the scene is skipped with a message, not failed. |
-| `off` | Compiler passes turned off (`logi_sim::compile::Options` field names, as the MCP `run` tool's `off`). |
-| `tags` | Free words; `bench --tag t` selects by them. |
-| `optional` | When `true`, a missing `rom` or `workspace` skips the scene instead of failing (test ROMs are not committed). |
-
-A **catalog file** is `{"format": "gatequest-scene", "version": 1,
-"scenes": [ ... ]}`: each entry a scene object without `format` and
-`version`, its paths relative to the catalog file.
-
-Unknown keys are an error, except keys starting with `_` (comments).
-
-Frames: a **known console** is recognised by structure (the NES and Game
-Boy cartridge slots, as `--rom` finds them). Its frame is 89,342 ticks
-(NES, one tick per PPU dot) or 70,224 ticks (Game Boy, one tick per dot).
-Real time is the workspace's `tick_rate` (5,369,318 and 4,194,304 ticks/s).
-A scene using `frames` on another circuit is an error.
-
-### Extensions of the perf scenes runner
-
-The scene catalog in `perf/scenes/` is run by the perf crate's scenes
-runner (`cargo xtask perf scenes run`, `docs/performance.md` "Scenes"),
-which extends this format. `bench` reads every catalog file of it:
-
-- it applies `defaults` and `presets` (a scene's `"use": [...]`) as that
-  runner does (objects merge key by key, the scene last);
-- it runs `load` (a ROM image into a ROM part of a named circuit), a
-  `press` with no length (held to the end) or no start (from tick 0),
-  `needs` (more files an optional scene needs) and `tier` (`--tier
-  quick` leaves out the `"full"` scenes);
-- it accepts and ignores `reps`, `rep_ms` (when `measure` is given) and
-  `features`;
-- a scene using what only that runner does (`kind` other than `ticks`,
-  `gen`, `preset`, `sim`, `stim`, `halt`, `watches`, `cache`, `pack`,
-  `partitions`, `runtime` `local` or `engine`) is skipped, naming it.
-
-When the two branches have merged, the runner moves next to the
-workbench and `bench` becomes a front end to it, so that one runner
-measures every scene.
-
-### What `bench` measures and reports
-
-For each scene and each round: load and insert the ROM (not reported),
-**compile** (wall time from document to a runnable program; with the JIT,
-until native code is installed), run `warmup`, then time `measure`. A round
-is one fresh process per scene with `--ab`, and one fresh simulation
-otherwise. Rounds default to 5.
-
-Human output, one line per scene:
-
-```
-nes-nestest@interp   compile 412 ms (395..430)   2.81 Mticks/s (2.77..2.84)   52.3% real time
-```
-
-The median, then the range (min..max) over rounds. With `--ab B`, rounds
-alternate A, B, B, A, A, B, ... and each line gives both medians and
-`B/A` throughput.
-
-`--json` prints:
-
-```json
-{
-  "format": "gatequest-bench",
-  "version": 1,
-  "rounds": 5,
-  "results": [
-    {
-      "scene": "nes-nestest",
-      "runtime": "interp",
-      "ticks": 5360520,
-      "compile_ms": { "median": 412.0, "min": 395.0, "max": 430.0, "samples": [] },
-      "ticks_per_sec": { "median": 2810000.0, "min": 2770000.0, "max": 2840000.0, "samples": [] },
-      "real_time": 0.523,
-      "skipped": null
-    }
-  ],
-  "ab": null
-}
-```
-
-`real_time` is null for a circuit that is not a known console; `skipped`
-is a reason when the scene did not run (a missing optional ROM, a JIT
-scene in a build without the JIT). With `--ab`, `ab` is
-`{"binary": "...", "results": [...]}` with the same rows for B.
-
-### A/B
-
-`bench --ab B` runs every round of every scene as a fresh process of
-each binary, alternating the order (A then B, B then A, ...) so that
-drift (heat, other load) falls on both alike. B must be a `gatequest`
-that has the worker command:
-
-```sh
-gatequest bench-sample <scene file> <scene name> <interp|jit>
-```
-
-which loads, compiles, warms up and times the scene once and prints one
-JSON object: `{"ticks", "compile_ms", "run_ms", "ticks_per_sec",
-"real_time"}`, or `{"skipped": reason}`, or `{"error": message}`.
-
-A typical comparison of a change against the main line:
-
-```sh
-git worktree add ../base origin/dev/sim-v2
-(cd ../base && cargo build --release --bin gatequest)
-cargo build --release --bin gatequest
-target/release/gatequest bench perf/scenes --ab ../base/target/release/gatequest --rounds 7
-```
-
-The human output gives each binary's line and `B/A`, B's median
-throughput over A's.
 
 ## Follow-up: the workbench as a crate
 

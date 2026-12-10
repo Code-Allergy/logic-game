@@ -4,14 +4,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gate_quest::sim::{GateKind, WorkspaceDocument};
+use crate::sim::{GateKind, WorkspaceDocument};
 use logi_sim::compile::{Program, compile, compile_cached};
 use logi_sim::engine::{Engine, EngineEvent, LocalEngine, Probe, Rate, Watch};
 use logi_sim::netlist::{Design, NodeId, NodeKind, mask};
 use logi_sim::sim::{Sim, SimOptions};
 
-use crate::scenes::model::{Ctx, options_of, sim_options_of};
-use crate::scenes::spec::{Backend, Measure, Scene};
+use crate::workbench::scenes::model::{Ctx, options_of, sim_options_of};
+use crate::workbench::scenes::spec::{Backend, Measure, Scene};
 
 /// A headline metric.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -122,10 +122,10 @@ pub fn run(ctx: &mut Ctx, scene: &Scene, params: Params) -> Result<Outcome, Fail
         Measure::FirstFrame => first_frame(ctx, scene, params),
         Measure::Edit => edit(ctx, scene, params),
         Measure::Analyze => workspace_ms(ctx, scene, params, |ws| {
-            std::hint::black_box(gate_quest::sim::stats::analyze(ws));
+            std::hint::black_box(crate::sim::stats::analyze(ws));
         }),
         Measure::DesignOf => workspace_ms(ctx, scene, params, |ws| {
-            std::hint::black_box(gate_quest::sim::netlist::design_of(ws).ok());
+            std::hint::black_box(crate::sim::netlist::design_of(ws).ok());
         }),
     }
 }
@@ -201,7 +201,7 @@ impl Halt {
 /// The presses of a scene as (tick, input name, value) events, in order:
 /// 1 at the press, 0 when it ends.
 fn press_events(scene: &Scene) -> Vec<(u64, String, u64)> {
-    use crate::scenes::spec::Span;
+    use crate::workbench::scenes::spec::Span;
     let mut ev = Vec::new();
     for p in &scene.setup.presses {
         let Span::Ticks(at) = p.at else { continue };
@@ -343,7 +343,10 @@ fn ticks(ctx: &mut Ctx, scene: &Scene, params: Params) -> Result<Outcome, Fail> 
     }
     let mut extras = BTreeMap::new();
     extras.insert("setup_ms".into(), setup_ms);
-    extras.insert("rep_ms".into(), crate::scenes::stats::median_of(&rep_ms));
+    extras.insert(
+        "rep_ms".into(),
+        crate::workbench::scenes::stats::median_of(&rep_ms),
+    );
     extras.insert("ticks_per_rep".into(), n as f64);
     extras.insert("rss_delta_kib".into(), rss_kib() - rss0);
     extras.insert("state_kib".into(), state_bytes(&sim) as f64 / 1024.0);
@@ -590,7 +593,10 @@ fn first_frame(ctx: &mut Ctx, scene: &Scene, params: Params) -> Result<Outcome, 
         samples.push(ms(t.elapsed()));
     }
     let mut extras = BTreeMap::new();
-    extras.insert("load_ms".into(), crate::scenes::stats::median_of(&load));
+    extras.insert(
+        "load_ms".into(),
+        crate::workbench::scenes::stats::median_of(&load),
+    );
     Ok(Outcome {
         metric: MS,
         samples,
@@ -602,7 +608,7 @@ fn first_frame(ctx: &mut Ctx, scene: &Scene, params: Params) -> Result<Outcome, 
 /// Flip the first `Const` found (the root first, then definitions by
 /// name), as an edit of the design that changes the program.
 fn touch(ws: &mut WorkspaceDocument) -> Result<(), String> {
-    fn flip(doc: &mut gate_quest::sim::CircuitDocument) -> bool {
+    fn flip(doc: &mut crate::sim::CircuitDocument) -> bool {
         for n in &mut doc.nodes {
             if let GateKind::Const { value, .. } = &mut n.kind {
                 *value ^= 1;
@@ -642,12 +648,12 @@ fn edit(ctx: &mut Ctx, scene: &Scene, params: Params) -> Result<Outcome, Fail> {
     let mut cache = logi_sim::compile::func::MatchCache::new();
     {
         // The first compile of the session fills the cache.
-        let d = gate_quest::sim::netlist::design_of(&ws)?;
+        let d = crate::sim::netlist::design_of(&ws)?;
         compile_cached(&d, &opts, &mut cache, |_| {}).map_err(|e| format!("compile: {e:?}"))?;
     }
     let samples = time_reps(params.reps(scene), || {
         touch(&mut ws)?;
-        let d = gate_quest::sim::netlist::design_of(&ws)?;
+        let d = crate::sim::netlist::design_of(&ws)?;
         if scene.cache {
             compile_cached(&d, &opts, &mut cache, |_| {})
         } else {

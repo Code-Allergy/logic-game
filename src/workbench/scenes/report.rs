@@ -17,8 +17,8 @@ use std::fmt::Write as _;
 
 use serde_json::{Map, Value, json};
 
-use crate::scenes::measure::{Fail, MS, Metric, Outcome, TICKS_PER_S};
-use crate::scenes::stats::{Summary, Verdict, compare, summarize};
+use crate::workbench::scenes::measure::{Fail, MS, Metric, Outcome, TICKS_PER_S};
+use crate::workbench::scenes::stats::{Summary, Verdict, compare, summarize};
 
 /// What happened to one scene.
 #[derive(Debug, Clone)]
