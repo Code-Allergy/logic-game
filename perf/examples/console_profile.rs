@@ -12,7 +12,9 @@
 //! Arguments: the workspace folder, seconds to run (default 10), and the
 //! speed: `real` (the speakers' declared clock, as "Real speed"),
 //! `unlimited` (default) or a tick rate in Hz. Frames are paced at 60 per
-//! second. It prints the ticks run, the frames drawn and the audio pulled.
+//! second. It prints the ticks run (and their rate over the second half,
+//! after the load and the tiered compile), the frames drawn and the audio
+//! pulled.
 //! See `perf/profile/README.md`.
 
 use std::path::Path;
@@ -94,7 +96,14 @@ fn main() {
     let frame = Duration::from_secs_f64(1.0 / 60.0);
     let mut frames = 0u64;
     let mut busy = Duration::ZERO;
+    // The ticks of the second half alone: the load and the tiered compile
+    // are over by then.
+    let mut half: Option<(Instant, u64)> = None;
     while start.elapsed().as_secs_f64() < seconds {
+        if half.is_none() && start.elapsed().as_secs_f64() >= seconds / 2.0 {
+            let tick = app.world().resource::<SimBridge>().with_frame(|f| f.tick);
+            half = Some((Instant::now(), tick));
+        }
         let t = Instant::now();
         app.update();
         busy += t.elapsed();
@@ -105,14 +114,18 @@ fn main() {
         }
     }
     let elapsed = start.elapsed().as_secs_f64();
-    let ticks = app.world().resource::<SimBridge>().with_frame(|f| f.tick) - tick0;
+    let end = app.world().resource::<SimBridge>().with_frame(|f| f.tick);
+    let ticks = end - tick0;
+    let steady = half.map_or(0.0, |(t, tick)| {
+        (end - tick) as f64 / t.elapsed().as_secs_f64()
+    });
     stop.store(true, Ordering::Relaxed);
     if let Some(a) = audio {
         a.join().unwrap();
     }
     app.world_mut().resource_mut::<SimBridge>().pause();
     println!(
-        "{elapsed:.2} s: {ticks} ticks ({:.0} ticks/s), {frames} frames, main thread busy {:.1}%, audio {} frames",
+        "{elapsed:.2} s: {ticks} ticks ({:.0} ticks/s; second half {steady:.0} ticks/s), {frames} frames, main thread busy {:.1}%, audio {} frames",
         ticks as f64 / elapsed,
         100.0 * busy.as_secs_f64() / elapsed,
         pulled.load(Ordering::Relaxed),
