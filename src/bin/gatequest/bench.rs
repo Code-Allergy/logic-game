@@ -57,11 +57,14 @@ pub fn main(rest: &[String], json: bool) -> ExitCode {
     }
 }
 
+/// Run round `r` of a side into the result file given.
+type RunRound<'a> = Box<dyn FnMut(usize, &Path) -> Result<(), String> + 'a>;
+
 /// One side of an A/B: its name, and how to run one round of it into a
 /// result file.
 struct Side<'a> {
     label: &'static str,
-    run: Box<dyn FnMut(usize, &Path) -> Result<(), String> + 'a>,
+    run: RunRound<'a>,
 }
 
 /// `rounds` rounds of both sides, alternating the order (A B, B A, ...),
