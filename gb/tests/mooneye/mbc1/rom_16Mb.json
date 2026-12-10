@@ -54,8 +54,8 @@
       "load": {
         "part": "cart/ram_mask",
         "data": [
-          0,
-          0
+          128,
+          128
         ]
       }
     }
