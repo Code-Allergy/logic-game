@@ -142,9 +142,34 @@ permissions it has.
   workspace (under a free name if a different workspace has taken its
   name). Read-only demos and untouched or never-saved empty workspaces are
   not saved.
-- The Library's Display section sets the UI size (Auto, 90% to 130%);
-  it and the theme are kept in `.settings.json` in the workspaces folder,
-  next to the demo progress.
+- Autosave: while the open workspace has unsaved changes, they are
+  written every 30 seconds to `.autosave.json` in the workspaces folder
+  (in the web build, a hidden record in browser storage). A save removes
+  it once the save is stored (in the web build, once IndexedDB has it),
+  and so does an exit whose save succeeded; if that save fails, the
+  record stays. If the game did not close cleanly, the editor offers
+  the work back at the next start: Restore opens it as an unsaved
+  workspace (under a free name if a different workspace has its name
+  now), Discard puts it aside as `.autosave.discarded.json`.
+- My workspaces (on the title menu), "Browse workspaces…" in the
+  Library, or `Ctrl+O` open the workspace browser: every saved workspace
+  with when it was saved and its size, the recent ones first, and Open,
+  Rename, Duplicate (a copy with its own identity), Export (web build)
+  and Delete. Deleting on the desktop moves the workspace's folder to
+  the hidden `.trash` folder in the workspaces folder; "Show folder"
+  opens the workspaces folder. The recent list is kept with the
+  settings.
+- The window title names the open workspace, with a `•` while it has
+  unsaved changes.
+- The Library's Display section sets the UI size (Auto, 90% to 130%),
+  the signal colours (Standard, or Colour-blind safe: orange on, slate
+  off, blue buses, brick-red faults, told apart with protanopia,
+  deuteranopia and tritanopia) and Reduce motion (no interface
+  animations; a running circuit's wires and readouts change at most three
+  times a second, so nothing flashes fast). They and the theme are kept
+  in `.settings.json` in the workspaces folder, next to the demo
+  progress. HiDPI screens are handled by the window's scale factor: the
+  UI size is chosen from the window's size in logical pixels.
 - The web build saves in the browser instead (see "Saving in the web
   build" below).
 - A desktop release lists the built-in console workspaces (`nes`, the

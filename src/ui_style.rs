@@ -436,7 +436,22 @@ pub fn apply_workshop_ui_system(
         ctx.all_styles_mut(|s| *s = style.clone());
         *applied = Some(theme.mode);
     }
+    // "Reduce motion": egui opens, closes and fades at once.
+    let animation = animation_time(settings.as_deref());
+    if ctx.global_style().animation_time != animation {
+        ctx.all_styles_mut(|s| s.animation_time = animation);
+    }
     Ok(())
+}
+
+/// How long egui's animations (opening a section, fading) take: none with
+/// "Reduce motion".
+pub fn animation_time(settings: Option<&Settings>) -> f32 {
+    if settings.is_some_and(|s| s.reduce_motion) {
+        0.0
+    } else {
+        egui::Style::default().animation_time
+    }
 }
 
 /// A compact Day/Night switch: one chunky button showing the other
