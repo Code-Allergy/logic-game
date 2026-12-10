@@ -260,6 +260,38 @@ same build on the 4-core development VM called some scenes changed (see
 "Noise" below). Gate on the deterministic metrics (`perf check`) and read
 the table.
 
+### Perf history
+
+History is kept without any hosted service:
+
+- **Job summary.** The `perf-scenes` job of `perf.yml` writes the A/B table
+  to `$GITHUB_STEP_SUMMARY` (base, head, change and noise band per scene;
+  slower scenes first, then faster, then the unchanged).
+- **Data.** On pushes to `dev/sim-v2` (not PRs) the `perf-history` job runs the
+  quick tier and appends **one JSON line** to `history.jsonl` on the orphan
+  `perf-data` branch, committed with the workflow's `GITHUB_TOKEN` (the job has
+  `contents: write`, nothing else has). A line is `{"rev", "time", "tier",
+  "runner": {"id", "cpus", "model", "os", "arch", "jit"}, "scenes": {"<name>":
+  [median, min, max]}}`: only the headline metric per scene, about 5 KB.
+  `scenes history-line <result.json> --runner <text>` makes the line from any
+  result file.
+- **Chart.** `perf/history.html` is one self-contained page (inline SVG, no
+  libraries). Per scene: the median of each run, the min-to-max band of that
+  run (the noise), and a dashed line where the runner changed. Filter by group
+  or name, or the last N runs. Opened from disk it asks for a file: download
+  `history.jsonl` from the `perf-data` branch and pick or drop it. On GitHub
+  Pages it is at `/perf/` and reads `history.jsonl` beside it.
+- **Pages.** The job publishes `perf/` into the `gh-pages` branch with
+  `target-folder: perf`, which writes and cleans only that folder. The game's
+  deploy (`deploy-page.yaml`) must not delete it: its deploy step needs
+  `clean-exclude: perf` and the same `concurrency` group (`perf-history`) so
+  the two never push `gh-pages` at once.
+
+Caveat: these are shared-runner numbers. A runner's CPU, neighbours and image
+change between runs, so read the chart as a **trend**, not as exact values;
+a step that lines up with a dashed runner-change marker is the runner. Do
+not gate on it (`perf check` is the gate).
+
 ### Noise
 
 Measured on a 4-vCPU VM with nothing else running: an A/A comparison of

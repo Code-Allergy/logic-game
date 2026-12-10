@@ -39,6 +39,7 @@ usage: scenes <command> [options]
   --root DIR            (any command) use that checkout's perf/scenes and workspaces
   compare BASE HEAD [--floor PCT] [--md] [--fail-on-slower]
   merge --out FILE A B ...                      concatenate the repetitions of result files
+  history-line FILE [--runner TEXT]             one compact JSON line of a result, for perf/history.html
   calibrate [--filter F] [--target-ms N]        suggest `ticks` so a repetition takes N ms
 ";
 
@@ -149,6 +150,7 @@ fn main() -> ExitCode {
         Some("compare") => compare(&args[1..]),
         Some("merge") => merge(&args[1..]),
         Some("calibrate") => calibrate(&args[1..]),
+        Some("history-line") => history_line(&args[1..]),
         _ => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -370,5 +372,36 @@ fn calibrate(args: &[String]) -> Result<ExitCode, String> {
             Err(Fail::Error(e)) => println!("{:<44} FAILED: {e}", s.id),
         }
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// One compact JSON line of a result file for the history (`perf-data`
+/// branch, `perf/history.html`): the headline metric of every scene that
+/// ran as `[median, min, max]`, with the commit, the date and the runner.
+fn history_line(args: &[String]) -> Result<ExitCode, String> {
+    let a = Args::parse(args, &[])?;
+    let path = a.pos.first().ok_or("history-line takes a result file")?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    let file = report::parse(&v)?;
+    let mut scenes = serde_json::Map::new();
+    for (id, row) in &file.rows {
+        let s = row.summary();
+        let r = |x: f64| (x * 1000.0).round() / 1000.0;
+        scenes.insert(
+            id.clone(),
+            serde_json::json!([r(s.median), r(s.min), r(s.max)]),
+        );
+    }
+    let line = serde_json::json!({
+        "rev": v["rev"], "time": v["time"], "tier": v["tier"],
+        "runner": {
+            "id": a.get("runner").unwrap_or(""),
+            "cpus": v["host"]["cpus"], "model": v["host"]["model"],
+            "os": v["host"]["os"], "arch": v["host"]["arch"], "jit": v["host"]["jit"],
+        },
+        "scenes": scenes,
+    });
+    println!("{line}");
     Ok(ExitCode::SUCCESS)
 }
