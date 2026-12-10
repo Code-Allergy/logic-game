@@ -461,7 +461,9 @@ mod tests {
     /// Something that is not a gatequest with the runner is named as such.
     #[test]
     fn an_older_binary_is_recognised() {
-        let e = has_runner(Path::new("/bin/false"), &[]).unwrap_err();
+        // rustc is there wherever this is built (not `/bin/false`, which
+        // Windows has not), and refuses `bench list --filter …`.
+        let e = has_runner(Path::new("rustc"), &[]).unwrap_err();
         assert!(e.contains("cargo xtask perf scenes ab"), "{e}");
     }
 }
