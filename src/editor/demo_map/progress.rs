@@ -11,15 +11,21 @@
 //! before the record starts over:
 //!
 //! ```json
-//! { "format": "gatequest-progress", "version": 2,
+//! { "format": "gatequest-progress", "version": 3,
 //!   "opened": ["counter", "gates"], "last": "counter",
-//!   "completed": ["half_adder"] }
+//!   "completed": ["half_adder"], "skipped": ["and_from_nand"],
+//!   "lesson": "done" }
 //! ```
 //!
 //! `opened` holds demo and gallery ids (sorted); `last` is the one opened
 //! most recently; `completed` holds the ids of the challenges whose check
 //! passed (sorted, added in version 2; version 1 files still load, with
-//! none completed). Ids that are no longer in the catalog are kept but not
+//! none completed). `skipped` holds the challenges the player skipped
+//! (sorted; completing one takes it out) and `lesson` is where the first
+//! lesson stands: `"new"`, `"done"` or `"skipped"` (both added in version
+//! 3; a version 1 or 2 file loads with none skipped, and with the lesson
+//! `"skipped"` when it records any progress, so a returning player is not
+//! sent into the lesson, else `"new"`). Ids that are no longer in the catalog are kept but not
 //! counted. The web build keeps the same JSON in the page's localStorage
 //! under [`PROGRESS_KEY`] (see [`crate::storage::kv`]); a value that
 //! cannot be read is kept under `<key>.corrupt` there.
@@ -39,11 +45,22 @@ use crate::storage::kv::{self, Place};
 /// The progress file, inside the workspaces folder.
 pub const PROGRESS_FILE: &str = ".demo-progress.json";
 pub const PROGRESS_FORMAT: &str = "gatequest-progress";
-pub const PROGRESS_VERSION: u32 = 2;
+pub const PROGRESS_VERSION: u32 = 3;
 /// The localStorage key of the record in the web build.
 pub const PROGRESS_KEY: &str = "gatequest.progress";
 /// Older versions this build still reads.
-const READABLE_VERSIONS: [u32; 2] = [1, 2];
+const READABLE_VERSIONS: [u32; 3] = [1, 2, 3];
+
+/// Where the first lesson stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LessonState {
+    /// Not finished nor skipped: a new player.
+    #[default]
+    New,
+    Done,
+    Skipped,
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 struct ProgressFile {
@@ -55,6 +72,11 @@ struct ProgressFile {
     last: Option<String>,
     #[serde(default)]
     completed: Vec<String>,
+    #[serde(default)]
+    skipped: Vec<String>,
+    /// Missing in version 1 and 2 files.
+    #[serde(default)]
+    lesson: Option<LessonState>,
 }
 
 /// The opened demos and where they are kept.
@@ -64,6 +86,9 @@ pub struct DemoProgress {
     last: Option<String>,
     /// Challenges whose check passed.
     completed: BTreeSet<String>,
+    /// Challenges skipped (never also completed).
+    skipped: BTreeSet<String>,
+    lesson: LessonState,
     /// Where the record is saved after every change (a file, or a
     /// localStorage key on the web); `None` keeps it in memory (tests,
     /// tools).
@@ -168,10 +193,27 @@ impl DemoProgress {
                 "expected format \"{PROGRESS_FORMAT}\" version {PROGRESS_VERSION}"
             ));
         }
+        let completed: BTreeSet<String> = file.completed.into_iter().collect();
+        let skipped = file
+            .skipped
+            .into_iter()
+            .filter(|id| !completed.contains(id))
+            .collect();
+        // Before version 3 there was no lesson: a record with progress in
+        // it belongs to a player who found their way without one.
+        let lesson = file
+            .lesson
+            .unwrap_or(if file.opened.is_empty() && completed.is_empty() {
+                LessonState::New
+            } else {
+                LessonState::Skipped
+            });
         Ok(Self {
             opened: file.opened.into_iter().collect(),
             last: file.last,
-            completed: file.completed.into_iter().collect(),
+            completed,
+            skipped,
+            lesson,
             place: None,
         })
     }
@@ -184,6 +226,8 @@ impl DemoProgress {
             opened: self.opened.iter().cloned().collect(),
             last: self.last.clone(),
             completed: self.completed.iter().cloned().collect(),
+            skipped: self.skipped.iter().cloned().collect(),
+            lesson: Some(self.lesson),
         };
         serde_json::to_string_pretty(&file).unwrap_or_default()
     }
@@ -258,7 +302,31 @@ impl DemoProgress {
     /// Record that challenge `id` passed its check. Returns whether
     /// anything changed.
     pub fn mark_completed(&mut self, id: &str) -> bool {
-        self.completed.insert(id.to_string())
+        let unskipped = self.skipped.remove(id);
+        self.completed.insert(id.to_string()) || unskipped
+    }
+
+    /// Whether challenge `id` was skipped (and not completed since).
+    pub fn is_skipped(&self, id: &str) -> bool {
+        self.skipped.contains(id)
+    }
+
+    /// Record that the player skipped challenge `id`; nothing for one
+    /// already completed. Returns whether anything changed.
+    pub fn mark_skipped(&mut self, id: &str) -> bool {
+        !self.completed.contains(id) && self.skipped.insert(id.to_string())
+    }
+
+    /// Where the first lesson stands.
+    pub fn lesson(&self) -> LessonState {
+        self.lesson
+    }
+
+    /// Returns whether anything changed.
+    pub fn set_lesson(&mut self, lesson: LessonState) -> bool {
+        let changed = self.lesson != lesson;
+        self.lesson = lesson;
+        changed
     }
 
     /// Tick or untick challenge `id` (the box on a challenge card).
@@ -425,7 +493,7 @@ mod tests {
             2
         );
         let value: serde_json::Value = serde_json::from_str(&again.to_json()).unwrap();
-        assert_eq!(value["version"], 2);
+        assert_eq!(value["version"], PROGRESS_VERSION);
         assert_eq!(
             value["completed"],
             serde_json::json!(["and_from_nand", "half_adder"])
@@ -442,6 +510,85 @@ mod tests {
         .unwrap();
         assert!(old.is_opened("gates") && !old.is_completed("gates"));
         assert_eq!(old.last(), Some("gates"));
+    }
+
+    #[test]
+    fn skips_and_the_lesson_round_trip_in_version_3() {
+        let dir = temp_dir();
+        let mut progress = DemoProgress::load_in(&dir);
+        assert_eq!(progress.lesson(), LessonState::New, "a new player");
+        assert!(progress.mark_skipped("and_from_nand"));
+        assert!(!progress.mark_skipped("and_from_nand"), "nothing new");
+        assert!(progress.mark_skipped("mux2"));
+        assert!(progress.set_lesson(LessonState::Done));
+        assert!(!progress.set_lesson(LessonState::Done));
+        progress.save().unwrap();
+        let again = DemoProgress::load_in(&dir);
+        assert_eq!(again, progress);
+        assert!(again.is_skipped("mux2") && !again.is_completed("mux2"));
+        assert_eq!(again.lesson(), LessonState::Done);
+        let value: serde_json::Value = serde_json::from_str(&again.to_json()).unwrap();
+        assert_eq!(value["version"], 3);
+        assert_eq!(
+            value["skipped"],
+            serde_json::json!(["and_from_nand", "mux2"])
+        );
+        assert_eq!(value["lesson"], "done");
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // Completing a skipped challenge takes it off the skipped list,
+        // and a completed one cannot be skipped.
+        let mut again = again;
+        assert!(again.mark_completed("mux2"));
+        assert!(!again.is_skipped("mux2") && again.is_completed("mux2"));
+        assert!(!again.mark_skipped("mux2"));
+        assert!(!again.mark_completed("mux2"), "nothing new");
+
+        // Under a key (the web build) too.
+        let key = format!("gq-progress-v3-test-{}", uuid::Uuid::new_v4());
+        let mut keyed = DemoProgress::load_key(&key);
+        keyed.mark_skipped("d_latch");
+        keyed.set_lesson(LessonState::Skipped);
+        keyed.save().unwrap();
+        let back = DemoProgress::load_key(&key);
+        assert_eq!(back, keyed);
+        assert_eq!(back.lesson(), LessonState::Skipped);
+
+        // A file that lists an id as both keeps it completed only.
+        let both = DemoProgress::from_json(
+            r#"{"format": "gatequest-progress", "version": 3, "completed": ["x"],
+                "skipped": ["x", "y"], "lesson": "new"}"#,
+        )
+        .unwrap();
+        assert!(both.is_completed("x") && !both.is_skipped("x") && both.is_skipped("y"));
+        assert_eq!(both.lesson(), LessonState::New);
+    }
+
+    #[test]
+    fn older_files_load_with_the_lesson_by_their_progress() {
+        let load = |text: &str| DemoProgress::from_json(text).unwrap();
+        // Nothing done yet: still a new player.
+        let fresh = load(r#"{"format": "gatequest-progress", "version": 2}"#);
+        assert_eq!(fresh.lesson(), LessonState::New);
+        // A demo opened or a challenge done: a returning player.
+        let opened = load(r#"{"format": "gatequest-progress", "version": 1, "opened": ["gates"]}"#);
+        assert_eq!(opened.lesson(), LessonState::Skipped);
+        let done =
+            load(r#"{"format": "gatequest-progress", "version": 2, "completed": ["half_adder"]}"#);
+        assert_eq!(done.lesson(), LessonState::Skipped);
+        assert!(!done.is_skipped("half_adder"));
+        // Saved again, they are version 3 with the lesson written out.
+        let value: serde_json::Value = serde_json::from_str(&done.to_json()).unwrap();
+        assert_eq!(value["version"], 3);
+        assert_eq!(value["lesson"], "skipped");
+        assert_eq!(value["skipped"], serde_json::json!([]));
+        // An unknown lesson state is refused, like any bad file.
+        assert!(
+            DemoProgress::from_json(
+                r#"{"format": "gatequest-progress", "version": 3, "lesson": "maybe"}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]

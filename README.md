@@ -202,9 +202,10 @@ returns to the editor. The app still starts on the title menu.
 Opened demos are recorded whenever a demo or gallery item is open, however
 it was opened, and so are passed challenges. Native builds keep the record
 in `.demo-progress.json` in the workspaces folder (see Saving;
-`{"format": "gatequest-progress", "version": 2, "opened": [...], "last":
-"...", "completed": [...]}`, written atomically with a `.bak` of the
-previous one; version 1 files still load; a file that cannot be read is
+`{"format": "gatequest-progress", "version": 3, "opened": [...], "last":
+"...", "completed": [...], "skipped": [...], "lesson": "new"}`, written
+atomically with a `.bak` of the previous one; version 1 and 2 files still
+load, with the lesson counted as skipped when they record any progress; a file that cannot be read is
 kept as `.demo-progress.json.corrupt` before starting over; hidden files
 are not listed as workspaces). The web build keeps it in localStorage
 (`gatequest.progress`).
