@@ -45,11 +45,16 @@ for set_name in $sets; do
       -I"$here/env" -I"$src/env" -I"$src/isa/macros/scalar" -c "$s" -o "$out/$set_name-$t.o"
     ld.lld -T "$here/env/link.ld" -o "$out/$set_name-$t.elf" "$out/$set_name-$t.o"
     llvm-objcopy -O binary "$out/$set_name-$t.elf" "$out/$set_name-$t.bin"
-    result="$(python3 "$here/../model/rv32os.py" "$out/$set_name-$t.bin" --max 300000 | tail -1)"
+    # A test whose first line says `# irq: TICK:LEVEL,...` needs the external
+    # interrupt line driven: the model does it; the suite runner cannot, so
+    # it gets no suite config (the workspace's stored tests run it).
+    irq="$(sed -n '1s/^# irq: *//p' "$s")"
+    result="$(python3 "$here/../model/rv32os.py" "$out/$set_name-$t.bin" --max 300000 ${irq:+--irq "$irq"} | tail -1)"
     case "$result" in
       *"stopped at pc=00000008"*) ;;
       *) echo "model fails $set_name-$t: $result"; exit 1 ;;
     esac
+    [ -n "$irq" ] && continue
     cat > "$out/$set_name-$t.json" <<EOF
 {
   "kind": "klaus",
