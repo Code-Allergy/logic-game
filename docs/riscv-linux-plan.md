@@ -46,6 +46,7 @@ Linux, or instead of it
 
 This is a plan only: nothing in it is built yet.
 
+- [Decisions](#decisions)
 - [1. What the hardware must gain](#1-what-the-hardware-must-gain)
 - [1b. Lighter alternatives with busybox-like tools](#1b-lighter-alternatives-with-busybox-like-tools)
 - [2. Boot time](#2-boot-time)
@@ -55,6 +56,21 @@ This is a plan only: nothing in it is built yet.
 - [6. Staged plan](#6-staged-plan)
 - [7. Questions for the user](#7-questions-for-the-user)
 - [Sources and method](#sources-and-method)
+
+## Decisions
+
+The user's answers to [section 7](#7-questions-for-the-user), 2026-12-10:
+
+| Question | Decision |
+|---|---|
+| 8. Which system first | **NuttX + NSH first, Linux nommu later.** The order is S1-lite, then S3, then S4-N (section 6, "The NuttX route"). |
+| 1. Workspace | **A new workspace, `riscv-os`,** sharing the generators of `riscv/gen`. The `riscv` workspace stays as it is, and a test checks that its manifest does not change. The Linux stages later extend `riscv-os`. |
+| 2. Terminal | **A simulator part**: a teletype (scrolling, minimal VT100) with a keyboard FIFO and a `PushBytes` message (section 4). |
+| 3. Releasing the keyboard | **Click outside, pause, or `Ctrl+]`.** Escape goes to the guest. |
+| 4. Image shipping | **NuttX ships built in** under Apache-2.0, with its `LICENSE`/`NOTICE` (and the notices of any other-licensed files it links) in `THIRD-PARTY.txt`. When Linux comes, **no Linux image ships**: there is a build script and a guide instead. |
+| 5. MMU | **No**, not for now. |
+| 6. Compact memory encoding | **Only when Linux needs it**, in stage S2. NuttX fits today's memory limits and save format. |
+| 7. Saved speed | Not decided yet. NuttX boots in seconds at 1 MHz, so this can wait until `riscv-os` exists. |
 
 ## Where we start
 
