@@ -375,9 +375,14 @@ driven inputs across `install`; this is a test, not new code).
   256 x 240 cells, about 480 KB as `u64` words (the rasterizer already
   takes `Arc<[u64]>`); at 60 Hz that is about 30 MB/s of copying inside the
   browser, which is well within what `postMessage` handles, and it only
-  happens when the picture changes. If it ever matters, pack to the
-  screen's real bit width (4 to 8 bits per pixel) in the worker, an 8 to
-  16x reduction, with the unpacking in `screen.rs`'s rasterizer input.
+  happens when the picture changes. Built (protocol 4): a memory goes as
+  `wire::MemWords`, its words as little-endian bytes of the narrowest
+  width that holds them all (one byte a cell for the NES and Game Boy
+  screens), sent from the worker's `Arc` without a copy and widened on the
+  page straight into the `Arc` the rasterizer reads. Against the postcard
+  sequence of varints (and the copies on both sides) it took the worker's
+  frame path from 0.88 to 0.56 ms a frame and the page's decode from 0.35
+  to 0.09 ms in headless Chromium (`perf/profile/README.md`).
 * `tick_count()` and `revision()` read the last received frame; the
   header shows the value one frame late. `SimActivity`
   (`src/audio/activity.rs`, ticks per frame) derives from successive tick
