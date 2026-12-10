@@ -5,6 +5,13 @@ circuit sends come out as text on an 80×25 screen, and the keys you type
 go into the circuit as bytes. It is what a shell running on a CPU built
 in the game talks to (the riscv-os computer's UART is wired to one).
 
+![The riscv-os echo program on a terminal: two typed lines, the second
+after four backspaces, and its answers](terminal-echo.png)
+
+(`gatequest run riscv-os/workspace --load program/rom=riscv-os/sw/build/echo.bin
+--ticks 300000 --type '30000:hello, terminal\r' --type
+'120000:typo\x7f\x7f\x7f\x7fline two\r' --terminal terminal-echo.png`)
+
 ## The part
 
 | Pin | Width | |
