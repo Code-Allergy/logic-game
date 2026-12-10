@@ -161,6 +161,97 @@ module apu_pulse (input clk, input ce, input evt, input ones, input phase, input
   assign chg = we | (tick & ok & nz) | common;
 endmodule
 
+// The triangle channel: the linear counter (quarter-frame clock) and its
+// registers ($4008, $400A, $400B; `we` is a write to $4008-$400B in this
+// cycle with `ce`, `rr` which) are one word on the shared event enable; the
+// timer counts every CPU cycle and the 5-bit step moves when it expires while
+// the length counter (`nz`) and the linear counter are not zero, each with an
+// enable of their own. The output holds when the channel is halted. `chg`:
+// the output can change in this cycle.
+module apu_tri (input clk, input ce, input evt, input res, input quarter, input we, input [1:0] rr,
+                input [7:0] d, input nz, output [3:0] out, output chg);
+  // st: r8 (7:0), linear counter (14:8), reload flag (15), period (26:16)
+  reg [26:0] st;
+  reg [10:0] timer;
+  reg [4:0] step;
+  wire [7:0] r8 = st[7:0];
+  wire [6:0] lin = st[14:8];
+  wire flag = st[15];
+  wire [10:0] period = st[26:16];
+  wire w0 = we & (rr == 2'd0), w2 = we & (rr == 2'd2), w3 = we & (rr == 2'd3);
+  wire lin_nz = lin != 7'd0;
+  wire tick = timer == 11'd0;
+  wire stepping = tick & nz & lin_nz;
+  wire [6:0] lin_n = ({7{quarter & flag}} & r8[6:0])
+                   | ({7{quarter & ~flag & lin_nz}} & (lin - 7'd1))
+                   | ({7{~quarter | (~flag & ~lin_nz)}} & lin);
+  wire [26:0] st_n = {
+    ({3{w3}} & d[2:0]) | ({3{~w3}} & period[10:8]),
+    ({8{w2}} & d) | ({8{~w2}} & period[7:0]),
+    w3 | (flag & ~(quarter & ~r8[7])),
+    lin_n,
+    ({8{w0}} & d) | ({8{~w0}} & r8)};
+  always @(posedge clk) begin
+    if (evt) st <= st_n;
+    if (ce) timer <= tick ? period : timer - 11'd1;
+    if (ce & stepping) step <= step + 5'd1;
+  end
+  assign out = step[4] ? step[3:0] : ~step[3:0];
+  assign chg = (ce & stepping) | res;
+endmodule
+
+// The noise channel: envelope (quarter-frame clock) and registers ($400C,
+// $400E, $400F; `we` a write to $400C-$400F, with `ce`) are one word on the
+// shared event enable, the period (from the table, on a $400E write) among
+// them; the timer steps on the APU cycle and the 15-bit shift register when
+// it expires, each with an enable of their own. `loop` is the length counter's
+// halt flag, `nz` its not-zero flag.
+module apu_noise (input clk, input ce, input evt, input res, input phase, input quarter,
+                  input half, input we, input [1:0] rr, input [7:0] d, input common, input nz,
+                  input loop, output [3:0] out, output chg);
+  // st: r0 (7:0), mode (8), period (19:9), envelope: pending (20), divider (24:21), decay (28:25)
+  reg [28:0] st;
+  reg [10:0] timer;
+  reg [14:0] lfsr_x;                   // the shift register xor 1: it powers on as 1
+  reg [10:0] np [0:15];
+  initial begin
+    np[0] = 11'd1;   np[1] = 11'd3;   np[2] = 11'd7;   np[3] = 11'd15;
+    np[4] = 11'd31;  np[5] = 11'd47;  np[6] = 11'd63;  np[7] = 11'd79;
+    np[8] = 11'd100; np[9] = 11'd126; np[10] = 11'd189; np[11] = 11'd253;
+    np[12] = 11'd380; np[13] = 11'd507; np[14] = 11'd1016; np[15] = 11'd2033;
+  end
+  wire [7:0] r0 = st[7:0];
+  wire mode = st[8];
+  wire [10:0] period = st[19:9];
+  wire pending = st[20];
+  wire [3:0] ediv = st[24:21], decay = st[28:25];
+  wire w0 = we & (rr == 2'd0), w2 = we & (rr == 2'd2), w3 = we & (rr == 2'd3);
+  wire ezero = ediv == 4'd0;
+  wire [3:0] vol = r0[3:0];
+  wire qa = quarter & pending;
+  wire qb = quarter & ~pending & ezero & (decay != 4'd0);
+  wire qc = quarter & ~pending & ezero & (decay == 4'd0) & loop;
+  wire [28:0] st_n = {
+    ({4{qa | qc}} & 4'd15) | ({4{qb}} & (decay - 4'd1)) | ({4{~(qa | qb | qc)}} & decay),
+    ({4{quarter & (pending | ezero)}} & vol) | ({4{quarter & ~pending & ~ezero}} & (ediv - 4'd1))
+      | ({4{~quarter}} & ediv),
+    w3 | (pending & ~quarter),
+    ({11{w2}} & np[d[3:0]]) | ({11{~w2}} & period),
+    ({1{w2}} & d[7]) | ({1{~w2}} & mode),
+    ({8{w0}} & d) | ({8{~w0}} & r0)};
+  wire [14:0] lfsr = lfsr_x ^ 15'd1;
+  wire tick = phase & (timer == 11'd0);
+  wire fb = lfsr[0] ^ (mode ? lfsr[6] : lfsr[1]);
+  always @(posedge clk) begin
+    if (evt) st <= st_n;
+    if (ce & phase) timer <= (timer == 11'd0) ? period : timer - 11'd1;
+    if (ce & tick) lfsr_x <= {fb, lfsr[14:1]} ^ 15'd1;
+  end
+  wire [3:0] volume = r0[4] ? vol : decay;
+  assign out = (~lfsr[0] & nz) ? volume : 4'd0;
+  assign chg = we | (ce & tick & nz) | common;
+endmodule
+
 // The frame counter: a down counter to the next step of the sequence (the
 // flags of that step are held in `fl`: quarter, half, irq set, wrap), the
 // clocks the steps give the channels, the IRQ flag, and the delayed effect
@@ -218,7 +309,7 @@ endmodule
 // The mixer: the two lookup tables of the hardware's non-linear DAC,
 // scaled so that the full mix is below 64000 (a 16-bit unsigned sample):
 // pulse_table[p1 + p2] + tnd_table[3 tri + 2 noise + dmc]. The tnd index
-// is an input for stages B and C; stage A ties it to 0. The sum is a
+// is an input (3 tri + 2 noise here; the DMC's level joins it in stage C). The sum is a
 // register (the speaker's input), written in the cycle after one of the
 // channels changed (`upd`), from what the channels show then.
 module apu_mix (input clk, input ce, input upd, input [3:0] p1, input [3:0] p2, input [7:0] tnd,
@@ -475,12 +566,12 @@ module apu_ref (input clk, input ce, input res, input [15:0] a, input rw, input 
   wire [4:0] r = a[4:0];
   wire we = ce & sel & ~rw;                             // a register write in this cycle
   assign rd15 = sel & rw & (r == 5'h15);
-  wire q, h, irq, chg1, chg2, busy;
-  wire [3:0] o1, o2, nz, halt;
+  wire q, h, irq, chg1, chg2, chgt, chgn, busy;
+  wire [3:0] o1, o2, ot, on, nz, halt;
   reg phase, upd;
   always @(posedge clk) if (ce) begin
     phase <= ~phase;
-    upd <= chg1 | chg2;
+    upd <= chg1 | chg2 | chgt | chgn;
   end
   wire common = q | h | res | (we & (r == 5'h15));
   // One enable for every register that changes only on events (the frame
@@ -496,11 +587,16 @@ module apu_ref (input clk, input ce, input res, input [15:0] a, input rw, input 
   apu_pulse p2 (.clk(clk), .ce(ce), .evt(evt), .ones(1'b0), .phase(phase), .quarter(q), .half(h),
                 .we(we & (r[4:2] == 3'd1)), .rr(r[1:0]), .d(d), .common(common), .nz(nz[1]),
                 .halt(halt[1]), .out(o2), .chg(chg2));
+  apu_tri trich (.clk(clk), .ce(ce), .evt(evt), .res(res), .quarter(q), .we(we & (r[4:2] == 3'd2)),
+               .rr(r[1:0]), .d(d), .nz(nz[2]), .out(ot), .chg(chgt));
+  apu_noise noisech (.clk(clk), .ce(ce), .evt(evt), .res(res), .phase(phase), .quarter(q), .half(h),
+                   .we(we & (r[4:2] == 3'd3)), .rr(r[1:0]), .d(d), .common(common), .nz(nz[3]),
+                   .loop(halt[3]), .out(on), .chg(chgn));
   // The four length counters; the triangle's and noise channel's halt flags
-  // are $4008 bit 7 and $400C bit 5 (their channels are stage B).
+  // are $4008 bit 7 and $400C bit 5.
   apu_lens lens (.clk(clk), .ce(ce), .evt(evt), .res(res), .half(h), .we(we), .r(r), .d(d), .nz(nz),
                  .halt(halt));
-  apu_mix mixer (.clk(clk), .ce(ce), .upd(upd), .p1(o1), .p2(o2), .tnd(8'd0), .mix(mix));
+  apu_mix mixer (.clk(clk), .ce(ce), .upd(upd), .p1(o1), .p2(o2), .tnd({3'd0, ot, 1'b0} + {4'd0, ot} + {3'd0, on, 1'b0}), .mix(mix));
   assign rd = {1'b0, irq, 2'b00, nz};
   assign irq_n = ~irq;
 endmodule

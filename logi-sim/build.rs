@@ -31,7 +31,11 @@ fn main() {
     // `wire::BUILD_ID`: which sources the simulator was built from, so
     // that a page and a worker of different deploys can tell.
     println!("cargo::rerun-if-changed=src");
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // Read at run time, not baked in with `env!`: cargo reuses a build
+    // script's binary between checkouts that share a target directory, and
+    // a path baked in then names whichever checkout compiled it first.
+    let dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    let root = Path::new(&dir);
     let mut h = DefaultHasher::new();
     hash_tree(&root.join("src"), root, &mut h);
     std::fs::read(root.join("Cargo.toml")).unwrap().hash(&mut h);

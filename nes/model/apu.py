@@ -2,6 +2,8 @@
 the frame counter, the length counters, `$4015` and the frame IRQ, and the
 pulse half of the mixer.
 
+Stage B adds the triangle and noise channels and with them the whole of the
+non-DMC mixer.
 The circuit (`nes/rtl/apu_ref.v`) is checked against this file, tick for
 tick, on the register traffic of real programs (`nes/model/apu_check.py`),
 as the CPU is checked against `cpu.py`. Triangle, noise and the DMC (stages
@@ -187,6 +189,110 @@ class Pulse:
         self.len.cycle(half, load, halt, regs.get('en'))
 
 
+# The noise channel's timer periods (NTSC), in CPU cycles; the circuit steps its
+# timer on the APU cycle, so one step is half of one.
+NOISE_PERIODS = (4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068)
+
+
+class Triangle:
+    """The triangle channel: a 32-step sequence stepped by a timer of one CPU
+    cycle per count while both the length counter and the linear counter are
+    not zero; when either is, the sequencer holds and so does the output."""
+
+    def __init__(self, length):
+        self.len = length
+        self.ctrl = 0                    # $4008 bit 7: length halt and linear control
+        self.lin_val = 0
+        self.lin = 0
+        self.lin_flag = 0
+        self.period = 0
+        self.timer = 0
+        self.step = 0
+
+    def out(self):
+        return 15 - self.step if self.step < 16 else self.step - 16
+
+    def cycle(self, quarter, regs):
+        period0 = self.period
+        active = self.len.count > 0 and self.lin > 0
+        if quarter:
+            if self.lin_flag:
+                self.lin = self.lin_val
+            elif self.lin > 0:
+                self.lin -= 1
+            if not self.ctrl:
+                self.lin_flag = 0
+        if self.timer == 0:
+            self.timer = period0
+            if active:
+                self.step = (self.step + 1) & 31
+        else:
+            self.timer -= 1
+        if 0 in regs:
+            self.ctrl, self.lin_val = regs[0] >> 7, regs[0] & 127
+        if 2 in regs:
+            self.period = self.period & 0x700 | regs[2]
+        if 3 in regs:
+            self.period = self.period & 0xFF | (regs[3] & 7) << 8
+            self.lin_flag = 1
+
+
+class Noise:
+    """The noise channel: a 15-bit linear feedback shift register (bit 1 or
+    bit 6 fed back, by the mode bit), stepped by its timer, with the pulses'
+    envelope; silent when the register's bit 0 is set."""
+
+    def __init__(self, length):
+        self.len = length
+        self.cnst = 0
+        self.vol = 0
+        self.mode = 0
+        self.period = 0                  # the timer's reload value (APU cycles - 1), set by $400E
+        self.timer = 0
+        self.lfsr = 1
+        self.env_start = 0
+        self.env_div = 0
+        self.env_decay = 0
+
+    def volume(self):
+        return self.vol if self.cnst else self.env_decay
+
+    def out(self):
+        if self.lfsr & 1 or self.len.count == 0:
+            return 0
+        return self.volume()
+
+    def cycle(self, apu_tick, quarter, regs):
+        period0 = self.period
+        if quarter:
+            if self.env_start:
+                self.env_start = 0
+                self.env_decay = 15
+                self.env_div = self.vol
+            elif self.env_div == 0:
+                self.env_div = self.vol
+                if self.env_decay > 0:
+                    self.env_decay -= 1
+                elif self.len.halt:
+                    self.env_decay = 15
+            else:
+                self.env_div -= 1
+        if apu_tick:
+            if self.timer == 0:
+                self.timer = period0
+                fb = (self.lfsr ^ (self.lfsr >> (6 if self.mode else 1))) & 1
+                self.lfsr = self.lfsr >> 1 | fb << 14
+            else:
+                self.timer -= 1
+        if 0 in regs:
+            self.cnst, self.vol = regs[0] >> 4 & 1, regs[0] & 15
+        if 2 in regs:
+            self.mode = regs[2] >> 7
+            self.period = NOISE_PERIODS[regs[2] & 15] // 2 - 1
+        if 3 in regs:
+            self.env_start = 1
+
+
 class Apu:
     def __init__(self):
         self.p1 = Pulse(1)
@@ -201,6 +307,8 @@ class Apu:
         self._out = 0
         self.tri_len = Length()
         self.noise_len = Length()
+        self.tri = Triangle(self.tri_len)
+        self.noise = Noise(self.noise_len)
         self.reset()
 
     def reset(self):
@@ -220,12 +328,13 @@ class Apu:
         return self.irq_flag
 
     def status(self):
-        """The $4015 bits this stage drives (bit 5 is open bus; DMC, noise and
-        triangle read 0)."""
+        """The $4015 bits the channels drive (bit 5 is open bus; the DMC's
+        bits, 4 and 7, read 0 until stage C)."""
         return self.irq_flag << 6 | (self.noise_len.count > 0) << 3 | (self.tri_len.count > 0) << 2 | (self.p2.len.count > 0) << 1 | (self.p1.len.count > 0)
 
-    def mix(self, tri=0, noise=0, dmc=0):
-        return PULSE_TABLE[self.p1.out() + self.p2.out()] + TND_TABLE[3 * tri + 2 * noise + dmc]
+    def mix(self, dmc=0):
+        return (PULSE_TABLE[self.p1.out() + self.p2.out()]
+                + TND_TABLE[3 * self.tri.out() + 2 * self.noise.out() + dmc])
 
     @property
     def out(self):
@@ -243,18 +352,23 @@ class Apu:
             value = self.status()
         regs = ({}, {})
         tri_en = noise_en = tri_halt = tri_load = noise_halt = noise_load = None
+        tregs, nregs = {}, {}
         if write is not None:
             addr, data = write
             if 0x4000 <= addr <= 0x4007:
                 regs[addr >> 2 & 1][addr & 3] = data
-            elif addr == 0x4008:
-                tri_halt = data >> 7
-            elif addr == 0x400B:
-                tri_load = data >> 3
-            elif addr == 0x400C:
-                noise_halt = data >> 5 & 1
-            elif addr == 0x400F:
-                noise_load = data >> 3
+            elif addr in (0x4008, 0x400A, 0x400B):
+                tregs[addr & 3] = data
+                if addr == 0x4008:
+                    tri_halt = data >> 7
+                elif addr == 0x400B:
+                    tri_load = data >> 3
+            elif addr in (0x400C, 0x400E, 0x400F):
+                nregs[addr & 3] = data
+                if addr == 0x400C:
+                    noise_halt = data >> 5 & 1
+                elif addr == 0x400F:
+                    noise_load = data >> 3
             elif addr == 0x4015:
                 regs[0]['en'] = data & 1
                 regs[1]['en'] = data >> 1 & 1
@@ -288,6 +402,8 @@ class Apu:
         apu_tick = odd
         self.p1.cycle(apu_tick, quarter, half, regs[0])
         self.p2.cycle(apu_tick, quarter, half, regs[1])
+        self.tri.cycle(quarter, tregs)
+        self.noise.cycle(apu_tick, quarter, nregs)
         self.tri_len.cycle(half, tri_load, tri_halt, tri_en)
         self.noise_len.cycle(half, noise_load, noise_halt, noise_en)
         self.cycles += 1
