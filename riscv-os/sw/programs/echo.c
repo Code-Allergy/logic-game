@@ -1,6 +1,11 @@
 /* A line editor on the terminal, driven by the UART's interrupt: typed
  * keys come in through the trap handler, the main loop echoes them, and
- * Enter answers with the line. Backspace (DEL) rubs out. */
+ * Enter answers with the line. Backspace (DEL) rubs out.
+ *
+ * The handler moves bytes from the UART into a ring until the ring is
+ * full; then it turns the receive interrupt off and leaves the rest in the
+ * UART (the terminal's queue holds 4 KiB) until the main loop has made
+ * room, so a long paste loses nothing and no byte is read twice. */
 #include "gq.h"
 #include "os.h"
 
@@ -13,7 +18,14 @@ __attribute__((interrupt("machine"))) static void on_trap(void) {
   uint32_t cause = csr_read(mcause);
   if (cause == CAUSE_EXTERNAL) {
     interrupts++;
-    while (UART_LSR & LSR_DATA) ring[ring_in++ % RING] = UART_RBR;
+    while (UART_LSR & LSR_DATA) {
+      if (ring_in - ring_out == RING) {
+        /* Full: no interrupt until the main loop takes some. */
+        UART_IER = 0;
+        return;
+      }
+      ring[ring_in++ % RING] = UART_RBR;
+    }
     return;
   }
   /* Nothing else is expected: show the cause and stop. */
@@ -63,5 +75,7 @@ int main(void) {
         uart_putc(c);
       }
     }
+    /* The ring has room again: bytes left in the UART come in. */
+    UART_IER = 1;
   }
 }

@@ -91,11 +91,18 @@ def program_test(name, irq=(), typed=(), ticks=None):
               "cpu/csrs/regs/mtval_reg": m.mtval, "cpu/csrs/regs/mepc_reg": m.mepc >> 2}
     expect.update({f"cpu/registers/x@{i}": m.x[i] for i in range(1, 32)})
     steps.append({"expect": expect})
+    if typed:
+        # One answer for each line typed, and the last one whole.
+        answers = m.tx.count(b"you typed: ")
+        lines = sum(text.count("\r") for _, text in typed)
+        assert answers == lines, f"{name}: {answers} answers to {lines} lines\n{m.tx.decode('latin-1')}"
     if m.tx:
         # The terminal shows the last line of more than a prompt that the
         # program sent (its answer).
         lines = [ln.strip() for ln in m.tx.decode("latin-1").replace("\r", "").split("\n")]
-        steps.append({"expect_text": [ln for ln in lines if len(ln) > 2][-1]})
+        # (Its first row: a line longer than the terminal's 80 columns
+        # wraps.)
+        steps.append({"expect_text": [ln for ln in lines if len(ln) > 2][-1][:80].rstrip()})
     return {"name": f"runs {name}", "script": {"steps": steps}}
 
 
@@ -113,7 +120,10 @@ def main():
     tests = [program_test("hand-interrupts"), program_test("hand-illegal"), program_test("rv32mi-csr"),
              program_test("rv32mi-ma_fetch"), program_test("rv32mi-zicntr"), program_test("rv32um-div"),
              program_test("hand-external", irq=[(300, 1), (420, 0)]),
-             program_test("echo", typed=[(20000, "hello world\r"), (60000, "abc\x7fd\r")], ticks=120000)]
+             # The third line is longer than echo's ring (64): it waits in the
+             # UART's queue, and comes in as the ring empties.
+             program_test("echo", typed=[(20000, "hello world\r"), (60000, "abc\x7fd\r"),
+                                         (90000, "0123456789" * 7 + "\r")], ticks=160000)]
     with open(os.path.join(BUILD, "tests.json"), "w") as f:
         json.dump({"edits": [{"circuit": "main", "ops": [{"tests": tests}]}]}, f)
 
