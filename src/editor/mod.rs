@@ -16,6 +16,8 @@
 //! - `ui`: the file card, the Library drawer, the wire builder and
 //!   placement by click.
 //! - `hud`: the parts bar, minimap, zoom, build pill, signals and toasts.
+//! - `diagnostics`: the errors and warnings list, the jump to a part
+//!   (`F8`), and what the build pill shows of it.
 //! - `parts`: the parts bar's catalogue (tabs, number keys, names).
 //! - `chips`: the selection card (Make chip, Delete for several parts),
 //!   the Make chip dialog and the chip update prompt.

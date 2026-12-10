@@ -53,7 +53,8 @@ below 1600 x 900):
 |---|---|
 | Top left | File card: workspace or demo name, origin and view path, saved/unsaved/read-only. `☰ Library` opens the drawer with save, new, import RTL, copy a demo, the demos, gallery, saved workspaces and the definition table. |
 | Top centre | Transport: run, pause, step, reset (back to tick 0, inputs kept), speed chips (1 Hz, 60 Hz, 1 kHz, Max; `…` for an exact rate), tick. |
-| Top right | Build status: built and part count, or the loop/build error (click for details). |
+| Top right | Build status: built and part count, or the number of errors and warnings, or the loop/build error. A click opens the diagnostics list (with nothing to report: the stats). |
+| Right, beside the inspector | Diagnostics: build errors (loops, invalid builds, two wires into one pin, width mismatches) and warnings (unconnected inputs, outputs that drive nothing, parts with no effect, constants into gates, unused ports, speakers and screens with nothing driving them, very long combinational paths), grouped and counted. A click on an entry opens the circuit it is in, selects the part and brings the camera to it. |
 | Right | Inspector of the selected part: label, width, parameters, live values (Q/D/EN for a register), input drive, readout format, Watch, Open inside, Delete, wires. |
 | Bottom left | Minimap (click or drag to move the view) and zoom; the percentage fits the circuit. |
 | Bottom centre | Parts bar: Logic, Memory, In & out, Routing, Arithmetic and Chips (saved workspaces, demos and gallery items as cells); the width of new parts; the wire tool. |
@@ -68,7 +69,7 @@ tick 0, arrow keys pan, `Delete` deletes the selected part (or parts),
 `Ctrl+X` cuts them, `Ctrl+V` pastes (one step down and right of where they
 were copied, selected so they can be dragged; again and again it
 cascades), `Ctrl+D` duplicates them, `T` day or night, `Ctrl+S`
-saves, `Ctrl+Z` undoes, `Ctrl+Shift+Z` or `Ctrl+Y` redoes (`Cmd` on
+saves, `F8` jumps to the next diagnostic (`Shift+F8` the previous one), `Ctrl+Z` undoes, `Ctrl+Shift+Z` or `Ctrl+Y` redoes (`Cmd` on
 macOS). Mouse: left-click selects (on empty canvas: deselects) and flips
 a 1-bit input (also in a read-only demo; a wider input is set in the
 inspector), `Shift`+click adds a part to the selection or takes it out,

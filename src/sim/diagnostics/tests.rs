@@ -386,3 +386,40 @@ fn every_kind_has_a_title_and_a_severity() {
         4
     );
 }
+
+/// `cargo test -p gate_quest --lib analysis_cost -- --ignored --nocapture`:
+/// what the analysis costs on the big committed workspaces.
+#[test]
+#[ignore = "a measurement"]
+fn analysis_cost() {
+    use crate::editor::workspace::parse_workspace_text;
+    for (name, text) in [
+        ("nes", include_str!("../../../nes/workspace/manifest.json")),
+        ("gb", include_str!("../../../gb/workspace/manifest.json")),
+        (
+            "riscv",
+            include_str!("../../../riscv/workspace/manifest.json"),
+        ),
+    ] {
+        let ws = parse_workspace_text(name, text).unwrap();
+        let start = std::time::Instant::now();
+        let report = analyze(&ws, &[]);
+        let ms = start.elapsed().as_secs_f64() * 1e3;
+        let parts: usize = ws.root.nodes.len()
+            + ws.definitions
+                .values()
+                .map(|d| d.nodes.len())
+                .sum::<usize>();
+        eprintln!(
+            "{name}: {parts} parts in {} circuits: {ms:.1} ms, {} errors, {} warnings",
+            ws.definitions.len() + 1,
+            report.errors(),
+            report.warnings()
+        );
+        for kind in Kind::ALL {
+            if report.of_kind(kind) > 0 {
+                eprintln!("    {:?}: {}", kind, report.of_kind(kind));
+            }
+        }
+    }
+}
