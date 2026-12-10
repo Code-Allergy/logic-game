@@ -274,6 +274,31 @@ fn a_click_captures_the_keyboard_and_typing_reaches_the_circuit() {
     assert_eq!(app.world().resource::<KeyboardCapture>().sent, 8);
 }
 
+/// Keys typed just before the click that captures (in the same frame, or
+/// the frame before) are the editor's: none reach the terminal.
+#[test]
+fn keys_typed_before_the_capturing_click_are_not_sent() {
+    let (mut app, t) = keyboard_app();
+    type_text(&mut app, "ab");
+    click(&mut app, Some(t));
+    assert_eq!(captured(&app), Some(t));
+    let (mut app2, t2) = keyboard_app();
+    type_text(&mut app2, "cd");
+    app2.update();
+    type_text(&mut app2, "ef");
+    click(&mut app2, Some(t2));
+    for app in [&mut app, &mut app2] {
+        app.update();
+        assert_eq!(app.world().resource::<KeyboardCapture>().sent, 0);
+    }
+    // What is typed after it is.
+    type_text(&mut app, "g");
+    app.update();
+    assert_eq!(app.world().resource::<KeyboardCapture>().sent, 1);
+    wait_shown(&mut app, "g");
+    assert!(!shown(&mut app).contains('a'), "{}", shown(&mut app));
+}
+
 #[test]
 fn shortcuts_are_quiet_while_captured_and_typing_is_no_edit() {
     let (mut app, t) = keyboard_app();

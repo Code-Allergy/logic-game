@@ -62,7 +62,8 @@ a key, no camera pan. Typing is not an edit and leaves nothing to undo.
 The keyboard comes back on a **click anywhere else**, when the simulation
 **pauses**, when the window **loses focus**, when a text field of the
 interface takes the keyboard, or on **Ctrl+]** (or Ctrl with the key
-right of P, for a layout that types `]` only with AltGr). Escape is not one of
+where a US layout has `]`, two right of P, for a layout that types `]`
+only with AltGr). Escape is not one of
 them: it goes to the circuit, which a shell or an editor there needs.
 
 | Key | Bytes |
@@ -72,6 +73,8 @@ them: it goes to the circuit, which a shell or an editor there needs.
 | arrows, Home, End | `ESC [ A`/`B`/`C`/`D`, `ESC [ H`, `ESC [ F` |
 | Insert, Delete, Page Up, Page Down | `ESC [ 2 ~`, `3 ~`, `5 ~`, `6 ~` |
 | Ctrl + a letter, `@`, `[`, `\`, `^`, `_`, Space | 0x01 to 0x1A, 0x00, 0x1B, 0x1C, 0x1E, 0x1F, 0x00 |
+| Alt (Option) + a letter, a digit or one of `.,<>/-_` | `ESC` and the character ("meta sends escape") |
+| AltGr, Ctrl+Alt (Windows's AltGr), or Option typing another character | the character the layout types (`@`, `[`, `å`, ...) |
 | Ctrl+Shift+V | the clipboard's text, line ends as `\r` |
 | a character composed with an input method | its UTF-8 |
 

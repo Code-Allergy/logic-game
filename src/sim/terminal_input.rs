@@ -12,7 +12,8 @@
 //! The keyboard comes back on a click anywhere but the terminal, when the
 //! simulation pauses, when the window loses focus, when a text field of the
 //! interface takes the keyboard, or on `Ctrl+]` (telnet's escape key; also
-//! Ctrl with the key right of P, where a layout types `]` only with AltGr).
+//! Ctrl with the key where a US layout has `]`, two right of P, for layouts
+//! that type `]` only with AltGr).
 //! `Escape` is not one of them: it goes to the circuit, as a shell or an
 //! editor running there needs it.
 //!
@@ -25,6 +26,8 @@
 //! | arrows, Home, End | `ESC [ A`/`B`/`C`/`D`, `ESC [ H`, `ESC [ F` |
 //! | Insert, Delete, Page Up, Page Down | `ESC [ 2 ~`, `3 ~`, `5 ~`, `6 ~` |
 //! | Ctrl + a letter, `@`, `[`, `\`, `^`, `_`, Space | 0x01 to 0x1A, 0x00, 0x1B, 0x1C, 0x1E, 0x1F, 0x00 |
+//! | Alt (Option) + a letter, a digit or one of `.,<>/-_` | `ESC` and the character ("meta sends escape") |
+//! | AltGr, or Ctrl+Alt (Windows's AltGr), or Option giving another character | the character the layout types (`@`, `[`, `å`, ...) |
 //! | Ctrl+Shift+V | the clipboard's text (line ends as `\r`) |
 //! | a composed character (an input method) | its UTF-8 |
 
@@ -41,9 +44,8 @@ pub struct KeyboardCapture {
     pub terminal: Option<Entity>,
     /// Modifiers held, from the key events (the editor's `ButtonInput` is
     /// cleared while captured, so it cannot say).
-    ctrl: bool,
+    mods: Mods,
     shift: bool,
-    alt: bool,
     /// Bytes sent since the last capture (for a status line, and tests).
     pub sent: u64,
 }
@@ -55,9 +57,8 @@ impl KeyboardCapture {
 
     fn release(&mut self) {
         self.terminal = None;
-        self.ctrl = false;
+        self.mods = Mods::default();
         self.shift = false;
-        self.alt = false;
     }
 }
 
@@ -106,10 +107,56 @@ pub fn key_bytes(key: &Key, text: Option<&str>, ctrl: bool) -> Option<Vec<u8>> {
 }
 
 /// Whether a key with Ctrl held is the release key, `Ctrl+]`: the `]`
-/// character, or the key where a US keyboard has it (right of P), for
-/// layouts that type `]` only with AltGr (German, French, ...).
-fn is_release(key: &Key, code: KeyCode, ctrl: bool) -> bool {
-    ctrl && (code == KeyCode::BracketRight || matches!(key, Key::Character(c) if c.as_str() == "]"))
+/// character, or the key where a US layout has `]` (two right of P), for
+/// layouts that type `]` only with AltGr (German, French, ...). Never with
+/// AltGr held ([`Mods::altgr`]): that chord types a character.
+fn is_release(key: &Key, code: KeyCode, mods: Mods) -> bool {
+    mods.ctrl
+        && !mods.altgr()
+        && (code == KeyCode::BracketRight || matches!(key, Key::Character(c) if c.as_str() == "]"))
+}
+
+/// The modifiers held, as the key events left them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub alt: bool,
+    /// AltGr (`Key::AltGraph`, as Linux and macOS report it).
+    pub alt_graph: bool,
+}
+
+impl Mods {
+    /// AltGr: the key itself, or Ctrl+Alt, as Windows reports AltGr. With
+    /// it a key types the character of its third level (`@`, `[`, `]`,
+    /// `{`, `\`, `|` on many European layouts): no control code, no meta.
+    pub fn altgr(self) -> bool {
+        self.alt_graph || (self.ctrl && self.alt)
+    }
+}
+
+/// What a pressed key sends with the modifiers held: [`key_bytes`], with
+/// Ctrl as a control code and Alt as meta ("meta sends escape": `ESC`
+/// first) only where they mean that. AltGr (or Ctrl+Alt) types the event's
+/// text. Alt (macOS's Option) prefixes `ESC` only to a letter, a digit or
+/// one of `.,<>/-_` typed as itself: when the layout turns Option+5 into
+/// `[` or Option+L into `@`, that character is what is sent.
+pub fn pressed_bytes(key: &Key, text: Option<&str>, mods: Mods) -> Option<Vec<u8>> {
+    let text = text.filter(|t| !t.is_empty());
+    if mods.altgr() {
+        return match key {
+            Key::Character(c) => Some(text.unwrap_or(c.as_str()).as_bytes().to_vec()),
+            _ => key_bytes(key, text, false),
+        };
+    }
+    let bytes = key_bytes(key, text, mods.ctrl)?;
+    let meta = mods.alt
+        && !mods.ctrl
+        && matches!(bytes.as_slice(), [b] if b.is_ascii_alphanumeric() || b".,<>/-_".contains(b));
+    Some(if meta {
+        [&[0x1B], &bytes[..]].concat()
+    } else {
+        bytes
+    })
 }
 
 /// Take the keyboard for a terminal, give it back, and send what is typed.
@@ -160,12 +207,28 @@ pub fn terminal_keys_system(
         capture.release();
     }
     let Some(terminal) = capture.terminal else {
+        // Keys typed while the editor has the keyboard are the editor's:
+        // none of them may reach a terminal captured later.
+        events.clear();
+        ime.clear();
         if was.is_some() {
             changed.write(CaptureChanged::Released);
         }
         return;
     };
     if was != Some(terminal) {
+        // Just taken (by a click): the keys of this frame came before it.
+        // The modifiers held now come from the editor's view of the keys.
+        events.clear();
+        ime.clear();
+        let held = |a, b| keys.pressed(a) || keys.pressed(b);
+        capture.mods = Mods {
+            ctrl: held(KeyCode::ControlLeft, KeyCode::ControlRight),
+            alt: held(KeyCode::AltLeft, KeyCode::AltRight),
+            // (AltGr has no key code of its own; it is seen from its event.)
+            alt_graph: false,
+        };
+        capture.shift = held(KeyCode::ShiftLeft, KeyCode::ShiftRight);
         capture.sent = 0;
         changed.write(CaptureChanged::Captured(terminal));
     }
@@ -174,19 +237,21 @@ pub fn terminal_keys_system(
     for event in events.read() {
         let down = event.state == ButtonState::Pressed;
         match event.logical_key {
-            Key::Control => capture.ctrl = down,
+            Key::Control => capture.mods.ctrl = down,
             Key::Shift => capture.shift = down,
-            Key::Alt => capture.alt = down,
+            Key::Alt => capture.mods.alt = down,
+            Key::AltGraph => capture.mods.alt_graph = down,
             _ => {}
         }
         if !down || release {
             continue;
         }
-        if is_release(&event.logical_key, event.key_code, capture.ctrl) {
+        if is_release(&event.logical_key, event.key_code, capture.mods) {
             release = true;
             continue;
         }
-        if capture.ctrl
+        if capture.mods.ctrl
+            && !capture.mods.altgr()
             && capture.shift
             && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("v"))
         {
@@ -196,12 +261,7 @@ pub fn terminal_keys_system(
             }
             continue;
         }
-        let text = event.text.as_deref();
-        if let Some(b) = key_bytes(&event.logical_key, text, capture.ctrl) {
-            // Alt sends ESC first, as terminals do ("meta sends escape").
-            if capture.alt && !capture.ctrl {
-                bytes.push(0x1B);
-            }
+        if let Some(b) = pressed_bytes(&event.logical_key, event.text.as_deref(), capture.mods) {
             bytes.extend(b);
         }
     }
@@ -273,8 +333,86 @@ mod tests {
         // Keys that send nothing.
         assert_eq!(key_bytes(&Key::Control, None, false), None);
         assert_eq!(key_bytes(&Key::F1, None, false), None);
-        assert!(is_release(&ch("]"), KeyCode::Digit9, true));
-        assert!(is_release(&ch("+"), KeyCode::BracketRight, true));
-        assert!(!is_release(&ch("]"), KeyCode::BracketRight, false));
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        assert!(is_release(&ch("]"), KeyCode::Digit9, ctrl));
+        assert!(is_release(&ch("+"), KeyCode::BracketRight, ctrl));
+        assert!(!is_release(
+            &ch("]"),
+            KeyCode::BracketRight,
+            Mods::default()
+        ));
+    }
+
+    /// AltGr, and Ctrl+Alt as Windows reports it, type the layout's
+    /// character: no control code, no release; Alt (macOS's Option) is
+    /// meta only for a key that types itself.
+    #[test]
+    fn altgr_and_option_type_their_characters() {
+        let ctrl_alt = Mods {
+            ctrl: true,
+            alt: true,
+            alt_graph: false,
+        };
+        let altgr = Mods {
+            alt_graph: true,
+            ..Mods::default()
+        };
+        let alt = Mods {
+            alt: true,
+            ..Mods::default()
+        };
+        // German Windows: AltGr+Q is @, AltGr+8 is [, AltGr+9 is ].
+        assert_eq!(
+            pressed_bytes(&ch("@"), Some("@"), ctrl_alt),
+            Some(b"@".to_vec())
+        );
+        assert_eq!(
+            pressed_bytes(&ch("["), Some("["), ctrl_alt),
+            Some(b"[".to_vec())
+        );
+        assert!(!is_release(&ch("]"), KeyCode::Digit9, ctrl_alt));
+        assert_eq!(
+            pressed_bytes(&ch("]"), Some("]"), ctrl_alt),
+            Some(b"]".to_vec())
+        );
+        // Linux: AltGr as its own key; the text wins over the plain key.
+        assert_eq!(
+            pressed_bytes(&ch("q"), Some("@"), altgr),
+            Some(b"@".to_vec())
+        );
+        assert_eq!(
+            pressed_bytes(&Key::Enter, None, altgr),
+            Some(b"\r".to_vec())
+        );
+        // German Mac: Option+5 is [, Option+L is @, Option+A is å.
+        assert_eq!(pressed_bytes(&ch("["), Some("["), alt), Some(b"[".to_vec()));
+        assert_eq!(pressed_bytes(&ch("5"), Some("["), alt), Some(b"[".to_vec()));
+        assert_eq!(pressed_bytes(&ch("@"), Some("@"), alt), Some(b"@".to_vec()));
+        assert_eq!(
+            pressed_bytes(&ch("å"), Some("å"), alt),
+            Some("å".as_bytes().to_vec())
+        );
+        // Alt+b (a shell's word back) and Alt+. are meta.
+        assert_eq!(
+            pressed_bytes(&ch("b"), Some("b"), alt),
+            Some(b"\x1bb".to_vec())
+        );
+        assert_eq!(
+            pressed_bytes(&ch("."), Some("."), alt),
+            Some(b"\x1b.".to_vec())
+        );
+        // Ctrl alone is still a control code; an empty text is no text.
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        assert_eq!(pressed_bytes(&ch("c"), Some(""), ctrl), Some(vec![3]));
+        assert_eq!(
+            pressed_bytes(&ch("x"), Some(""), Mods::default()),
+            Some(b"x".to_vec())
+        );
     }
 }
