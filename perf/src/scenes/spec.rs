@@ -9,7 +9,9 @@
 //! ```
 //!
 //! `defaults` is merged under every scene of the file (objects merge key by
-//! key, anything else is replaced). Keys that start with `_` are comments.
+//! key, anything else is replaced); a scene can also `"use": ["name"]` the
+//! entries of the file's `presets` (merged between the defaults and the
+//! scene), for setups several scenes share. Keys that start with `_` are comments.
 //! An unknown key is an error, so a typo cannot silently measure the wrong
 //! thing. `docs/performance.md` ("Scenes") documents every field.
 
@@ -463,12 +465,24 @@ pub fn load_dir(dir: &Path) -> Result<Vec<Scene>, String> {
             .get("scenes")
             .and_then(Value::as_array)
             .ok_or_else(|| format!("{}: no \"scenes\" list", f.display()))?;
+        let presets = doc.get("presets").cloned().unwrap_or(Value::Null);
         for s in list {
-            let merged = if defaults.is_null() {
-                s.clone()
-            } else {
-                merge(&defaults, s)
-            };
+            // defaults, then the presets the scene `use`s, then the scene.
+            let mut merged = defaults.clone();
+            if let Some(Value::Array(names)) = s.get("use") {
+                for n in names {
+                    let name = n.as_str().unwrap_or_default();
+                    let preset = presets
+                        .get(name)
+                        .ok_or_else(|| format!("{}: no preset \"{name}\"", f.display()))?;
+                    merged = merge(&merged, preset);
+                }
+            }
+            let mut s = s.clone();
+            if let Some(o) = s.as_object_mut() {
+                o.shift_remove("use");
+            }
+            let merged = merge(&merged, &s);
             let scene =
                 Scene::parse(merged, &group).map_err(|e| format!("{}: {e}", f.display()))?;
             if !scene.id.starts_with(&format!("{group}/")) {

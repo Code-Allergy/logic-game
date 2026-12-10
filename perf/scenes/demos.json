@@ -1,0 +1,9 @@
+{
+  "_comment": "Curriculum demos (assets/demos): small circuits with random inputs, and the small CPU.",
+  "defaults": {"measure": "ticks", "backend": "interp", "ticks": 2000000, "warm": 0, "reps": 5},
+  "scenes": [
+    {"id": "demos/alu/stim", "about": "combinational: the curriculum ALU, random inputs", "source": {"demo": "alu"}, "stim": true, "ticks": 4200000},
+    {"id": "demos/register_file/stim", "about": "state: a register file with random writes", "source": {"demo": "register_file"}, "stim": true, "ticks": 3000000},
+    {"id": "demos/cpu/interp", "about": "the curriculum's small CPU", "source": {"demo": "cpu"}, "ticks": 3400000}
+  ]
+}

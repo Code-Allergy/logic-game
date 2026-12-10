@@ -263,14 +263,11 @@ fn ticks(ctx: &mut Ctx, scene: &Scene, params: Params) -> Result<Outcome, Fail> 
         Some(h) => Some(Halt::measure(&mut sim, h)?),
         None => None,
     };
-    advance(
-        &mut sim,
-        (scene.warm as f64 * params.scale.min(2.0)) as u64,
-        &mut stim,
-        &mut halt,
-    );
-    set_inputs(&mut sim, &program, &scene.setup.after_warm)?;
     let n = params.ticks(scene);
+    // Warm up for at least one repetition: the first seconds of a JIT or
+    // a plan are not what a scene measures.
+    advance(&mut sim, scene.warm.max(n), &mut stim, &mut halt);
+    set_inputs(&mut sim, &program, &scene.setup.after_warm)?;
     let mut samples = Vec::new();
     let mut rep_ms = Vec::new();
     for _ in 0..params.reps(scene) {
@@ -280,7 +277,9 @@ fn ticks(ctx: &mut Ctx, scene: &Scene, params: Params) -> Result<Outcome, Fail> 
         samples.push(n as f64 / dt.as_secs_f64());
         rep_ms.push(ms(dt));
     }
-    std::hint::black_box(sim.output(0));
+    if !program.ports.outputs.is_empty() {
+        std::hint::black_box(sim.output(0));
+    }
     let mut extras = BTreeMap::new();
     extras.insert("setup_ms".into(), setup_ms);
     extras.insert("rep_ms".into(), crate::scenes::stats::median_of(&rep_ms));
@@ -472,15 +471,12 @@ fn jit_compile(ctx: &mut Ctx, scene: &Scene, params: Params) -> Result<Outcome, 
     let mut so = sim_options(scene)?;
     so.jit = false;
     let sim = Sim::with_options(Arc::clone(&program), so.tier_layout());
-    let mut code_bytes = 0.0;
     let mut extras = BTreeMap::new();
     program_extras(&program, &mut extras);
     let samples = time_reps(params.reps(scene), || {
         let c = sim.compile_jit().map_err(|e| format!("jit: {e:?}"))?;
-        code_bytes = 0.0;
         Ok(c)
     })?;
-    extras.insert("code_bytes".into(), code_bytes);
     Ok(Outcome {
         metric: MS,
         samples,
