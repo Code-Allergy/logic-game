@@ -405,43 +405,14 @@ fn the_keyboard_comes_back_on_a_click_elsewhere_a_pause_or_focus_lost() {
     assert_eq!(captured(&app), None);
 }
 
-/// The riscv-os computer (`riscv-os/workspace`) with its echo program, in
-/// the app: a click on its terminal takes the keyboard, typed keys go
-/// through the UART's interrupt to the program, and the terminal shows
-/// its answer. The program's words come from the workspace's own stored
-/// test of it, so nothing has to be built.
+/// The riscv-os computer as it ships (`riscv-os/workspace`, echo in its
+/// ROM), in the app: a click on its terminal takes the keyboard, typed
+/// keys go through the UART's interrupt to the program, and the terminal
+/// shows its answer.
 #[test]
 fn typing_into_the_riscv_os_echo_program() {
     let text = include_str!("../../../riscv-os/workspace/manifest.json");
-    let mut ws = crate::editor::workspace::parse_workspace_text("riscv-os", text).unwrap();
-    let doc: serde_json::Value = serde_json::from_str(text).unwrap();
-    // Stored tests are keyed by circuit id; echo's lives on the root.
-    let words: Vec<u64> = doc["tests"]
-        .as_object()
-        .unwrap()
-        .values()
-        .flat_map(|tests| tests.as_array().unwrap())
-        .find(|t| t["name"] == "runs echo")
-        .and_then(|t| t["script"]["steps"][0]["load"]["data"].as_array())
-        .expect("the stored test of echo loads its program")
-        .iter()
-        .map(|w| w.as_u64().unwrap())
-        .collect();
-    let rom_port = ws
-        .definitions
-        .values_mut()
-        .find(|d| d.name == "rom_port")
-        .expect("the program ROM's chip");
-    let rom = std::sync::Arc::make_mut(rom_port)
-        .nodes
-        .iter_mut()
-        .find(|n| n.label.as_deref() == Some("rom"))
-        .unwrap();
-    let GateKind::Rom { contents, .. } = &mut rom.kind else {
-        panic!("not a ROM");
-    };
-    *contents = words;
-
+    let ws = crate::editor::workspace::parse_workspace_text("riscv-os", text).unwrap();
     let mut app = app();
     app.add_plugins(bevy::input::InputPlugin)
         .add_plugins(SimulationVisualsPlugin)

@@ -100,17 +100,17 @@ UART's interrupt is ORed with the `external_irq` input into MEIP.
 Its other side is the root's `tty`, a [Terminal](../docs/terminal.md)
 part: what the program sends shows there, and while the simulation runs a
 click on it takes the keyboard, so what you type comes in through RBR
-(Ctrl+] or a click elsewhere gives the keyboard back). `sw/programs/echo.c`
-is a line editor driven by the interrupt:
+(Ctrl+] or a click elsewhere gives the keyboard back). The workspace
+ships with `sw/programs/echo.c` in its ROM, a line editor driven by the
+interrupt: open `riscv-os` from the workspace list (it is built into the
+game), run, click the terminal and type. From the command line:
 
 ```sh
-riscv-os/sw/build.sh echo
-gatequest run riscv-os/workspace --load program/rom=riscv-os/sw/build/echo.bin \
-    --ticks 120000 --type '30000:hello\r' --text
+gatequest run riscv-os/workspace --ticks 120000 --type '30000:hello\r' --text
 ```
 
-or load `echo.bin` into the program ROM in the editor, run, click the
-terminal and type.
+Another program goes in with `--load program/rom=file.bin`, or by
+loading it into the program ROM in the editor.
 
 ## The chips
 
@@ -141,7 +141,8 @@ unknown instruction traps instead.
 ```sh
 cargo build --release -p gate_quest --features mcp --bin gatequest-mcp
 riscv-os/tests/build.sh        # the ISA tests and ours, each run on the model first
-python3 riscv-os/gen/build.py  # the workspace: generate, apply, run every stored test, save
+riscv-os/sw/build.sh           # the programs (echo), with clang and ld.lld
+python3 riscv-os/gen/build.py  # the workspace: generate, apply, echo in the ROM, run every stored test, save
 riscv-os/tests/run.sh          # the suites on the saved workspace
 ```
 

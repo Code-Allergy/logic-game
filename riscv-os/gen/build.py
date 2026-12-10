@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the `riscv-os` workspace from its generators, test it, save it.
 
-    python3 riscv-os/gen/build.py [--no-save]
+    python3 riscv-os/gen/build.py [--rom FILE | --rom none] [--no-save]
 
 As riscv/gen/build.py does for `riscv`:
 
@@ -10,8 +10,12 @@ As riscv/gen/build.py does for `riscv`:
 2. starts the gatequest MCP server (riscv/gen/mcp.py says which binary) on
    a data folder of its own, riscv-os/build/data (emptied on every run),
    makes a new workspace `riscv-os` there and applies them;
-3. runs every stored test;
-4. saves, copies the saved file to riscv-os/workspace/manifest.json and
+3. puts a program in the ROM: `--rom`, by default the echo program
+   (riscv-os/sw/build/echo.bin, from riscv-os/sw/build.sh), so the
+   workspace answers what is typed into its terminal as soon as it runs;
+   `--rom none` leaves it empty;
+4. runs every stored test;
+5. saves, copies the saved file to riscv-os/workspace/manifest.json and
    checks its layout (riscv/gen/check_layout.py).
 
 The root's tests run programs from riscv-os/tests/build/ (run
@@ -97,6 +101,10 @@ def program_test(name, irq=(), typed=(), ticks=None):
 
 def main():
     args = sys.argv[1:]
+    rom = os.path.join(SW, "echo.bin")
+    if "--rom" in args:
+        rom = args[args.index("--rom") + 1]
+        rom = None if rom == "none" else rom
     os.makedirs(BUILD, exist_ok=True)
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     for gen in ("cpu", "computer"):
@@ -115,6 +123,9 @@ def main():
         print(gq.call("workspace", action="new", name=NAME, discard=True))
         for request in ("cpu", "computer", "tests"):
             print(gq.call("edit", file=os.path.join(BUILD, request + ".json")))
+        if rom:
+            print(gq.call("edit", circuit="rom_port",
+                          ops=[{"set": [{"part": "rom", "load": {"file": os.path.abspath(rom)}}]}]))
         try:
             print(gq.call("test"))
         except mcp.ToolError as e:
