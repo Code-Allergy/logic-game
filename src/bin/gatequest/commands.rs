@@ -21,7 +21,7 @@ commands:
   run <workspace> [--circuit c] [--rom file] [--ticks N | --frames N] [--set in=v ...]
       [--off pass,..] [--screen out.png] [--audio out.wav] [--jit | --interp]
   test <workspace> [--circuit c] [--name t]
-  bench [scene ...] [--ab <other gatequest>] [--rounds N] [--tag t] [--catalog dir]
+  bench [scene ...] [--ab <other gatequest>] [--rounds N] [--tag t] [--tier quick|full] [--catalog dir]
   suite nes|gb [--filter P,..] [--workspace w] [--jit] [--jobs N]
   script <workspace> <batch.json> [--dry-run] [--save] [--out file]   (also: edit)
   info <workspace> [--circuit c]

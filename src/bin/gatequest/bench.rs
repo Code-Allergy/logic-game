@@ -213,7 +213,7 @@ fn record(series: &mut Series, r: Result<Sample, Result<String, String>>) {
 }
 
 pub fn bench(rest: &[String], json_out: bool) -> Result<Output, String> {
-    let a = args::parse(rest, &["ab", "rounds", "tag", "catalog"], &[])?;
+    let a = args::parse(rest, &["ab", "rounds", "tag", "catalog", "tier"], &[])?;
     let rounds = a.number("rounds")?.unwrap_or(5).max(1);
     let catalog = a
         .value("catalog")
@@ -222,6 +222,12 @@ pub fn bench(rest: &[String], json_out: bool) -> Result<Output, String> {
     let tags = a.list("tag");
     if !tags.is_empty() {
         scenes.retain(|s| s.tags.iter().any(|t| tags.contains(t)));
+    }
+    match a.value("tier") {
+        None | Some("full") => {}
+        // The quick tier: every scene not marked "full".
+        Some("quick") => scenes.retain(|s| s.tier.as_deref() != Some("full")),
+        Some(other) => return Err(format!("--tier is quick or full, not \"{other}\"")),
     }
     if scenes.is_empty() {
         return Err("no scenes to run".into());

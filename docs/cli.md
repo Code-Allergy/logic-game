@@ -112,7 +112,7 @@ path, and the compiled program's size.
 ### `bench`
 
 ```sh
-gatequest bench [scene ...] [--rounds N] [--tag t,..] [--catalog dir] [--ab <other gatequest>]
+gatequest bench [scene ...] [--rounds N] [--tag t,..] [--tier quick|full] [--catalog dir] [--ab <other gatequest>]
 ```
 
 Time scenes (below). The arguments are scene files, folders, or scene
@@ -201,6 +201,28 @@ Boy cartridge slots, as `--rom` finds them). Its frame is 89,342 ticks
 (NES, one tick per PPU dot) or 70,224 ticks (Game Boy, one tick per dot).
 Real time is the workspace's `tick_rate` (5,369,318 and 4,194,304 ticks/s).
 A scene using `frames` on another circuit is an error.
+
+### Extensions of the perf scenes runner
+
+The scene catalog in `perf/scenes/` is run by the perf crate's scenes
+runner (`cargo xtask perf scenes run`, `docs/performance.md` "Scenes"),
+which extends this format. `bench` reads every catalog file of it:
+
+- it applies `defaults` and `presets` (a scene's `"use": [...]`) as that
+  runner does (objects merge key by key, the scene last);
+- it runs `load` (a ROM image into a ROM part of a named circuit), a
+  `press` with no length (held to the end) or no start (from tick 0),
+  `needs` (more files an optional scene needs) and `tier` (`--tier
+  quick` leaves out the `"full"` scenes);
+- it accepts and ignores `reps`, `rep_ms` (when `measure` is given) and
+  `features`;
+- a scene using what only that runner does (`kind` other than `ticks`,
+  `gen`, `preset`, `sim`, `stim`, `halt`, `watches`, `cache`, `pack`,
+  `partitions`, `runtime` `local` or `engine`) is skipped, naming it.
+
+When the two branches have merged, the runner moves next to the
+workbench and `bench` becomes a front end to it, so that one runner
+measures every scene.
 
 ### What `bench` measures and reports
 
