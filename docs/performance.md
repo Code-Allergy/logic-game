@@ -626,13 +626,13 @@ read after it, and remat reloads. The cause was the order: a body runs
 rank by rank, every item of a rank before any of the next, which puts a
 value far from its readers.
 
-So each settle of a superstep now runs in depth-first order
-(`superstep::schedule`): from the items nothing in the settle reads, each
+So every body now runs in depth-first order (`jit/order.rs`, in its
+settle chunks and in a superstep alike): from the items nothing in the settle reads, each
 item after the items it reads, and before whatever rewrites a slot it
 reads. A guarded range moves as a whole, after what its conditions read.
 Settle items are pure (memories change only in commits), so the order
-computes the same values; `scheduled_settles_keep_every_read_after_its_write`
-checks the order on the stream, and the JIT-against-interpreter tests run
+computes the same values; `depth_first_keeps_every_read_after_its_write`
+checks the order of every body, and the JIT-against-interpreter tests run
 with it. `LOGI_JIT_SCHEDULE=0` turns it off.
 
 | | NES | Game Boy | RISC-V |
@@ -644,10 +644,13 @@ with it. `LOGI_JIT_SCHEDULE=0` turns it off.
 
 No scene of the A/B (27 JIT scenes: consoles, gallery, stress, JIT
 compile) was slower beyond noise; `stress.bus` +79%,
-`stress.regs2k.jit-noguard` +56%, `gallery.cpu16.jit` +21%. Scenes without
-a superstep (`nes.nestest.jit-nosuper`, the engine's specialized bodies in
-`nes.engine.jit-spec`) are unchanged: only the superstep's settles are
-reordered.
+`stress.regs2k.jit-noguard` +56%, `gallery.cpu16.jit` +21%. That first
+step reordered only the superstep's settles; scenes without a superstep
+were unchanged. The same order in every body's settle chunks then gave,
+against it (4 interleaved rounds of 3, M ticks/s): `nes.engine.jit-spec`
+(the threaded engine with specialized bodies, what the game runs) 10.39
+(9.85-10.54) to 11.62 (11.03-11.83), +12%; `nes.nestest.jit-nosuper` 5.20
+(4.83-5.28) to 5.74 (5.71-5.79), +10%; the other 26 scenes within noise.
 
 ### 32-bit stores: not safe
 

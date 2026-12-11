@@ -545,16 +545,17 @@ fn early_copies_never_split_a_guarded_range() {
     }
 }
 
-/// The depth-first order of a superstep's settles (`superstep::schedule`)
-/// is a valid order of each settle: the same items, every guarded range
-/// in one piece, and every slot a settle writes written before any of its
-/// items reads it (a range reads its conditions where it starts). Checked
-/// on the stream itself, for designs with guards; with mutation 7, which
-/// ignores the conditions and visits operands last to first, it must
-/// find a range before its condition.
+/// The depth-first order of a body's items (`order::depth_first`, which
+/// every settle chunk and superstep runs) is a valid order: the same
+/// items, every guarded range in one piece, and every slot the body
+/// writes written before any of its items reads it (a range reads its
+/// conditions where it starts). Checked on the order itself, for every
+/// body of designs with guards; with mutation 7, which ignores the
+/// conditions and visits operands last to first, it must find a range
+/// before its condition.
 #[cfg_attr(test, test)]
-fn scheduled_settles_keep_every_read_after_its_write() {
-    use super::superstep::{MUTATION, SItem, accesses, settle_items};
+fn depth_first_keeps_every_read_after_its_write() {
+    use super::superstep::MUTATION;
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -562,21 +563,6 @@ fn scheduled_settles_keep_every_read_after_its_write() {
         }
     }
     let _reset = Reset;
-    // A body's items in its own order.
-    let settle_items_unscheduled = |bodies: &[super::BodyRef<'_>], body: usize| {
-        super::chunks(&bodies[body])
-            .into_iter()
-            .flatten()
-            .map(|(item, seg)| {
-                let it = SItem::Settle {
-                    body: body as u32,
-                    item,
-                    offset: 0,
-                };
-                (it, seg)
-            })
-            .collect::<Vec<_>>()
-    };
     // A register that loads a short chain on itself when a condition, a
     // longer chain on the input and the state, holds.
     let mut d = Design::new("late_condition");
@@ -610,47 +596,31 @@ fn scheduled_settles_keep_every_read_after_its_write() {
         .iter()
         .flat_map(|d| [Options::default(), Options::debug()].map(|o| program(d, &o)))
         .collect();
-    // The first violation in the settles of `p`'s superstep, if any.
+    // The first violation in the order of a body of `p`, if any.
     let violation = |p: &Arc<Program>| -> Option<String> {
         let s = Sim::with_options(
             Arc::clone(p),
             SimOptions {
                 guard_min: 1,
-                superstep_ticks: 2,
                 ..SimOptions::jit()
             },
         );
-        let bodies = s.body_refs();
-        let (parts, _) = s.super_parts(&bodies).expect("a superstep");
-        for part in parts {
-            let super::Part::Settle { body, offset } = part else {
-                continue;
-            };
-            let b = &bodies[body];
-            let original = settle_items_unscheduled(&bodies, body);
-            let items = settle_items(p, &bodies, body, offset, 0);
-            let key = |x: &(SItem, u32)| match x.0 {
-                SItem::Settle { item, .. } => (format!("{item:?}"), x.1),
-                SItem::Commit { .. } => unreachable!("no commits in a settle"),
-            };
-            let mut a: Vec<_> = original.iter().map(key).collect();
-            let mut z: Vec<_> = items.iter().map(key).collect();
-            a.sort();
-            z.sort();
-            if a != z {
-                return Some(format!("body {body}: not the same items"));
+        for (k, b) in s.body_refs().iter().enumerate() {
+            let original = super::body_items(b);
+            let items = super::order::depth_first(p, b, original.clone());
+            let key = |x: &(super::Item, u32)| (format!("{:?}", x.0), x.1);
+            let mut want: Vec<_> = original.iter().map(key).collect();
+            let mut got: Vec<_> = items.iter().map(key).collect();
+            want.sort();
+            got.sort();
+            if want != got {
+                return Some(format!("body {k}: not the same items"));
             }
             let mut writer: std::collections::HashMap<u32, usize> = Default::default();
             for (j, &(it, _)) in items.iter().enumerate() {
-                accesses(
-                    p,
-                    &bodies,
-                    it,
-                    |_| {},
-                    |s| {
-                        writer.insert(s, j);
-                    },
-                );
+                it.writes(p, b, |s| {
+                    writer.insert(s, j);
+                });
             }
             let mut done = std::collections::HashSet::new();
             let mut prev = 0;
@@ -658,17 +628,17 @@ fn scheduled_settles_keep_every_read_after_its_write() {
                 let mut reads = Vec::new();
                 if seg != prev && seg != 0 {
                     if !done.insert(seg) {
-                        return Some(format!("body {body}: range {seg} in two pieces"));
+                        return Some(format!("body {k}: range {seg} in two pieces"));
                     }
                     reads.extend(b.guards[seg as usize - 1].slots());
                 }
                 prev = seg;
-                accesses(p, &bodies, it, |s| reads.push(s), |_| {});
+                it.reads(p, b, |s| reads.push(s));
                 if let Some(s) = reads
                     .into_iter()
                     .find(|s| writer.get(s).is_some_and(|&w| w > j))
                 {
-                    return Some(format!("body {body}: slot {s} read at {j}, written later"));
+                    return Some(format!("body {k}: slot {s} read at {j}, written later"));
                 }
             }
         }
@@ -944,8 +914,8 @@ pub fn all() -> Vec<(&'static str, fn())> {
             superstep_mutations_are_caught,
         ),
         (
-            "scheduled_settles_keep_every_read_after_its_write",
-            scheduled_settles_keep_every_read_after_its_write,
+            "depth_first_keeps_every_read_after_its_write",
+            depth_first_keeps_every_read_after_its_write,
         ),
         ("shift_ops_run_in_supersteps", shift_ops_run_in_supersteps),
         (
