@@ -168,6 +168,12 @@ impl Teletype {
         out
     }
 
+    /// Drop a sequence or a character cut off midway (bytes were lost):
+    /// what comes next is read as text from its start.
+    pub fn cancel(&mut self) {
+        self.parse = Parse::Text;
+    }
+
     /// Everything back to the start: blank, cursor at the top left.
     pub fn clear(&mut self) {
         *self = Self::new(self.cols, self.rows);
@@ -667,6 +673,15 @@ mod tests {
         // The parameter before the `:` still counts: 7 is inverse.
         let t = tty(b"\x1b[7;4:3mx");
         assert_eq!(t.cells()[0], b'x' | 0x80);
+    }
+
+    #[test]
+    fn a_cancelled_sequence_does_not_swallow_what_follows() {
+        let mut t = Teletype::new(20, 5);
+        t.feed(b"before\x1b]window title");
+        t.cancel();
+        t.feed(b"\r\n[...]\r\nafter");
+        assert_eq!(t.text(), "before\n[...]\nafter");
     }
 
     #[test]

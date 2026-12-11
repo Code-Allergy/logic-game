@@ -218,6 +218,31 @@ fn a_terminal_keeps_its_text_across_a_new_scale_or_size() {
     assert_eq!(shown(&mut app), want.text(), "a bigger size");
 }
 
+/// The ring overran while a title (OSC) was being read: the gap marker
+/// and what follows it still show.
+#[test]
+fn a_gap_cuts_off_an_unfinished_sequence() {
+    use crate::sim::visuals::TerminalView;
+    let ring = 1usize << kind::TERMINAL_TX_BITS;
+    let mut mem = vec![0u64; 2 * ring];
+    let mut sent = 0usize;
+    let mut send = |mem: &mut Vec<u64>, bytes: &[u8]| {
+        for &b in bytes {
+            mem[sent % ring] = u64::from(b);
+            sent += 1;
+        }
+        mem[ring] = sent as u64;
+    };
+    let mut view = TerminalView::new(&terminal(20, 4)).unwrap();
+    send(&mut mem, b"before\x1b]window title");
+    view.update(Some(&mem), 0);
+    // More than the ring holds (NULs show nothing), then "after".
+    send(&mut mem, &vec![0; ring]);
+    send(&mut mem, b"after");
+    view.update(Some(&mem), 0);
+    assert_eq!(view.tty.text(), "before\n[...]\nafter");
+}
+
 #[test]
 fn an_echo_shows_what_is_pushed_threadless() {
     echo_shows_what_is_pushed(SimRuntime::Threadless);

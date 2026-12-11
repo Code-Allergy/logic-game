@@ -220,6 +220,9 @@ impl TerminalView {
         let got = self.cursor.drain(mem, &mut bytes);
         if got.lost > 0 {
             self.lost += u64::from(got.lost);
+            // What was being read (an escape sequence, a title) lost its
+            // end with the rest: it must not swallow the marker.
+            self.tty.cancel();
             self.tty.feed(b"\r\n[...]\r\n");
         }
         self.tty.feed(&bytes);
