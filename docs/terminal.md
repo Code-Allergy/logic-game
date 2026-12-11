@@ -36,21 +36,28 @@ the circuit takes bytes. A reset clears the screen and both queues.
 ### What it understands
 
 The screen is a teletype with the part of VT100 a shell's line editor
-uses (busybox `ash`, NuttX's NSH, a program of your own):
+and a small full-screen program use (busybox `ash` and `vi`, NuttX's NSH,
+a program of your own):
 
 | Bytes | |
 |---|---|
 | printable ASCII | at the cursor, which moves right; past the last column the next character starts a new line |
-| CR, LF, BS, TAB | to column 0; down a line (scrolling at the bottom); left one column; to the next multiple of 8 |
-| `ESC [ n A`, `B`, `C`, `D` | the cursor up, down, right, left |
-| `ESC [ r ; c H` (or `f`) | the cursor to row r, column c, from 1 |
+| CR, LF, BS, TAB | to column 0; down a line (scrolling the scroll region at its bottom); left one column; to the next multiple of 8 |
+| `ESC [ n A`, `B`, `C`, `D`; `E`, `F` | the cursor up, down, right, left; to the start of a line down, up |
+| `ESC [ r ; c H` (or `f`), `ESC [ n G`, `ESC [ n d` | the cursor to row r, column c, from 1; to a column; to a row |
 | `ESC [ n J`, `ESC [ n K` | erase in the screen, in the line (0 to the end, 1 to the cursor, 2 all) |
-| `ESC [ … m` | 7 inverse, 0 and 27 plain; colours are ignored |
+| `ESC [ t ; b r` | the scroll region, rows t to b |
+| `ESC D`, `ESC M`, `ESC E`, `ESC [ n S`, `T` | index, reverse index, next line; scroll up, down |
+| `ESC [ n L`, `M`, `@`, `P`, `X` | insert, delete lines; insert, delete, erase characters |
+| `ESC [ … m` | 7 inverse, 0 and 27 plain; colours (`38;5;n`, `38;2;r;g;b`, …) are ignored |
 | `ESC [ s`, `u`; `ESC 7`, `8` | save and restore the cursor |
 | `ESC c` | reset |
 
-Other control bytes and escape sequences are ignored, and every
-character beyond ASCII shows as one `?`.
+Other control bytes and escape sequences are ignored (character sets,
+window titles and other strings are read to their end, not shown), and
+every character beyond ASCII shows as one `?`. A query (`ESC [ 6 n`, where
+is the cursor) gets no answer: a program that waits for one must not
+wait forever.
 
 ## Typing into it
 
