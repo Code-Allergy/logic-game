@@ -503,8 +503,12 @@ fn pointer_app() -> (App, Entity) {
         physical_size: UVec2::new(800, 600),
         scale_factor: 1.0,
     });
-    camera.computed.clip_from_view =
-        Mat4::orthographic_rh(-400.0, 400.0, -300.0, 300.0, -1000.0, 1000.0);
+    camera.computed.clip_from_view = {
+        use bevy::camera::CameraProjection;
+        let mut projection = OrthographicProjection::default_2d();
+        projection.update(800.0, 600.0);
+        projection.get_clip_from_view()
+    };
     app.world_mut()
         .spawn((camera, Transform::default(), GlobalTransform::default()));
     let t = echo(&mut app);
