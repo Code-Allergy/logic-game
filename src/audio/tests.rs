@@ -660,7 +660,13 @@ fn the_clipboard_asks_for_its_sounds() {
         heard(app)
     };
     assert_eq!(
-        send(&mut app, ClipboardCommand::Paste { system_text: None }),
+        send(
+            &mut app,
+            ClipboardCommand::Paste {
+                system_text: None,
+                at: None,
+            }
+        ),
         [],
         "nothing to paste"
     );
@@ -674,7 +680,13 @@ fn the_clipboard_asks_for_its_sounds() {
         [SoundId::Copy]
     );
     assert_eq!(
-        send(&mut app, ClipboardCommand::Paste { system_text: None }),
+        send(
+            &mut app,
+            ClipboardCommand::Paste {
+                system_text: None,
+                at: None,
+            }
+        ),
         [SoundId::Paste]
     );
     assert_eq!(
@@ -699,7 +711,13 @@ fn the_clipboard_asks_for_its_sounds() {
         .resource_mut::<crate::sim::ActiveCircuit>()
         .read_only = true;
     assert_eq!(
-        send(&mut app, ClipboardCommand::Paste { system_text: None }),
+        send(
+            &mut app,
+            ClipboardCommand::Paste {
+                system_text: None,
+                at: None,
+            }
+        ),
         []
     );
     assert_eq!(

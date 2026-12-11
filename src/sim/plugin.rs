@@ -114,6 +114,7 @@ impl Plugin for SimulationRuntimePlugin {
             .add_message::<MakeChip>()
             .init_resource::<crate::sim::Clipboard>()
             .add_message::<crate::sim::ClipboardCommand>()
+            .add_message::<crate::sim::ArrangeCommand>()
             .add_message::<RefreshDefinitions>()
             .add_message::<CreateGate>()
             .add_message::<CreateWire>()
@@ -154,6 +155,7 @@ impl Plugin for SimulationRuntimePlugin {
                     apply_delete_system,
                     apply_make_chip_system,
                     crate::sim::clipboard::apply_clipboard_system,
+                    crate::sim::arrange::apply_arrange_system,
                     apply_set_kind_system,
                     apply_set_input_system,
                     apply_authoring_messages_system,

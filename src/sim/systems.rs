@@ -887,7 +887,10 @@ pub fn simulation_config_ui_system(
     // (Space would also press a focused button).
     let typing = ctx.egui_wants_keyboard_input();
     let focused = ctx.memory(|m| m.focused().is_some());
-    if keys.just_pressed(KeyCode::Space) && !typing && !focused {
+    if crate::editor::shortcuts::fired(&keys, crate::editor::shortcuts::Action::RunPause)
+        && !typing
+        && !focused
+    {
         let running = bridge.is_running();
         bridge.set_running(!running);
         sfx.play(if running {
@@ -923,7 +926,9 @@ pub fn simulation_config_ui_system(
         bridge.step(1);
         sfx.play(SoundId::SimStep);
     }
-    let reset = clicked.reset || (keys.just_pressed(KeyCode::KeyR) && !typing);
+    let reset = clicked.reset
+        || (crate::editor::shortcuts::fired(&keys, crate::editor::shortcuts::Action::Reset)
+            && !typing);
     if clicked.more {
         *more_open = !*more_open;
     }
@@ -1527,7 +1532,11 @@ pub fn ui_for_selected_gate(
     mut sel: ResMut<SelectedGate>,
     library: Res<CircuitLibrary>,
     view: Res<CircuitView>,
-    keys: Res<ButtonInput<KeyCode>>,
+    // (With the pointer: the system is at the parameter limit.)
+    (keys, gesture): (
+        Res<ButtonInput<KeyCode>>,
+        crate::editor::shortcuts::PointerGesture,
+    ),
     gates: Query<SelectedGateQuery>,
     names: Query<(&GateIdentity, &GateLabel, &GateType)>,
     wires: Query<(Entity, &WireEndpoints, &WireState)>,
@@ -1556,7 +1565,9 @@ pub fn ui_for_selected_gate(
     }
 
     if !ctx.egui_wants_keyboard_input()
-        && (keys.just_pressed(KeyCode::Delete) || keys.just_pressed(KeyCode::Backspace))
+        && crate::editor::shortcuts::fired(&keys, crate::editor::shortcuts::Action::Delete)
+        // Not in the middle of a drag (it would delete what is held).
+        && !gesture.busy()
     {
         // A read-only demo refuses the delete (with a toast); the part
         // stays, and so does the selection.

@@ -303,6 +303,32 @@ impl SlotItem {
         }
     }
 
+    /// Its palette key ([`super::palette`]).
+    fn key(&self) -> String {
+        match self {
+            SlotItem::Kind(kind) => super::palette::kind_key(kind),
+            SlotItem::Saved(name) => super::palette::saved_key(name),
+            SlotItem::Demo(demo) => super::palette::demo_key(&demo.id),
+        }
+    }
+
+    /// Its name, other name and category, for the search.
+    fn search_terms(&self, tab: PartTab) -> (String, String, String) {
+        match self {
+            SlotItem::Kind(kind) => (
+                kind_title(kind).to_owned(),
+                kind.display_name().to_owned(),
+                tab.title().to_owned(),
+            ),
+            SlotItem::Saved(name) => (name.clone(), String::new(), "Chips saved".into()),
+            SlotItem::Demo(demo) => (
+                demo.title.clone(),
+                demo.id.clone(),
+                format!("Chips {}", demo.category.as_deref().unwrap_or("demos")),
+            ),
+        }
+    }
+
     fn is_armed(&self, state: &EditorState) -> bool {
         match (self, &state.selected_gate_type) {
             (SlotItem::Kind(k), Some(armed)) => k == armed,
@@ -315,6 +341,44 @@ impl SlotItem {
             _ => false,
         }
     }
+}
+
+/// What the bar shows: the parts matching the search while it is not
+/// blank, else the open shelf's parts (those still there), else the open
+/// tab's.
+fn shown_items(state: &EditorState, pinned: &[String], recent: &[String]) -> Vec<SlotItem> {
+    let query = state.part_search.trim();
+    let shelf = match state.part_shelf {
+        _ if !query.is_empty() => None,
+        Some(super::palette::PartShelf::Pinned) => Some(pinned),
+        Some(super::palette::PartShelf::Recent) => Some(recent),
+        None => return slot_items(state.part_tab, state),
+    };
+    let all: Vec<(SlotItem, PartTab)> = PartTab::ALL
+        .into_iter()
+        .flat_map(|tab| slot_items(tab, state).into_iter().map(move |i| (i, tab)))
+        .collect();
+    if let Some(keys) = shelf {
+        return keys
+            .iter()
+            .filter_map(|key| all.iter().find(|(i, _)| i.key() == *key))
+            .map(|(i, _)| i.clone())
+            .collect();
+    }
+    let terms: Vec<(String, String, String)> =
+        all.iter().map(|(i, tab)| i.search_terms(*tab)).collect();
+    let parts: Vec<super::palette::Searchable> = terms
+        .iter()
+        .map(|(name, alias, category)| super::palette::Searchable {
+            name,
+            alias,
+            category,
+        })
+        .collect();
+    super::palette::search(query, &parts)
+        .into_iter()
+        .map(|i| all[i].0.clone())
+        .collect()
 }
 
 /// The slots of a tab: its primitives, or saved workspaces, then demos,
@@ -614,6 +678,20 @@ fn resolve_slot(
     }
 }
 
+/// The first slot a challenge does not refuse (what `Enter` in the search
+/// box takes: a refused part ranked first does not hide an allowed one).
+fn first_allowed(refused: &[Option<String>]) -> Option<usize> {
+    refused.iter().position(Option::is_none)
+}
+
+/// Put `key` first on the Recent shelf, touching the settings (and so
+/// saving them) only when that changes them.
+fn note_used(settings: &mut ResMut<crate::settings::Settings>, key: &str) {
+    if settings.recent_parts.first().map(String::as_str) != Some(key) {
+        settings.note_part_used(key);
+    }
+}
+
 /// A pulsing marigold ring around `rect`: what the lesson points at.
 fn pulse(ui: &Ui, palette: &Palette, rect: egui::Rect) {
     let t = ui.input(|i| i.time) as f32;
@@ -645,7 +723,9 @@ pub fn parts_bar_system(
     challenge: Res<super::challenge::ActiveChallenge>,
     mut sfx: crate::audio::Sfx,
     lesson: Option<Res<super::challenge::PartsHint>>,
+    mut settings: Option<ResMut<crate::settings::Settings>>,
 ) -> Result {
+    use super::palette::PartShelf;
     if game_state.get() != &GameState::Simulating {
         state.dragging_part = None;
         return Ok(());
@@ -656,7 +736,11 @@ pub fn parts_bar_system(
     }
     let palette = theme.palette;
     let layout = hud_layout(ctx);
-    let items = slot_items(state.part_tab, &state);
+    let (pinned, recent) = settings.as_deref().map_or_else(Default::default, |s| {
+        (s.pinned_parts.clone(), s.recent_parts.clone())
+    });
+    let items = shown_items(&state, &pinned, &recent);
+    let searching = !state.part_search.trim().is_empty();
     // While a challenge is open, parts outside its rules are greyed out.
     let open_challenge = challenge.challenge();
     let refused: Vec<Option<String>> = items
@@ -676,19 +760,69 @@ pub fn parts_bar_system(
     let mut activate: Option<usize> = None;
     let mut drag: Option<usize> = None;
     let mut tab = state.part_tab;
+    let mut shelf = state.part_shelf;
+    let mut search = state.part_search.clone();
     let mut width = state.palette_width;
     let mut toggle_wire = false;
+    let mut place_first = false;
+    let mut focus_search = std::mem::take(&mut state.part_search_focus);
+    let mut pin: Option<String> = None;
     fixed_card(ctx, "hud_parts", layout.parts_rect(), &palette, 12, |ui| {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 10.0);
         ui.horizontal(|ui| {
-            for t in PartTab::ALL {
-                let response = chip(ui, &palette, t.title(), t == tab);
-                // The lesson points at the tab to open.
-                if t != tab && lesson.as_ref().is_some_and(|h| h.tab == Some(t)) {
-                    pulse(ui, &palette, response.rect);
+            // The finder (search box, Pinned, Recent) takes the tabs'
+            // place while it is open.
+            if shelf.is_none() {
+                for t in PartTab::ALL {
+                    let response = chip(ui, &palette, t.title(), t == tab);
+                    // The lesson points at the tab to open.
+                    if tab_pulse(lesson.as_ref().and_then(|h| h.tab), tab, false)
+                        == Some(TabPulse::Tab(t))
+                    {
+                        pulse(ui, &palette, response.rect);
+                    }
+                    if response.clicked() {
+                        tab = t;
+                    }
                 }
-                if response.clicked() {
-                    tab = t;
+                if chip(ui, &palette, "Find", false)
+                    .on_hover_text("Search the parts, or pick a pinned or recent one (/)")
+                    .clicked()
+                {
+                    shelf = Some(PartShelf::Recent);
+                    focus_search = true;
+                }
+            } else {
+                let field = egui::TextEdit::singleline(&mut search)
+                    .hint_text("Find a part")
+                    .desired_width(if layout.compact { 150.0 } else { 220.0 });
+                let response = ui
+                    .add(field)
+                    .on_hover_text("By name or category; Enter takes the first part found");
+                if focus_search {
+                    response.request_focus();
+                    focus_search = false;
+                }
+                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    place_first = true;
+                }
+                for s in PartShelf::ALL {
+                    let on = shelf == Some(s) && !searching;
+                    if chip(ui, &palette, s.title(), on).clicked() {
+                        shelf = Some(s);
+                        search.clear();
+                    }
+                }
+                let back = chip(ui, &palette, "Tabs", false);
+                // The lesson's tab is behind this chip.
+                if tab_pulse(lesson.as_ref().and_then(|h| h.tab), tab, true)
+                    == Some(TabPulse::BackToTabs)
+                {
+                    pulse(ui, &palette, back.rect);
+                }
+                if back.on_hover_text("Back to the part families").clicked() {
+                    shelf = None;
+                    search.clear();
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -698,7 +832,7 @@ pub fn parts_bar_system(
                         .suffix(" bit"),
                 )
                 .on_hover_text("Width of the parts you place");
-                if !layout.compact {
+                if !layout.compact && shelf.is_none() {
                     ui.label(
                         egui::RichText::new(if active.read_only {
                             "read-only demo"
@@ -737,6 +871,29 @@ pub fn parts_bar_system(
                                 item.hover(),
                                 refused[i].as_deref().unwrap_or_default()
                             ));
+                        // Right-click pins or unpins; a dot marks the
+                        // pinned ones.
+                        let key = item.key();
+                        let pinned_now = pinned.contains(&key);
+                        if pinned_now {
+                            let r = response.rect;
+                            ui.painter().circle_filled(
+                                r.right_top() + egui::vec2(-7.0, 7.0),
+                                3.5,
+                                egui_color(palette.on),
+                            );
+                        }
+                        response.context_menu(|ui| {
+                            let text = if pinned_now {
+                                "Unpin"
+                            } else {
+                                "Pin to the Pinned shelf"
+                            };
+                            if ui.button(text).clicked() {
+                                pin = Some(key.clone());
+                                ui.close();
+                            }
+                        });
                         // The lesson points at the part to place.
                         if let SlotItem::Kind(kind) = item
                             && lesson.as_ref().is_some_and(|h| h.points_at(kind))
@@ -750,7 +907,14 @@ pub fn parts_bar_system(
                         }
                     }
                     if items.is_empty() {
-                        ui.label("No chips yet: save a workspace to use it here.");
+                        let query = search.trim();
+                        ui.label(match shelf {
+                            _ if !query.is_empty() => {
+                                format!("No part matches \"{query}\".")
+                            }
+                            Some(s) => s.empty_text().to_owned(),
+                            None => "No chips yet: save a workspace to use it here.".into(),
+                        });
                     }
                 });
             };
@@ -785,6 +949,23 @@ pub fn parts_bar_system(
     if tab != state.part_tab {
         state.part_tab = tab;
     }
+    if shelf != state.part_shelf {
+        state.part_shelf = shelf;
+    }
+    if search != state.part_search {
+        state.part_search = search;
+    }
+    if focus_search {
+        // Not drawn this frame (the card was not shown): next frame.
+        state.part_search_focus = true;
+    }
+    // Enter in the search box takes the first part found.
+    if place_first && searching {
+        activate = first_allowed(&refused).or(activate);
+    }
+    if let (Some(key), Some(settings)) = (pin, settings.as_mut()) {
+        settings.toggle_pinned_part(&key);
+    }
     if width != state.palette_width {
         state.palette_width = width;
     }
@@ -814,11 +995,17 @@ pub fn parts_bar_system(
             state.selected_gate_type = None;
         } else if let Some((kind, label)) = resolve_slot(item, &mut register, &mut status) {
             state.arm(kind, label);
+            if let Some(settings) = settings.as_mut() {
+                note_used(settings, &item.key());
+            }
         }
     }
     if let Some(i) = drag
         && let Some(pick) = resolve_slot(&items[i], &mut register, &mut status)
     {
+        if let Some(settings) = settings.as_mut() {
+            note_used(settings, &items[i].key());
+        }
         state.dragging_part = Some(pick);
         sfx.play(crate::audio::SoundId::PartPickup);
     }
@@ -1493,12 +1680,47 @@ pub fn escape(state: &mut EditorState, selected: &mut SelectedGate) {
     }
 }
 
+/// What `Esc` does, first thing first: it shuts the cheat sheet, else
+/// closes the parts bar's finder (back to the tabs, the search cleared),
+/// else (not during a wire drag, which the canvas pointer drops) what
+/// [`escape`] does.
+pub fn escape_key(state: &mut EditorState, selected: &mut SelectedGate, wiring: bool) {
+    if state.shortcuts_open {
+        state.shortcuts_open = false;
+    } else if state.part_shelf.is_some() {
+        state.part_shelf = None;
+        state.part_search.clear();
+    } else if !wiring {
+        escape(state, selected);
+    }
+}
+
+/// Where the lesson's pulse goes in the parts bar's header: on the tab it
+/// points at (unless that tab is open), or, while the finder hides the
+/// tabs, on the finder's Tabs chip that leads back to them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabPulse {
+    Tab(PartTab),
+    BackToTabs,
+}
+
+pub fn tab_pulse(hint: Option<PartTab>, open: PartTab, finder_open: bool) -> Option<TabPulse> {
+    let tab = hint?;
+    if finder_open {
+        Some(TabPulse::BackToTabs)
+    } else {
+        (tab != open).then_some(TabPulse::Tab(tab))
+    }
+}
+
 /// `Esc` drops the armed part, the wire tool and the Library drawer, or
 /// with none of those clears the selection (see [`escape`]); during a
 /// wire drag it only drops the wire; `W`
-/// toggles the wire tool; `F` fits the view. Ignored while a text field
-/// has the keyboard. (`1`–`9` are handled by the parts bar, `T` by the
-/// theme, `Delete` by the inspector.)
+/// toggles the wire tool; `F` fits the view; `?` or `F1` opens or shuts
+/// the cheat sheet (`Esc` shuts it first). Ignored while a text field has
+/// the keyboard. (`1`–`9` are handled by the parts bar, `T` by the theme,
+/// `Delete` by the inspector, the arrows and `E`, `H`, `V` by
+/// [`super::shortcuts::arrange_keys_system`].)
 pub fn editor_keys_system(
     mut contexts: EguiContexts,
     keys: Res<ButtonInput<KeyCode>>,
@@ -1521,19 +1743,29 @@ pub fn editor_keys_system(
     // `Esc` during a wire drag drops the wire (the canvas pointer sees to
     // it) and nothing else.
     let wiring = canvas.is_some_and(|c| c.wiring());
-    if keys.just_pressed(KeyCode::Escape) && !wiring {
+    use super::shortcuts::{Action, fired};
+    if fired(&keys, Action::Shortcuts) {
+        state.shortcuts_open = !state.shortcuts_open;
+    }
+    if fired(&keys, Action::Escape) {
         let mut next = selected.as_deref().copied().unwrap_or_default();
-        escape(&mut state, &mut next);
+        escape_key(&mut state, &mut next, wiring);
         if let Some(selected) = selected.as_mut() {
             selected.set_if_neq(next);
         }
     }
-    if keys.just_pressed(KeyCode::KeyW) {
+    if fired(&keys, Action::FindPart) {
+        if state.part_shelf.is_none() {
+            state.part_shelf = Some(super::palette::PartShelf::Recent);
+        }
+        state.part_search_focus = true;
+    }
+    if fired(&keys, Action::WireTool) {
         state.connection_mode = !state.connection_mode;
         state.selected_gate_type = None;
         state.clear_connection();
     }
-    if keys.just_pressed(KeyCode::KeyF) {
+    if fired(&keys, Action::Fit) {
         fit.write(FitView);
     }
     Ok(())
@@ -1542,6 +1774,61 @@ pub fn editor_keys_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn keys_of(items: &[SlotItem]) -> Vec<String> {
+        items.iter().map(SlotItem::key).collect()
+    }
+
+    /// The search box, the Pinned and Recent shelves and the tabs decide
+    /// what the bar shows (`super::super::palette`).
+    #[test]
+    fn the_bar_shows_the_search_the_shelf_or_the_tab() {
+        let mut state = EditorState::default();
+        let logic = keys_of(&shown_items(&state, &[], &[]));
+        assert_eq!(logic, keys_of(&slot_items(PartTab::Logic, &state)));
+
+        // A search looks through every tab, the chips too.
+        state.part_search = "nand".into();
+        let found = keys_of(&shown_items(&state, &[], &[]));
+        assert_eq!(found[0], "kind:NAND");
+        state.part_search = "regsiter".into();
+        assert_eq!(keys_of(&shown_items(&state, &[], &[]))[0], "kind:REGISTER");
+        state.part_search = "memory".into();
+        let memory = keys_of(&shown_items(&state, &[], &[]));
+        assert!(memory.iter().any(|k| k == "kind:RAM"), "by category");
+        let counter = demos::catalog().unwrap().demos[0].id.clone();
+        state.part_search = demos::catalog().unwrap().demos[0].title.clone();
+        assert!(
+            keys_of(&shown_items(&state, &[], &[])).contains(&format!("demo:{counter}")),
+            "a demo, by its title"
+        );
+
+        // A shelf: its parts in its order, gone ones skipped; a search
+        // wins over it.
+        state.part_search.clear();
+        state.part_shelf = Some(super::super::palette::PartShelf::Pinned);
+        let pinned = [
+            "kind:XOR".to_string(),
+            "saved:no such workspace".into(),
+            format!("demo:{counter}"),
+            "kind:AND".into(),
+        ];
+        assert_eq!(
+            keys_of(&shown_items(&state, &pinned, &[])),
+            [
+                "kind:XOR".to_string(),
+                format!("demo:{counter}"),
+                "kind:AND".into()
+            ]
+        );
+        state.part_shelf = Some(super::super::palette::PartShelf::Recent);
+        assert_eq!(
+            keys_of(&shown_items(&state, &pinned, &["kind:NOT".into()])),
+            ["kind:NOT"]
+        );
+        state.part_search = "xor".into();
+        assert_eq!(keys_of(&shown_items(&state, &pinned, &[]))[0], "kind:XOR");
+    }
 
     fn close(a: Vec2, b: Vec2) -> bool {
         (a - b).length() < 1e-3
@@ -1759,6 +2046,72 @@ mod tests {
         assert_eq!(selected.0, Some(gate));
         escape(&mut state, &mut selected);
         assert_eq!(selected.0, None);
+    }
+
+    #[test]
+    fn escape_shuts_the_cheat_sheet_then_the_finder_then_the_rest() {
+        use super::super::palette::PartShelf;
+        let gate = World::new().spawn_empty().id();
+        let mut selected = SelectedGate(Some(gate));
+        let mut state = EditorState {
+            shortcuts_open: true,
+            part_shelf: Some(PartShelf::Pinned),
+            part_search: "reg".into(),
+            ..Default::default()
+        };
+        state.arm(GateKind::Not { w: 1 }, None);
+        escape_key(&mut state, &mut selected, false);
+        assert!(!state.shortcuts_open);
+        assert_eq!(
+            state.part_shelf,
+            Some(PartShelf::Pinned),
+            "one thing at a time"
+        );
+        escape_key(&mut state, &mut selected, false);
+        assert_eq!(state.part_shelf, None, "the finder closes");
+        assert!(state.part_search.is_empty(), "and its search is cleared");
+        assert!(state.selected_gate_type.is_some(), "before anything else");
+        assert_eq!(selected.0, Some(gate));
+        // During a wire drag the finder still closes, nothing else.
+        state.part_shelf = Some(PartShelf::Recent);
+        escape_key(&mut state, &mut selected, true);
+        assert_eq!(state.part_shelf, None);
+        escape_key(&mut state, &mut selected, true);
+        assert!(state.selected_gate_type.is_some());
+        escape_key(&mut state, &mut selected, false);
+        assert!(state.selected_gate_type.is_none());
+        escape_key(&mut state, &mut selected, false);
+        assert_eq!(selected.0, None);
+    }
+
+    /// "AND from NAND": a search for "and" ranks the refused AND first;
+    /// `Enter` takes the allowed NAND.
+    #[test]
+    fn enter_takes_the_first_allowed_result() {
+        let no = Some("Not in this challenge".to_string());
+        assert_eq!(first_allowed(&[no.clone(), None, None]), Some(1));
+        assert_eq!(first_allowed(&[None, no.clone()]), Some(0));
+        assert_eq!(first_allowed(&[no.clone(), no]), None);
+        assert_eq!(first_allowed(&[]), None);
+    }
+
+    #[test]
+    fn the_lesson_pulse_finds_its_tab_behind_the_finder() {
+        let (memory, logic) = (PartTab::Memory, PartTab::Logic);
+        assert_eq!(
+            tab_pulse(Some(memory), logic, false),
+            Some(TabPulse::Tab(memory))
+        );
+        assert_eq!(tab_pulse(Some(memory), memory, false), None, "already open");
+        assert_eq!(
+            tab_pulse(Some(memory), logic, true),
+            Some(TabPulse::BackToTabs)
+        );
+        assert_eq!(
+            tab_pulse(Some(memory), memory, true),
+            Some(TabPulse::BackToTabs)
+        );
+        assert_eq!(tab_pulse(None, logic, true), None);
     }
 
     #[test]

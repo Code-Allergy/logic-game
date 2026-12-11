@@ -56,20 +56,26 @@ below 1600 x 900):
 | Top right | Build status: built and part count, or the loop/build error (click for details). |
 | Right | Inspector of the selected part: label, width, parameters, live values (Q/D/EN for a register), input drive, readout format, Watch, Open inside, Delete, wires. |
 | Bottom left | Minimap (click or drag to move the view) and zoom; the percentage fits the circuit. |
-| Bottom centre | Parts bar: Logic, Memory, In & out, Routing, Arithmetic and Chips (saved workspaces, demos and gallery items as cells); the width of new parts; the wire tool. |
+| Bottom centre | Parts bar: Logic, Memory, In & out, Routing, Arithmetic and Chips (saved workspaces, demos and gallery items as cells); Find (or `/`): search every part by name or category (a typo is forgiven; `Enter` takes the first), the parts you pinned (right-click a part to pin or unpin it) and the ones you placed recently, both kept with the settings; the width of new parts; the wire tool. |
 | Bottom right | Signals: live values of watched parts, inputs, clocks, registers and outputs. |
 
 Keys (ignored while a text field has focus): `1`–`9` arm a part from the
 open tab (then click the canvas, or drag a slot onto it), `Esc` drops it
 (or the wire tool, or closes the Library; with nothing to drop it clears
 the selection), `Space` run or pause, `W` wire tool, `F` fit, `R` reset to
-tick 0, arrow keys pan, `Delete` deletes the selected part (or parts),
+tick 0, arrow keys pan (with parts selected they nudge them one grid
+step, five with `Shift`; held, they repeat, and the whole hold is one
+undo step), `E` and `Shift+E` rotate the arrangement of
+the selected parts a quarter turn, `H` and `V` flip it left to right or
+top to bottom (the parts keep their own orientation; the wires follow),
+`Delete` deletes the selected part (or parts),
 `Ctrl+G` makes a chip of the selected parts, `Ctrl+C` copies them,
-`Ctrl+X` cuts them, `Ctrl+V` pastes (one step down and right of where they
-were copied, selected so they can be dragged; again and again it
-cascades), `Ctrl+D` duplicates them, `T` day or night, `Ctrl+S`
+`Ctrl+X` cuts them, `Ctrl+V` pastes (at the pointer, or with the
+pointer off the canvas one step down and right of where they were
+copied; selected so they can be dragged; again and again at one place
+it cascades), `Ctrl+D` duplicates them, `T` day or night, `Ctrl+S`
 saves, `Ctrl+Z` undoes, `Ctrl+Shift+Z` or `Ctrl+Y` redoes (`Cmd` on
-macOS). Mouse: left-click selects (on empty canvas: deselects) and flips
+macOS), `?` or `F1` shows all of these on a cheat sheet. Mouse: left-click selects (on empty canvas: deselects) and flips
 a 1-bit input (also in a read-only demo; a wider input is set in the
 inspector), `Shift`+click adds a part to the selection or takes it out,
 `Shift`+drag on empty canvas selects the parts in a box, left- or

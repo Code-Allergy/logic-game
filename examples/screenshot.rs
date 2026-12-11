@@ -8,6 +8,9 @@
 //! cargo run --example screenshot -- traffic_light out.png --ticks 40 --zoom 0.8
 //! cargo run --example screenshot -- counter out.png --size 1280x720 --select Count
 //! cargo run --example screenshot -- counter out.png --library   # Library drawer open
+//! cargo run --example screenshot -- counter out.png --shortcuts # the shortcut cheat sheet
+//! cargo run --example screenshot -- empty out.png --search reg     # parts found
+//! cargo run --example screenshot -- empty out.png --pin kind:AND,kind:RAM --shelf pinned
 //! cargo run --example screenshot -- - map.png --map --opened gates,universal,register
 //! cargo run --example screenshot -- cpu out.png --definition alu8   # a definition
 //! cargo run --example screenshot -- path/to/file.json out.png       # any version 6 file
@@ -119,6 +122,12 @@ struct Shot {
     at: Option<String>,
     select: Option<String>,
     library: bool,
+    /// `--shortcuts`: the shortcut cheat sheet is open.
+    shortcuts: bool,
+    /// `--search TEXT`: typed in the parts bar's search box.
+    search: Option<String>,
+    /// `--shelf pinned|recent`: the parts bar's shelf.
+    shelf: Option<gate_quest::editor::palette::PartShelf>,
     set: Vec<(String, u64)>,
     tab: Option<PartTab>,
     map: bool,
@@ -234,6 +243,8 @@ fn main() {
     let out = PathBuf::from(args.next().unwrap_or_else(|| "screenshot.png".into()));
     let (mut night, mut ticks, mut zoom, mut at) = (false, 12, None, None);
     let (mut size, mut select, mut library) = ((1600, 1000), None, false);
+    let mut shortcuts = false;
+    let (mut search, mut shelf) = (None, None);
     let mut set = Vec::new();
     let mut tab = None;
     let (mut map, mut opened, mut level) = (false, String::new(), None);
@@ -255,6 +266,21 @@ fn main() {
             "--opened" => opened = args.next().unwrap_or_default(),
             "--level" => level = args.next().and_then(|l| l.parse().ok()),
             "--library" => library = true,
+            "--shortcuts" => shortcuts = true,
+            "--search" => search = args.next(),
+            "--shelf" => {
+                use gate_quest::editor::palette::PartShelf;
+                let name = args.next().unwrap_or_default().to_lowercase();
+                shelf = PartShelf::ALL
+                    .into_iter()
+                    .find(|s| s.title().to_lowercase() == name);
+            }
+            "--pin" => {
+                for key in args.next().unwrap_or_default().split(',') {
+                    settings.toggle_pinned_part(key);
+                    settings.note_part_used(key);
+                }
+            }
             "--editable" => editable = true,
             "--confirm" => confirm = true,
             "--browser" => browser = true,
@@ -388,6 +414,9 @@ fn main() {
             at,
             select,
             library,
+            shortcuts,
+            search,
+            shelf,
             set,
             tab,
             map,
@@ -575,6 +604,7 @@ fn drive(
                 selected.0 = Some(found.expect("a part with that label").0);
             }
             editor.library_open = shot.library;
+            editor.shortcuts_open = shot.shortcuts;
             editor.browse_requested = shot.browser;
             if shot.confirm {
                 editor.pending_open = Some(PendingOpen {
@@ -586,6 +616,10 @@ fn drive(
             if let Some(tab) = shot.tab {
                 editor.part_tab = tab;
             }
+            if let Some(text) = &shot.search {
+                editor.part_search.clone_from(text);
+            }
+            editor.part_shelf = shot.shelf;
             if let Some(name) = &shot.definition {
                 let (_, doc) = circuits
                     .iter()

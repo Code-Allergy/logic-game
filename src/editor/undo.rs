@@ -20,25 +20,12 @@ const MODIFIER: &str = if cfg!(target_os = "macos") {
 
 /// The history command for the keys pressed this frame: `Z` with `Ctrl`
 /// or `Cmd` undoes, with `Shift` too redoes, `Y` with `Ctrl` or `Cmd`
-/// redoes.
+/// redoes (the chords of [`super::shortcuts::SHORTCUTS`]).
 pub fn shortcut(keys: &ButtonInput<KeyCode>) -> Option<HistoryCommand> {
-    let modifier = keys.any_pressed([
-        KeyCode::ControlLeft,
-        KeyCode::ControlRight,
-        KeyCode::SuperLeft,
-        KeyCode::SuperRight,
-    ]);
-    if !modifier {
-        return None;
-    }
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    if keys.just_pressed(KeyCode::KeyZ) {
-        Some(if shift {
-            HistoryCommand::Redo
-        } else {
-            HistoryCommand::Undo
-        })
-    } else if keys.just_pressed(KeyCode::KeyY) {
+    use super::shortcuts::{Action, fired};
+    if fired(keys, Action::Undo) {
+        Some(HistoryCommand::Undo)
+    } else if fired(keys, Action::Redo) {
         Some(HistoryCommand::Redo)
     } else {
         None

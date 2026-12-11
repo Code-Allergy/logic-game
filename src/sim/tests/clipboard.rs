@@ -64,7 +64,13 @@ fn selection(app: &App) -> Vec<Entity> {
 }
 
 fn paste(app: &mut App) {
-    send(app, ClipboardCommand::Paste { system_text: None });
+    send(
+        app,
+        ClipboardCommand::Paste {
+            system_text: None,
+            at: None,
+        },
+    );
 }
 
 /// `A` → NOT `n` → `Y`.
@@ -219,7 +225,10 @@ fn a_read_only_demo_can_be_copied_from_but_not_changed() {
     assert_eq!(feedback(&app), None);
 
     for command in [
-        ClipboardCommand::Paste { system_text: None },
+        ClipboardCommand::Paste {
+            system_text: None,
+            at: None,
+        },
         ClipboardCommand::Cut(all.clone()),
         ClipboardCommand::Duplicate(all.clone()),
     ] {
@@ -337,6 +346,7 @@ fn copied_text_is_a_workspace_that_pastes_in_another_session() {
         &mut other,
         ClipboardCommand::Paste {
             system_text: Some(text.clone()),
+            at: None,
         },
     );
     assert_eq!(labels(&mut other), ["A", "Y", "n"]);
@@ -350,6 +360,7 @@ fn copied_text_is_a_workspace_that_pastes_in_another_session() {
         &mut other,
         ClipboardCommand::Paste {
             system_text: Some("just some words".into()),
+            at: None,
         },
     );
     assert_eq!(labels(&mut other).len(), 6);
@@ -405,6 +416,7 @@ fn malformed_clipboard_text_is_refused_safely() {
             &mut fresh,
             ClipboardCommand::Paste {
                 system_text: Some(text.clone()),
+                at: None,
             },
         );
         let message = feedback(&fresh).unwrap_or_default();
@@ -610,4 +622,64 @@ fn wires_inside_a_pasted_chip_follow_the_ports_of_the_kept_version_of_its_chips(
         .map(|&v| eval(&mut app, &[("X", v)], &["Z"])[0])
         .collect();
     assert_eq!(pasted, original, "it simulates as the copy did");
+}
+
+/// From the keyboard with the pointer on the canvas, the copy lands at the
+/// pointer (on the grid), and pasting again there cascades.
+#[test]
+fn a_paste_lands_at_the_pointer() {
+    let mut app = clip_app();
+    let (a, n, _) = not_circuit(&mut app);
+    // A at (0, 0), n at (60, 0): the middle of the copy is (30, 0).
+    let n_uuid = uuid(&app, n);
+    send(
+        &mut app,
+        crate::sim::GateMoved {
+            gate_uuid: n_uuid,
+            position: Vec2::new(60.0, 0.0),
+        },
+    );
+    send(&mut app, ClipboardCommand::Copy(vec![a, n]));
+    let pointer = Some(Vec2::new(503.0, -198.0));
+    let paste_at = |app: &mut App, at| {
+        send(
+            app,
+            ClipboardCommand::Paste {
+                system_text: None,
+                at,
+            },
+        )
+    };
+    paste_at(&mut app, pointer);
+    // The middle goes to (500, -200), the nearest grid point.
+    assert_eq!(labelled(&mut app, "A 2").2, Vec2::new(470.0, -200.0));
+    let copies: Vec<Vec2> = gates(&mut app)
+        .into_iter()
+        .filter(|g| g.2 == "n" && g.0 != n)
+        .map(|g| g.4)
+        .collect();
+    assert_eq!(
+        copies,
+        [Vec2::new(530.0, -200.0)],
+        "the copy keeps its shape"
+    );
+    let steps = app.world().resource::<UndoHistory>().undo_len();
+
+    paste_at(&mut app, pointer);
+    assert_eq!(
+        labelled(&mut app, "A 3").2,
+        Vec2::new(470.0, -200.0) + PASTE_STEP,
+        "again at the same place: one step on"
+    );
+    assert_eq!(
+        app.world().resource::<UndoHistory>().undo_len(),
+        steps + 1,
+        "a paste is one step"
+    );
+
+    paste_at(&mut app, Some(Vec2::new(-1000.0, 0.0)));
+    assert_eq!(labelled(&mut app, "A 4").2, Vec2::new(-1030.0, 0.0));
+    // Off the canvas: from where it was copied.
+    paste_at(&mut app, None);
+    assert_eq!(labelled(&mut app, "A 5").2, PASTE_STEP);
 }
