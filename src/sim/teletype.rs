@@ -2,23 +2,30 @@
 //! circuit transmits come in; a grid of characters and a cursor come out.
 //!
 //! It understands what a shell and its line editor send (busybox `ash`,
-//! NuttX's NSH, a program of our own), and ignores the rest quietly:
+//! NuttX's NSH, a program of our own) and what a small full-screen
+//! program (an editor, a curses-like library) needs, and ignores the rest
+//! quietly:
 //!
 //! | Bytes | |
 //! |---|---|
 //! | printable ASCII | at the cursor, which moves right; past the last column the next character starts a new line |
-//! | CR, LF, BS, TAB | to column 0; down a line (the screen scrolls at the bottom); left one column; to the next multiple of 8 |
+//! | CR, LF, BS, TAB | to column 0; down a line (the scroll region scrolls at its bottom); left one column; to the next multiple of 8 |
 //! | BEL, other controls | ignored |
 //! | `ESC [ n A`, `B`, `C`, `D` | the cursor up, down, right, left by n (1 if left out) |
 //! | `ESC [ r ; c H` (or `f`) | the cursor to row r, column c, from 1 (1;1 if left out) |
+//! | `ESC [ n G` (or `` ` ``), `ESC [ n d`; `ESC [ n E`, `F` | to column n, to row n; to the start of the line n down, n up |
+//! | `ESC [ t ; b r` | the scroll region: rows t to b (the whole screen if left out); the cursor goes home |
+//! | `ESC D`, `ESC M`, `ESC E`; `ESC [ n S`, `T` | down a line, up a line (scrolling the region at its edge), to the start of the next line; scroll the region up, down by n |
+//! | `ESC [ n L`, `M` | insert, delete n lines at the cursor's (within the region) |
+//! | `ESC [ n @`, `P`, `X` | insert n blanks at the cursor, delete n characters, erase n characters |
 //! | `ESC [ n J` | erase from the cursor to the end (0), from the start to the cursor (1), everything (2, 3) |
 //! | `ESC [ n K` | the same within the line |
-//! | `ESC [ … m` | 0 plain, 7 inverse, 27 not inverse; colours are ignored |
+//! | `ESC [ … m` | 0 plain, 7 inverse, 27 not inverse; colours are ignored (`38;5;n` and `38;2;r;g;b`, and the same for 48 and 58, as one; `38:2:…` with colons too) |
 //! | `ESC [ s`, `u`; `ESC 7`, `8` | save and restore the cursor (and a wrap it had pending) |
 //! | `ESC c` | everything back to the start |
 //! | `ESC ( B` and the other character sets, `ESC # 8` | ignored |
 //! | `ESC ]` (OSC: a window title, …), `ESC P`, `ESC X`, `ESC ^`, `ESC _` | ignored, to BEL or `ESC \` |
-//! | other `ESC` sequences (`ESC [ ? 25 l`, …) | ignored |
+//! | other `ESC` sequences (`ESC [ ? 25 l`, …) | ignored; so are queries (`ESC [ 6 n`, `ESC [ c`): a terminal part has no way to answer them |
 //! | a control byte inside a sequence | done at once (CR, LF, BS, …); ESC starts a new sequence, CAN and SUB cancel it |
 //! | bytes 0x80 and up | UTF-8: one `?` per character |
 //!
@@ -32,7 +39,7 @@ pub const DEFAULT_ROWS: u16 = 25;
 
 const ESC: u8 = 0x1B;
 /// The most parameters a sequence keeps (more are ignored).
-const MAX_PARAMS: usize = 8;
+const MAX_PARAMS: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Parse {
@@ -71,6 +78,10 @@ pub struct Teletype {
     /// The cursor stands past the last column: the next character wraps.
     wrap: bool,
     inverse: bool,
+    /// The scroll region (`CSI t ; b r`): its first and last rows. A line
+    /// feed on the last scrolls only these rows.
+    top: u16,
+    bottom: u16,
     /// The cursor `ESC 7` and `CSI s` saved: column, row, pending wrap.
     saved: (u16, u16, bool),
     parse: Parse,
@@ -89,6 +100,8 @@ impl Teletype {
             y: 0,
             wrap: false,
             inverse: false,
+            top: 0,
+            bottom: rows - 1,
             saved: (0, 0, false),
             parse: Parse::Text,
             fed: 0,
@@ -182,6 +195,14 @@ impl Teletype {
                 b']' | b'P' | b'X' | b'^' | b'_' => self.parse = Parse::String { esc: false },
                 0x20..=0x2F => self.parse = Parse::EscapeIntermediate,
                 b'c' => self.clear(),
+                // Index (down, scrolling), reverse index (up, scrolling),
+                // next line.
+                b'D' => self.line_feed(),
+                b'M' => self.reverse_index(),
+                b'E' => {
+                    self.x = 0;
+                    self.line_feed();
+                }
                 b'7' => self.save(),
                 b'8' => self.restore(),
                 _ => {}
@@ -299,12 +320,21 @@ impl Teletype {
         if params.is_empty() {
             self.inverse = false;
         }
-        for &v in params {
-            match v {
+        let mut k = 0;
+        while k < params.len() {
+            match params[k] {
                 0 | 27 => self.inverse = false,
                 7 => self.inverse = true,
+                // An extended colour (foreground, background, underline):
+                // `5;n` or `2;r;g;b` follow, one attribute, ignored.
+                38 | 48 | 58 => match params.get(k + 1) {
+                    Some(5) => k += 2,
+                    Some(2) => k += 4,
+                    _ => {}
+                },
                 _ => {}
             }
+            k += 1;
         }
     }
 
@@ -339,14 +369,38 @@ impl Teletype {
 
     fn line_feed(&mut self) {
         self.wrap = false;
-        if self.y + 1 < self.rows {
+        if self.y == self.bottom {
+            self.scroll_up(self.top, self.bottom, 1);
+        } else if self.y + 1 < self.rows {
             self.y += 1;
-        } else {
-            let w = usize::from(self.cols);
-            self.cells.copy_within(w.., 0);
-            let n = self.cells.len();
-            self.cells[n - w..].fill(b' ');
         }
+    }
+
+    fn reverse_index(&mut self) {
+        self.wrap = false;
+        if self.y == self.top {
+            self.scroll_down(self.top, self.bottom, 1);
+        } else {
+            self.y = self.y.saturating_sub(1);
+        }
+    }
+
+    /// Rows `top..=bottom` up by `n`; blank rows come in at the bottom.
+    fn scroll_up(&mut self, top: u16, bottom: u16, n: u16) {
+        let w = usize::from(self.cols);
+        let (t, b) = (usize::from(top), usize::from(bottom) + 1);
+        let n = usize::from(n).min(b - t);
+        self.cells.copy_within((t + n) * w..b * w, t * w);
+        self.cells[(b - n) * w..b * w].fill(b' ');
+    }
+
+    /// Rows `top..=bottom` down by `n`; blank rows come in at the top.
+    fn scroll_down(&mut self, top: u16, bottom: u16, n: u16) {
+        let w = usize::from(self.cols);
+        let (t, b) = (usize::from(top), usize::from(bottom) + 1);
+        let n = usize::from(n).min(b - t);
+        self.cells.copy_within(t * w..(b - n) * w, (t + n) * w);
+        self.cells[t * w..(t + n) * w].fill(b' ');
     }
 
     fn csi(&mut self, op: u8, params: &[u16]) {
@@ -382,7 +436,52 @@ impl Teletype {
                 self.y = (p(0, 1) - 1).min(rows - 1);
                 self.x = (p(1, 1) - 1).min(cols - 1);
             }
-            b'G' => self.x = (p(0, 1) - 1).min(cols - 1),
+            b'G' | b'`' => self.x = (p(0, 1) - 1).min(cols - 1),
+            b'E' => {
+                self.y = (self.y.saturating_add(p(0, 1))).min(rows - 1);
+                self.x = 0;
+            }
+            b'F' => {
+                self.y = self.y.saturating_sub(p(0, 1));
+                self.x = 0;
+            }
+            // The scroll region; the cursor goes home.
+            b'r' => {
+                let (top, bottom) = (p(0, 1) - 1, p(1, rows).min(rows) - 1);
+                if top < bottom {
+                    (self.top, self.bottom) = (top, bottom);
+                    (self.x, self.y) = (0, 0);
+                }
+            }
+            b'S' => self.scroll_up(self.top, self.bottom, p(0, 1)),
+            b'T' => self.scroll_down(self.top, self.bottom, p(0, 1)),
+            // Insert, delete lines at the cursor's (within the region).
+            b'L' | b'M' if (self.top..=self.bottom).contains(&self.y) => {
+                if op == b'L' {
+                    self.scroll_down(self.y, self.bottom, p(0, 1));
+                } else {
+                    self.scroll_up(self.y, self.bottom, p(0, 1));
+                }
+                self.x = 0;
+            }
+            // Insert, delete, erase characters at the cursor's.
+            b'@' | b'P' | b'X' => {
+                let w = usize::from(cols);
+                let start = usize::from(self.y) * w;
+                let (x, end) = (start + usize::from(self.x), start + w);
+                let n = usize::from(p(0, 1)).min(end - x);
+                match op {
+                    b'@' => {
+                        self.cells.copy_within(x..end - n, x + n);
+                        self.cells[x..x + n].fill(b' ');
+                    }
+                    b'P' => {
+                        self.cells.copy_within(x + n..end, x);
+                        self.cells[end - n..end].fill(b' ');
+                    }
+                    _ => self.cells[x..x + n].fill(b' '),
+                }
+            }
             b'd' => self.y = (p(0, 1) - 1).min(rows - 1),
             b'J' => {
                 let here = usize::from(self.y) * usize::from(cols) + usize::from(self.x);
@@ -547,6 +646,54 @@ mod tests {
         // The parameter before the `:` still counts: 7 is inverse.
         let t = tty(b"\x1b[7;4:3mx");
         assert_eq!(t.cells()[0], b'x' | 0x80);
+    }
+
+    #[test]
+    fn extended_colours_are_one_attribute() {
+        // 38;5;7 is a colour, not 7 (inverse) ...
+        let t = tty(b"\x1b[38;5;7mX");
+        assert_eq!(t.cells()[0], b'X');
+        // ... and 38;2;255;0;0 does not turn inverse off (0).
+        let t = tty(b"\x1b[7m\x1b[38;2;255;0;0mX\x1b[48;5;0;27mY");
+        assert_eq!(t.cells()[0], b'X' | 0x80);
+        assert_eq!(t.cells()[1], b'Y', "27 after the colour still counts");
+        // Many at once: none dropped.
+        let t = tty(b"\x1b[0;38;2;1;2;3;48;2;4;5;6;1;7mZ");
+        assert_eq!(t.cells()[0], b'Z' | 0x80);
+    }
+
+    #[test]
+    fn a_scroll_region_scrolls_only_its_rows() {
+        // 20x5: rows 2..=4 (1-based) scroll; row 1 and 5 stay.
+        let mut t = tty(b"top\x1b[5;1Hbottom\x1b[2;4r");
+        assert_eq!(t.cursor(), (0, 0), "home");
+        t.feed(b"\x1b[2;1Ha\r\nb\r\nc\r\nd");
+        assert_eq!(t.text(), "top\nb\nc\nd\nbottom");
+        // Reverse index at the region's top scrolls it down.
+        t.feed(b"\x1b[2;1H\x1bMz");
+        assert_eq!(t.text(), "top\nz\nb\nc\nbottom");
+        // Insert and delete lines at the cursor's, within the region.
+        t.feed(b"\x1b[3;1H\x1b[L");
+        assert_eq!(t.text(), "top\nz\n\nb\nbottom");
+        t.feed(b"\x1b[2M");
+        assert_eq!(t.text(), "top\nz\n\n\nbottom");
+        // A reset of the region: the whole screen.
+        t.feed(b"\x1b[r\x1b[5;1H\n");
+        assert_eq!(t.text(), "z\n\n\nbottom");
+    }
+
+    #[test]
+    fn characters_are_inserted_deleted_and_erased() {
+        let mut t = tty(b"abcdef\x1b[3G");
+        t.feed(b"\x1b[2@");
+        assert_eq!(t.row(0), "ab  cdef");
+        t.feed(b"\x1b[3P");
+        assert_eq!(t.row(0), "abdef");
+        t.feed(b"\x1b[2X");
+        assert_eq!(t.row(0), "ab  f");
+        // Next and previous line, column by `.
+        t.feed(b"\x1b[2E1\x1b[F2\x1b[5`3");
+        assert_eq!(t.text(), "ab  f\n2   3\n1");
     }
 
     #[test]
