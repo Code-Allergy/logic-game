@@ -468,6 +468,102 @@ fn a_click_on_the_interface_gives_the_keyboard_back() {
     assert_eq!(captured(&app), Some(t));
 }
 
+/// The keyboard systems as the game orders them, with the pointer read
+/// from a real window and camera (800x600, the world's origin at the
+/// middle): `canvas_cursor_system` before the keys in PreUpdate, and again
+/// in Update.
+fn pointer_app() -> (App, Entity) {
+    use crate::sim::systems::canvas_cursor_system;
+    let mut app = app();
+    app.add_plugins(bevy::input::InputPlugin)
+        .add_plugins(SimulationVisualsPlugin)
+        .init_resource::<HeldKeys>()
+        .init_resource::<KeyboardCapture>()
+        .init_resource::<CanvasCursor>()
+        .add_message::<CaptureChanged>()
+        .add_message::<bevy::window::Ime>()
+        .add_message::<KeyboardFocusLost>()
+        .add_systems(
+            PreUpdate,
+            (
+                canvas_cursor_system,
+                terminal_keys_system,
+                terminal_ime_system,
+                key_binding_system,
+            )
+                .chain()
+                .after(bevy::input::InputSystems),
+        )
+        .add_systems(Update, canvas_cursor_system);
+    let mut window = Window::default();
+    window.resolution.set(800.0, 600.0);
+    app.world_mut().spawn((window, bevy::window::PrimaryWindow));
+    let mut camera = Camera::default();
+    camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+        physical_size: UVec2::new(800, 600),
+        scale_factor: 1.0,
+    });
+    camera.computed.clip_from_view =
+        Mat4::orthographic_rh(-400.0, 400.0, -300.0, 300.0, -1000.0, 1000.0);
+    app.world_mut()
+        .spawn((camera, Transform::default(), GlobalTransform::default()));
+    let t = echo(&mut app);
+    set_input(&mut app, "Take", 1);
+    app.world_mut()
+        .resource_mut::<SimBridge>()
+        .set_running(true);
+    current(&mut app);
+    (app, t)
+}
+
+/// Move the pointer to `world` and press and release the left button,
+/// all in one frame, then let the next frame run.
+fn move_and_click(app: &mut App, world: Vec2) {
+    let mut q = app
+        .world_mut()
+        .query_filtered::<&mut Window, With<bevy::window::PrimaryWindow>>();
+    let mut window = q.single_mut(app.world_mut()).unwrap();
+    window.set_cursor_position(Some(Vec2::new(world.x + 400.0, 300.0 - world.y)));
+    let target = app.world_mut().spawn_empty().id();
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        app.world_mut()
+            .write_message(bevy::input::mouse::MouseButtonInput {
+                button: MouseButton::Left,
+                state,
+                window: target,
+            });
+        app.update();
+    }
+}
+
+/// A click hits where the pointer is in that frame, not where it was the
+/// frame before: moving onto a terminal and clicking takes the keyboard,
+/// moving off and clicking gives it back.
+#[test]
+fn a_click_hits_where_the_pointer_moved_in_that_frame() {
+    let (mut app, t) = pointer_app();
+    let at = app
+        .world()
+        .get::<Transform>(t)
+        .unwrap()
+        .translation
+        .truncate();
+    let away = at + Vec2::new(0.0, 280.0);
+    // Somewhere else for a frame first: that is where the pointer was.
+    {
+        let mut q = app
+            .world_mut()
+            .query_filtered::<&mut Window, With<bevy::window::PrimaryWindow>>();
+        let mut window = q.single_mut(app.world_mut()).unwrap();
+        window.set_cursor_position(Some(Vec2::new(away.x + 400.0, 300.0 - away.y)));
+    }
+    app.update();
+    move_and_click(&mut app, at);
+    assert_eq!(captured(&app), Some(t), "moved onto it and clicked");
+    move_and_click(&mut app, away);
+    assert_eq!(captured(&app), None, "moved off it and clicked");
+}
+
 #[test]
 fn shortcuts_are_quiet_while_captured_and_typing_is_no_edit() {
     let (mut app, t) = keyboard_app();

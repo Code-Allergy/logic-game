@@ -213,6 +213,10 @@ impl Plugin for SimulationViewPlugin {
             .add_systems(
                 PreUpdate,
                 (
+                    // The pointer where it is this frame: a click on (or
+                    // off) a terminal hits where the pointer moved to
+                    // (it is refreshed in Update too, after the camera).
+                    canvas_cursor_system,
                     crate::sim::terminal_input::terminal_keys_system,
                     crate::sim::terminal_input::terminal_ime_system,
                     crate::sim::keybind::key_binding_system,
