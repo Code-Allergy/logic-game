@@ -5,32 +5,56 @@
 #   riscv-os/nuttx/build.sh            the nsh config
 #   riscv-os/nuttx/build.sh CONFIG     another of board/configs
 #
-# Clones apache/nuttx and apache/nuttx-apps at $NUTTX_TAG into
+# Clones apache/nuttx and apache/nuttx-apps at NUTTX_TAG into
 # riscv-os/nuttx/build/ (once), configures them with the chip and board of
 # this folder, and builds. Output: riscv-os/nuttx/build/nuttx.elf, .bin (the
-# flat ROM image, from address 0) and .lst. Needs riscv64-unknown-elf-gcc
-# (with the rv32im multilib), make, kconfig-frontends, genromfs and xxd.
+# flat ROM image, from address 0) and .lst.
+#
+# The build is reproducible: with the tag and the toolchain below, the image
+# is byte for byte the one the workspace ships, whose SHA-256 is in
+# riscv-os/nuttx/nuttx.sha256 (checked at the end).
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 config="${1:-nsh}"
 : "${NUTTX_TAG:=nuttx-12.13.0}"
+CROSS=riscv64-unknown-elf-
+TOOLCHAIN="13.2.0"  # riscv64-unknown-elf-gcc (Ubuntu 24.04's gcc-riscv64-unknown-elf)
+
+missing=""
+for tool in git make "${CROSS}gcc" "${CROSS}objcopy" kconfig-conf genromfs xxd; do
+  command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+done
+if [ -n "$missing" ]; then
+  echo "build.sh: missing:$missing" >&2
+  echo "  on Ubuntu: apt-get install gcc-riscv64-unknown-elf kconfig-frontends genromfs xxd make git" >&2
+  exit 1
+fi
+version="$("${CROSS}gcc" -dumpversion)"
+[ "$version" = "$TOOLCHAIN" ] || \
+  echo "build.sh: ${CROSS}gcc is $version, not $TOOLCHAIN: the image will differ from the shipped one" >&2
+
 build="$here/build"
 mkdir -p "$build"
-for repo in nuttx nuttx-apps; do
-  dir="$build/${repo#nuttx-}"
-  [ "$repo" = nuttx ] && dir="$build/nuttx"
-  if [ ! -d "$dir" ]; then
-    git clone -q --depth 1 --branch "$NUTTX_TAG" "https://github.com/apache/$repo.git" "$dir"
-  fi
-done
+[ -d "$build/nuttx" ] || git clone -q --depth 1 --branch "$NUTTX_TAG" https://github.com/apache/nuttx.git "$build/nuttx"
+[ -d "$build/apps" ] || git clone -q --depth 1 --branch "$NUTTX_TAG" https://github.com/apache/nuttx-apps.git "$build/apps"
 cd "$build/nuttx"
 # The chip and board directories are given relative to this tree.
 [ -f .config ] && make -s distclean >/dev/null 2>&1 || true
 ./tools/configure.sh -a ../apps "$here/board/configs/$config" >/dev/null
 make -s olddefconfig >/dev/null
+# Its name, not where this checkout is (the image keeps it).
+sed -i "s|^CONFIG_BASE_DEFCONFIG=.*|CONFIG_BASE_DEFCONFIG=\"riscv-os:$config\"|" .config
 make -s -j"$(nproc)" >"$build/make.log" 2>&1 || { tail -30 "$build/make.log"; exit 1; }
 cp nuttx "$build/nuttx.elf"
-riscv64-unknown-elf-objcopy -O binary nuttx "$build/nuttx.bin"
-riscv64-unknown-elf-objdump -d nuttx >"$build/nuttx.lst"
-riscv64-unknown-elf-size nuttx
-ls -l "$build/nuttx.bin" | awk '{print "nuttx.bin: " $5 " bytes"}'
+"${CROSS}objcopy" -O binary nuttx "$build/nuttx.bin"
+"${CROSS}objdump" -d nuttx >"$build/nuttx.lst"
+"${CROSS}size" nuttx
+sum="$(sha256sum "$build/nuttx.bin" | cut -d' ' -f1)"
+echo "nuttx.bin: $(wc -c <"$build/nuttx.bin") bytes, sha256 $sum"
+if [ "$config" = nsh ] && [ -f "$here/nuttx.sha256" ]; then
+  if [ "$sum" = "$(cat "$here/nuttx.sha256")" ]; then
+    echo "the same image as the shipped one"
+  else
+    echo "build.sh: not the shipped image (riscv-os/nuttx/nuttx.sha256)" >&2
+  fi
+fi
