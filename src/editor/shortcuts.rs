@@ -654,10 +654,26 @@ impl NudgeRepeat {
     }
 }
 
+/// Whether a pointer gesture is in progress: a mouse button is down (a
+/// part or the group being dragged, a box being drawn, a wire, a pan, a
+/// part dragged from the bar) or the canvas still holds a press. The
+/// arrange keys wait for it to end: a nudge during a drag would fight the
+/// drag (the dragged part snaps back, the group's followers move twice).
+pub fn pointer_busy(
+    mouse: Option<&ButtonInput<MouseButton>>,
+    canvas: Option<&crate::sim::systems::CanvasPointer>,
+    boxed: Option<&crate::sim::multi_select::BoxSelect>,
+) -> bool {
+    mouse.is_some_and(|m| m.get_pressed().next().is_some())
+        || canvas.is_some_and(|c| c.press.is_some())
+        || boxed.is_some_and(|b| b.start.is_some())
+}
+
 /// The nudge, rotate and flip keys on the selection, with key repeat for
 /// a held arrow ([`NudgeRepeat`]); ignored while a text field or a
 /// terminal has the keyboard, and in a read-only demo (where the arrows
-/// pan).
+/// pan), while a pointer gesture is in progress ([`pointer_busy`]) and
+/// while the cheat sheet is open.
 #[allow(clippy::too_many_arguments)]
 pub fn arrange_keys_system(
     mut contexts: EguiContexts,
@@ -668,6 +684,10 @@ pub fn arrange_keys_system(
     multi: Res<MultiSelection>,
     active: Res<ActiveCircuit>,
     capture: Option<Res<crate::sim::terminal_input::KeyboardCapture>>,
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
+    canvas: Option<Res<crate::sim::systems::CanvasPointer>>,
+    boxed: Option<Res<crate::sim::multi_select::BoxSelect>>,
+    editor: Option<Res<EditorState>>,
     mut repeat: Local<NudgeRepeat>,
     mut history: ResMut<crate::sim::UndoHistory>,
     mut commands: MessageWriter<ArrangeCommand>,
@@ -675,6 +695,9 @@ pub fn arrange_keys_system(
     let quiet = game_state.get() != &GameState::Simulating
         || capture.is_some_and(|c| c.active())
         || !arrows_nudge(selected.0, active.read_only)
+        || pointer_busy(mouse.as_deref(), canvas.as_deref(), boxed.as_deref())
+        // The cheat sheet covers the canvas: no edits behind it.
+        || editor.is_some_and(|e| e.shortcuts_open)
         // (Without the interface's context nothing can be judged: quiet,
         // and the hold ends rather than sticking.)
         || !contexts
@@ -988,6 +1011,44 @@ mod tests {
         assert_eq!(r.tick(6.1, false, None), None);
         assert!(!r.holding());
         assert_eq!(r.tick(9.0, false, by), None, "no repeat without a press");
+    }
+
+    #[test]
+    fn the_keys_wait_for_a_pointer_gesture() {
+        use crate::sim::multi_select::BoxSelect;
+        use crate::sim::systems::{CanvasPointer, CanvasPress};
+        assert!(!pointer_busy(None, None, None));
+        let mut mouse = ButtonInput::<MouseButton>::default();
+        assert!(!pointer_busy(Some(&mouse), None, None));
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            mouse.press(button);
+            assert!(pointer_busy(Some(&mouse), None, None), "{button:?} held");
+            mouse.release(button);
+        }
+        let canvas = CanvasPointer {
+            press: Some(CanvasPress {
+                button: MouseButton::Left,
+                gate: None,
+                start: Vec2::ZERO,
+                offset: Vec2::ZERO,
+                dragging: true,
+                moved: true,
+                pin: None,
+                wire: false,
+                cancelled: false,
+            }),
+        };
+        assert!(pointer_busy(Some(&mouse), Some(&canvas), None), "a press");
+        assert!(!pointer_busy(
+            Some(&mouse),
+            Some(&CanvasPointer::default()),
+            None
+        ));
+        let boxed = BoxSelect {
+            start: Some(Vec2::ZERO),
+            current: Some(Vec2::ONE),
+        };
+        assert!(pointer_busy(None, None, Some(&boxed)), "a box being drawn");
     }
 
     #[test]
