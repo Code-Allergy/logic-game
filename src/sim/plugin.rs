@@ -213,10 +213,6 @@ impl Plugin for SimulationViewPlugin {
             .add_systems(
                 PreUpdate,
                 (
-                    // The pointer where it is this frame: a click on (or
-                    // off) a terminal hits where the pointer moved to
-                    // (it is refreshed in Update too, after the camera).
-                    canvas_cursor_system,
                     crate::sim::terminal_input::terminal_keys_system,
                     crate::sim::terminal_input::terminal_ime_system,
                     crate::sim::keybind::key_binding_system,
@@ -224,6 +220,14 @@ impl Plugin for SimulationViewPlugin {
                     .chain()
                     .after(bevy::input::InputSystems)
                     .run_if(resource_exists::<ButtonInput<KeyCode>>),
+            )
+            // A click takes or gives back a terminal's keyboard where both
+            // the pointer (Update) and the interface's answer to "is it over
+            // a panel" (its pass, in PostUpdate) are this frame's.
+            .add_systems(
+                PostUpdate,
+                crate::sim::terminal_input::terminal_click_system
+                    .after(bevy_egui::EguiPostUpdateSet::EndPass),
             )
             .add_systems(Startup, pause_bridge_system)
             .add_systems(

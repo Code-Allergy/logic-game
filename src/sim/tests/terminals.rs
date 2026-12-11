@@ -264,7 +264,8 @@ use crate::sim::history::UndoHistory;
 use crate::sim::keybind::{HeldKeys, key_binding_system};
 use crate::sim::systems::CanvasCursor;
 use crate::sim::terminal_input::{
-    CaptureChanged, KeyboardCapture, terminal_ime_system, terminal_keys_system,
+    CaptureChanged, KeyboardCapture, terminal_click_system, terminal_ime_system,
+    terminal_keys_system,
 };
 
 /// The echo, with the keyboard systems as the game has them, running.
@@ -287,7 +288,8 @@ fn keyboard_app() -> (App, Entity) {
             )
                 .chain()
                 .after(bevy::input::InputSystems),
-        );
+        )
+        .add_systems(PostUpdate, terminal_click_system);
     app.world_mut()
         .spawn((Window::default(), bevy::window::PrimaryWindow));
     let t = echo(&mut app);
@@ -470,10 +472,14 @@ fn a_click_on_the_interface_gives_the_keyboard_back() {
 
 /// The keyboard systems as the game orders them, with the pointer read
 /// from a real window and camera (800x600, the world's origin at the
-/// middle): `canvas_cursor_system` before the keys in PreUpdate, and again
-/// in Update.
+/// middle) in Update, and an interface whose panel covers the screen's
+/// left quarter, judged in PostUpdate as the interface's pass is, before
+/// the click is.
 fn pointer_app() -> (App, Entity) {
     use crate::sim::systems::canvas_cursor_system;
+    fn panel_system(cursor: Res<CanvasCursor>, mut ui: ResMut<crate::UiPointerState>) {
+        ui.over_egui = cursor.screen.is_some_and(|p| p.x < PANEL_RIGHT);
+    }
     let mut app = app();
     app.add_plugins(bevy::input::InputPlugin)
         .add_plugins(SimulationVisualsPlugin)
@@ -486,7 +492,6 @@ fn pointer_app() -> (App, Entity) {
         .add_systems(
             PreUpdate,
             (
-                canvas_cursor_system,
                 terminal_keys_system,
                 terminal_ime_system,
                 key_binding_system,
@@ -494,7 +499,9 @@ fn pointer_app() -> (App, Entity) {
                 .chain()
                 .after(bevy::input::InputSystems),
         )
-        .add_systems(Update, canvas_cursor_system);
+        .init_resource::<crate::UiPointerState>()
+        .add_systems(Update, canvas_cursor_system)
+        .add_systems(PostUpdate, (panel_system, terminal_click_system).chain());
     let mut window = Window::default();
     window.resolution.set(800.0, 600.0);
     app.world_mut().spawn((window, bevy::window::PrimaryWindow));
@@ -519,6 +526,9 @@ fn pointer_app() -> (App, Entity) {
     current(&mut app);
     (app, t)
 }
+
+/// The right edge of [`pointer_app`]'s panel, in screen pixels.
+const PANEL_RIGHT: f32 = 200.0;
 
 /// Move the pointer to `world` and press and release the left button,
 /// all in one frame, then let the next frame run.
@@ -566,6 +576,50 @@ fn a_click_hits_where_the_pointer_moved_in_that_frame() {
     assert_eq!(captured(&app), Some(t), "moved onto it and clicked");
     move_and_click(&mut app, away);
     assert_eq!(captured(&app), None, "moved off it and clicked");
+}
+
+/// The same across a panel's edge: a click as the pointer comes off the
+/// panel onto a terminal takes the keyboard; one as it goes onto the panel
+/// gives it back, and one through the panel never takes it, even with a
+/// terminal under it.
+#[test]
+fn a_click_across_a_panel_edge_is_judged_where_the_pointer_is() {
+    let (mut app, t) = pointer_app();
+    // The terminal just right of the panel's edge, at the middle.
+    let edge = PANEL_RIGHT - 400.0;
+    let width = GateKind::Terminal {
+        cols: 20,
+        rows: 4,
+        scale: 1,
+    }
+    .size()
+    .x;
+    let at = Vec2::new(edge + width / 2.0 + 2.0, 0.0);
+    app.world_mut().get_mut::<Transform>(t).unwrap().translation = at.extend(0.0);
+    app.update();
+    let on_panel = Vec2::new(edge - 50.0, 0.0);
+    let set = |app: &mut App, world: Vec2| {
+        let mut q = app
+            .world_mut()
+            .query_filtered::<&mut Window, With<bevy::window::PrimaryWindow>>();
+        let mut window = q.single_mut(app.world_mut()).unwrap();
+        window.set_cursor_position(Some(Vec2::new(world.x + 400.0, 300.0 - world.y)));
+    };
+    // Over the panel for a frame, then off it onto the terminal and click.
+    set(&mut app, on_panel);
+    app.update();
+    move_and_click(&mut app, at);
+    assert_eq!(captured(&app), Some(t), "came off the panel and clicked");
+    // Back onto the panel and click: released.
+    move_and_click(&mut app, on_panel);
+    assert_eq!(captured(&app), None, "went onto the panel and clicked");
+    // The terminal under the panel now: a click there never takes it.
+    app.world_mut().get_mut::<Transform>(t).unwrap().translation = on_panel.extend(0.0);
+    app.update();
+    set(&mut app, Vec2::new(edge + 100.0, 0.0));
+    app.update();
+    move_and_click(&mut app, on_panel);
+    assert_eq!(captured(&app), None, "a panel over it");
 }
 
 /// A terminal parked away (a chip's view is open over the root) gives
@@ -755,7 +809,8 @@ fn typing_into_the_riscv_os_echo_program() {
             (terminal_keys_system, key_binding_system)
                 .chain()
                 .after(bevy::input::InputSystems),
-        );
+        )
+        .add_systems(PostUpdate, terminal_click_system);
     load(&mut app, ws);
     app.world_mut()
         .resource_mut::<SimBridge>()

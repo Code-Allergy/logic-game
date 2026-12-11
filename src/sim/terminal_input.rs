@@ -159,9 +159,87 @@ pub fn pressed_bytes(key: &Key, text: Option<&str>, mods: Mods) -> Option<Vec<u8
     })
 }
 
-/// Take the keyboard for a terminal, give it back, and send what is typed.
-/// In `PreUpdate`, after Bevy's input systems and before every other
-/// reader of the keys.
+/// A click takes the keyboard for a terminal or gives it back: on a
+/// terminal of the running circuit it takes it, anywhere else (the
+/// interface included: a panel, a button) the keyboard comes back. In
+/// `PostUpdate`, after the interface's pass: the pointer (refreshed in
+/// `Update`) and whether it is over the interface are this frame's, so a
+/// click as the pointer crosses a panel's edge is judged where it is. The
+/// keys go to a terminal from the next frame on (this frame's were read
+/// before the click, in `PreUpdate`).
+#[allow(clippy::too_many_arguments)]
+pub fn terminal_click_system(
+    mut capture: ResMut<KeyboardCapture>,
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    cursor: Option<Res<CanvasCursor>>,
+    pointer: Option<Res<crate::UiPointerState>>,
+    bridge: Option<Res<SimBridge>>,
+    terminals: Terminals,
+    mut changed: MessageWriter<CaptureChanged>,
+) {
+    if !mouse
+        .as_ref()
+        .is_some_and(|m| m.just_pressed(MouseButton::Left))
+    {
+        return;
+    }
+    let running = bridge.as_ref().is_some_and(|b| b.is_running());
+    let over_ui = pointer.as_ref().is_some_and(|p| p.over_egui);
+    // (Never through the interface: a terminal under a panel is not hit.)
+    let hit = cursor
+        .as_ref()
+        .filter(|_| !over_ui)
+        .and_then(|c| c.world)
+        .and_then(|at| {
+            terminals.iter().find_map(|(e, ty, t)| {
+                (matches!(ty.kind, GateKind::Terminal { .. }) && hit(t, &ty.kind, at)).then_some(e)
+            })
+        });
+    match hit {
+        Some(e) if running => {
+            if capture.terminal == Some(e) {
+                return;
+            }
+            if capture.terminal.is_none() {
+                // The modifiers held now, from the editor's view of the
+                // keys (from here on the key events say).
+                let held = |a, b| keys.as_ref().is_some_and(|k| k.pressed(a) || k.pressed(b));
+                capture.mods = Mods {
+                    ctrl: held(KeyCode::ControlLeft, KeyCode::ControlRight),
+                    alt: held(KeyCode::AltLeft, KeyCode::AltRight),
+                    // (AltGr has no key code of its own: its event says.)
+                    alt_graph: false,
+                };
+                capture.shift = held(KeyCode::ShiftLeft, KeyCode::ShiftRight);
+            }
+            capture.terminal = Some(e);
+            capture.sent = 0;
+            changed.write(CaptureChanged::Captured(e));
+        }
+        _ => {
+            if capture.terminal.is_some() {
+                capture.release();
+                changed.write(CaptureChanged::Released);
+            }
+        }
+    }
+}
+
+/// The root's terminals on show: a parked one (a chip's view is open over
+/// the root) can neither be clicked into nor keep the keyboard.
+type Terminals<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static GateType, &'static Transform),
+    Without<super::InstanceViewItem>,
+>;
+
+/// Send what is typed to the terminal that has the keyboard, and give the
+/// keyboard back when the window loses focus, the simulation pauses, the
+/// terminal goes (or is parked), a text field of the interface takes the
+/// keyboard, or on `Ctrl+]`. In `PreUpdate`, after Bevy's input systems
+/// and before every other reader of the keys.
 #[allow(clippy::too_many_arguments)]
 pub fn terminal_keys_system(
     mut capture: ResMut<KeyboardCapture>,
@@ -169,77 +247,31 @@ pub fn terminal_keys_system(
     mut ime: MessageReader<bevy::window::Ime>,
     mut lost: MessageReader<KeyboardFocusLost>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
-    mouse: Option<Res<ButtonInput<MouseButton>>>,
-    cursor: Option<Res<CanvasCursor>>,
     pointer: Option<Res<crate::UiPointerState>>,
     bridge: Option<Res<SimBridge>>,
-    // The root's terminals on show: a parked one (a chip's view is open)
-    // can neither be clicked into nor keep the keyboard.
-    terminals: Query<(Entity, &GateType, &Transform), Without<super::InstanceViewItem>>,
+    terminals: Terminals,
     mut clipboard: Option<ResMut<bevy_egui::EguiClipboard>>,
     mut changed: MessageWriter<CaptureChanged>,
 ) {
     let running = bridge.as_ref().is_some_and(|b| b.is_running());
-    let was = capture.terminal;
-    // A click: on a terminal of the running circuit, it takes the
-    // keyboard; anywhere else (the interface included: a panel, a button),
-    // the keyboard comes back.
-    let over_ui = pointer.as_ref().is_some_and(|p| p.over_egui);
-    if mouse
-        .as_ref()
-        .is_some_and(|m| m.just_pressed(MouseButton::Left))
-    {
-        // (Never through the interface: a terminal under a panel is not hit.)
-        let hit = cursor
-            .as_ref()
-            .filter(|_| !over_ui)
-            .and_then(|c| c.world)
-            .and_then(|at| {
-                terminals.iter().find_map(|(e, ty, t)| {
-                    (matches!(ty.kind, GateKind::Terminal { .. }) && hit(t, &ty.kind, at))
-                        .then_some(e)
-                })
-            });
-        match hit {
-            Some(e) if running => capture.terminal = Some(e),
-            _ => capture.release(),
-        }
-    }
     let gone = capture.terminal.is_some_and(|e| {
         !terminals
             .get(e)
             .is_ok_and(|(_, ty, _)| matches!(ty.kind, GateKind::Terminal { .. }))
     });
     let text_field = pointer.as_ref().is_some_and(|p| p.wants_keyboard);
-    if lost.read().count() > 0 || !running || gone || text_field {
+    let lost = lost.read().count() > 0;
+    if capture.terminal.is_some() && (lost || !running || gone || text_field) {
         capture.release();
+        changed.write(CaptureChanged::Released);
     }
     let Some(terminal) = capture.terminal else {
         // Keys typed while the editor has the keyboard are the editor's:
         // none of them may reach a terminal captured later.
         events.clear();
         ime.clear();
-        if was.is_some() {
-            changed.write(CaptureChanged::Released);
-        }
         return;
     };
-    if was != Some(terminal) {
-        // Just taken (by a click): the keys of this frame came before it.
-        // The modifiers held now come from the editor's view of the keys.
-        events.clear();
-        ime.clear();
-        let held = |a, b| keys.pressed(a) || keys.pressed(b);
-        capture.mods = Mods {
-            ctrl: held(KeyCode::ControlLeft, KeyCode::ControlRight),
-            alt: held(KeyCode::AltLeft, KeyCode::AltRight),
-            // (AltGr has no key code of its own; it is seen from its event.)
-            alt_graph: false,
-        };
-        capture.shift = held(KeyCode::ShiftLeft, KeyCode::ShiftRight);
-        capture.sent = 0;
-        changed.write(CaptureChanged::Captured(terminal));
-    }
     let mut bytes: Vec<u8> = Vec::new();
     let mut release = false;
     // What the key events typed: an input method may commit the same text
