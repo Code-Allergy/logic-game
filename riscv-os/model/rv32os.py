@@ -60,7 +60,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
 import rv32  # noqa: E402
 from rv32 import M32, bits, imm, alu, muldiv, branch_taken, load_value, store_lanes, xorshift  # noqa: E402,F401
 
-ROM_BITS = 14
+ROM_BITS = 16  # 256 KiB: NuttX's image (riscv-os/nuttx) is 146 KB
 RAM_BITS = 14
 ROM_WORDS = 1 << ROM_BITS
 RAM_WORDS = 1 << RAM_BITS

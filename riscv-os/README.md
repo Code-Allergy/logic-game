@@ -11,7 +11,9 @@ in the next stage.
 
 Everything in `riscv` is still here and works the same way: the RV32IM
 CPU that does one instruction per tick (a multiply or divide 34), 64 KiB
-of ROM and RAM, the screen, the terminal, the buttons, the loudspeaker.
+of RAM, the screen, the terminal, the buttons, the loudspeaker. The
+program ROM is larger: 256 KiB (`0x0000_0000` to `0x0003_FFFF`), for
+NuttX.
 Read the [`riscv` guide](../riscv/README.md) first: this one only adds to
 it. The `riscv` workspace itself is unchanged; this one is built from the
 same generators (riscv/gen) plus its own (riscv-os/gen).
