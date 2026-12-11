@@ -678,6 +678,12 @@ fn resolve_slot(
     }
 }
 
+/// The first slot a challenge does not refuse (what `Enter` in the search
+/// box takes: a refused part ranked first does not hide an allowed one).
+fn first_allowed(refused: &[Option<String>]) -> Option<usize> {
+    refused.iter().position(Option::is_none)
+}
+
 /// Put `key` first on the Recent shelf, touching the settings (and so
 /// saving them) only when that changes them.
 fn note_used(settings: &mut ResMut<crate::settings::Settings>, key: &str) {
@@ -954,8 +960,8 @@ pub fn parts_bar_system(
         state.part_search_focus = true;
     }
     // Enter in the search box takes the first part found.
-    if place_first && searching && refused.first().is_some_and(Option::is_none) {
-        activate = Some(0);
+    if place_first && searching {
+        activate = first_allowed(&refused).or(activate);
     }
     if let (Some(key), Some(settings)) = (pin, settings.as_mut()) {
         settings.toggle_pinned_part(&key);
@@ -2076,6 +2082,17 @@ mod tests {
         assert!(state.selected_gate_type.is_none());
         escape_key(&mut state, &mut selected, false);
         assert_eq!(selected.0, None);
+    }
+
+    /// "AND from NAND": a search for "and" ranks the refused AND first;
+    /// `Enter` takes the allowed NAND.
+    #[test]
+    fn enter_takes_the_first_allowed_result() {
+        let no = Some("Not in this challenge".to_string());
+        assert_eq!(first_allowed(&[no.clone(), None, None]), Some(1));
+        assert_eq!(first_allowed(&[None, no.clone()]), Some(0));
+        assert_eq!(first_allowed(&[no.clone(), no]), None);
+        assert_eq!(first_allowed(&[]), None);
     }
 
     #[test]
