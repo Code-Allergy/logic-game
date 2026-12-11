@@ -445,6 +445,29 @@ fn the_input_method_is_on_while_captured() {
     assert!(!ime_enabled(&mut app), "back as it was");
 }
 
+/// A click on the interface (a panel, a button) is a click outside: the
+/// keyboard comes back, even where a panel lies over the terminal, and
+/// such a click never takes it.
+#[test]
+fn a_click_on_the_interface_gives_the_keyboard_back() {
+    let (mut app, t) = keyboard_app();
+    app.init_resource::<crate::UiPointerState>();
+    click(&mut app, Some(t));
+    assert_eq!(captured(&app), Some(t));
+    app.world_mut()
+        .resource_mut::<crate::UiPointerState>()
+        .over_egui = true;
+    click(&mut app, Some(t));
+    assert_eq!(captured(&app), None, "released");
+    click(&mut app, Some(t));
+    assert_eq!(captured(&app), None, "not taken through the interface");
+    app.world_mut()
+        .resource_mut::<crate::UiPointerState>()
+        .over_egui = false;
+    click(&mut app, Some(t));
+    assert_eq!(captured(&app), Some(t));
+}
+
 #[test]
 fn shortcuts_are_quiet_while_captured_and_typing_is_no_edit() {
     let (mut app, t) = keyboard_app();

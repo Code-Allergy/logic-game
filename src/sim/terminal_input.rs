@@ -180,18 +180,24 @@ pub fn terminal_keys_system(
     let running = bridge.as_ref().is_some_and(|b| b.is_running());
     let was = capture.terminal;
     // A click: on a terminal of the running circuit, it takes the
-    // keyboard; anywhere else, the keyboard comes back.
+    // keyboard; anywhere else (the interface included: a panel, a button),
+    // the keyboard comes back.
     let over_ui = pointer.as_ref().is_some_and(|p| p.over_egui);
     if mouse
         .as_ref()
         .is_some_and(|m| m.just_pressed(MouseButton::Left))
-        && !over_ui
     {
-        let hit = cursor.as_ref().and_then(|c| c.world).and_then(|at| {
-            terminals.iter().find_map(|(e, ty, t)| {
-                (matches!(ty.kind, GateKind::Terminal { .. }) && hit(t, &ty.kind, at)).then_some(e)
-            })
-        });
+        // (Never through the interface: a terminal under a panel is not hit.)
+        let hit = cursor
+            .as_ref()
+            .filter(|_| !over_ui)
+            .and_then(|c| c.world)
+            .and_then(|at| {
+                terminals.iter().find_map(|(e, ty, t)| {
+                    (matches!(ty.kind, GateKind::Terminal { .. }) && hit(t, &ty.kind, at))
+                        .then_some(e)
+                })
+            });
         match hit {
             Some(e) if running => capture.terminal = Some(e),
             _ => capture.release(),

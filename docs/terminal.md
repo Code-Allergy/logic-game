@@ -66,7 +66,7 @@ wait forever.
 circuit and nothing else hears it: no editor shortcut, no input bound to
 a key, no camera pan. Typing is not an edit and leaves nothing to undo.
 
-The keyboard comes back on a **click anywhere else**, when the simulation
+The keyboard comes back on a **click anywhere else** (the interface's panels and buttons included), when the simulation
 **pauses**, when the window **loses focus**, when a text field of the
 interface takes the keyboard, or on **Ctrl+]** (or Ctrl with the key
 where a US layout has `]`, two right of P, for a layout that types `]`
