@@ -709,6 +709,49 @@ fn vcd_id(i: usize) -> String {
     }
 }
 
+/// The names a VCD trace declares its signals by: each one's text with
+/// anything but letters, digits and `_` made `_`, and a `_<column>` added
+/// where that leaves two the same (`foo.y` and `foo_y`), so a waveform
+/// viewer can tell them apart by name.
+fn vcd_names<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let plain: Vec<String> = texts
+        .map(|t| {
+            t.chars()
+                .map(|ch| {
+                    if ch.is_ascii_alphanumeric() || ch == '_' {
+                        ch
+                    } else {
+                        '_'
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    for n in &plain {
+        *seen.entry(n.as_str()).or_default() += 1;
+    }
+    let mut taken: std::collections::HashSet<String> = plain
+        .iter()
+        .filter(|n| seen[n.as_str()] == 1)
+        .cloned()
+        .collect();
+    let mut names = Vec::with_capacity(plain.len());
+    for (i, n) in plain.iter().enumerate() {
+        if seen[n.as_str()] == 1 {
+            names.push(n.clone());
+            continue;
+        }
+        let mut name = format!("{n}_{i}");
+        while taken.contains(&name) {
+            name.push('_');
+        }
+        taken.insert(name.clone());
+        names.push(name);
+    }
+    names
+}
+
 impl Trace {
     fn open(path: &Path) -> Result<Trace, String> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -747,18 +790,8 @@ impl Trace {
                 *declared = true;
                 *last = vec![None; columns.len()];
                 writeln!(out, "$timescale 1 ns $end\n$scope module gatequest $end").map_err(io)?;
-                for (i, c) in columns.iter().enumerate() {
-                    let name: String = c
-                        .text
-                        .chars()
-                        .map(|ch| {
-                            if ch.is_ascii_alphanumeric() || ch == '_' {
-                                ch
-                            } else {
-                                '_'
-                            }
-                        })
-                        .collect();
+                let names = vcd_names(columns.iter().map(|c| c.text.as_str()));
+                for (i, (c, name)) in columns.iter().zip(names).enumerate() {
                     writeln!(out, "$var wire {} {} {name} $end", c.width, vcd_id(i)).map_err(io)?;
                 }
                 writeln!(out, "$upscope $end\n$enddefinitions $end").map_err(io)
@@ -1417,4 +1450,25 @@ pub fn run(state: &mut RunState, script: &Map<String, Value>) -> Result<Outcome,
         failed,
         unfinished,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::vcd_names;
+
+    /// Signals whose names differ only by punctuation, or recorded twice,
+    /// are still declared by different names; the rest keep theirs.
+    #[test]
+    fn a_vcd_trace_declares_each_signal_by_its_own_name() {
+        let names = vcd_names(["foo.y", "foo_y", "Go", "x[0]", "x_0_", "x_0__4", "Go"].into_iter());
+        assert_eq!(
+            names,
+            [
+                "foo_y_0", "foo_y_1", "Go_2", "x_0__3", "x_0__4_", "x_0__4", "Go_6"
+            ]
+        );
+        let unique: std::collections::HashSet<_> = names.iter().collect();
+        assert_eq!(unique.len(), names.len(), "{names:?}");
+        assert_eq!(vcd_names(["a.b", "c"].into_iter()), ["a_b", "c"]);
+    }
 }
