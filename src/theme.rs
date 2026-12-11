@@ -756,7 +756,7 @@ pub fn toggle_theme_key_system(
     if egui_input.is_some_and(|i| i.wants_any_keyboard_input()) {
         return;
     }
-    if keys.just_pressed(KeyCode::KeyT) {
+    if crate::editor::shortcuts::fired(&keys, crate::editor::shortcuts::Action::Theme) {
         theme.cycle();
     }
 }

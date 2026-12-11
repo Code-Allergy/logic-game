@@ -21,6 +21,7 @@
 //!   sends revisions to the engine and reads probes back.
 //! - [`chip`] – make chip: a selection becomes a subcircuit definition.
 //! - [`clipboard`] – copy, cut, paste and duplicate of the selection.
+//! - [`arrange`] – nudging, rotating and flipping the selection.
 //! - [`multi_select`] – selecting several parts (Shift+click, Shift+drag).
 //! - [`history`] – undo and redo of edits (workspace snapshots).
 //! - [`view`] – instance views: opening a subcircuit shows its definition
@@ -40,6 +41,7 @@ mod plugin;
 #[cfg(test)]
 mod tests;
 
+pub mod arrange;
 pub mod art;
 pub mod authoring;
 pub mod bridge;
@@ -72,6 +74,7 @@ pub mod waves;
 pub mod webbench;
 pub mod wiring;
 
+pub use arrange::{Arrange, ArrangeCommand};
 pub use authoring::*;
 pub use bridge::{CompileFailure, LoopNode, SimBridge, SimDiagnostics, SimRuntime};
 pub use chip::{ChipPlan, MakeChip, plan_chip};

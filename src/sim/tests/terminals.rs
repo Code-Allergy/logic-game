@@ -719,6 +719,26 @@ fn shortcuts_are_quiet_while_captured_and_typing_is_no_edit() {
         "no edit"
     );
     assert_eq!(captured(&app), Some(t), "still captured");
+
+    // The arrange keys and the cheat sheet's F1 are the circuit's too.
+    let sent = app.world().resource::<KeyboardCapture>().sent;
+    press(&mut app, KeyCode::ArrowLeft, Key::ArrowLeft, None);
+    press(
+        &mut app,
+        KeyCode::KeyE,
+        Key::Character("e".into()),
+        Some("e"),
+    );
+    press(&mut app, KeyCode::F1, Key::F1, None);
+    app.update();
+    let keys = app.world().resource::<ButtonInput<KeyCode>>();
+    assert_eq!(crate::editor::shortcuts::arrange_shortcut(keys), None);
+    assert!(!crate::editor::shortcuts::fired(
+        keys,
+        crate::editor::shortcuts::Action::Shortcuts
+    ));
+    // ESC [ D and e (F1 sends nothing).
+    assert_eq!(app.world().resource::<KeyboardCapture>().sent, sent + 3 + 1);
 }
 
 #[test]

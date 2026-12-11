@@ -67,12 +67,7 @@ pub fn default_chip_name(library: &CircuitLibrary) -> String {
 
 /// Whether `Ctrl+G` (`Cmd+G`) was pressed this frame.
 pub fn make_chip_shortcut(keys: &ButtonInput<KeyCode>) -> bool {
-    keys.any_pressed([
-        KeyCode::ControlLeft,
-        KeyCode::ControlRight,
-        KeyCode::SuperLeft,
-        KeyCode::SuperRight,
-    ]) && keys.just_pressed(KeyCode::KeyG)
+    super::shortcuts::fired(keys, super::shortcuts::Action::MakeChip)
 }
 
 /// What the selection card reads and writes.
@@ -128,9 +123,7 @@ pub fn selection_card_system(
             let ids = parts.iter().map(|p| p.0).collect();
             s.dialog.open(ids, &s.library);
         }
-        if s.multi.len() >= 2
-            && (keys.just_pressed(KeyCode::Delete) || keys.just_pressed(KeyCode::Backspace))
-        {
+        if s.multi.len() >= 2 && super::shortcuts::fired(&keys, super::shortcuts::Action::Delete) {
             delete_all(s, &selection);
         }
     }

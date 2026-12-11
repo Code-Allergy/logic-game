@@ -165,7 +165,7 @@ fn show_folder(dir: &std::path::Path) -> Result<(), String> {
 }
 
 /// `Ctrl+O` (`Cmd+O` on macOS) was pressed.
-fn open_shortcut(keys: &ButtonInput<KeyCode>) -> bool {
+pub(crate) fn open_shortcut(keys: &ButtonInput<KeyCode>) -> bool {
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let cmd = keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]);
     let modifier = if cfg!(target_os = "macos") {

@@ -1496,9 +1496,11 @@ pub fn escape(state: &mut EditorState, selected: &mut SelectedGate) {
 /// `Esc` drops the armed part, the wire tool and the Library drawer, or
 /// with none of those clears the selection (see [`escape`]); during a
 /// wire drag it only drops the wire; `W`
-/// toggles the wire tool; `F` fits the view. Ignored while a text field
-/// has the keyboard. (`1`–`9` are handled by the parts bar, `T` by the
-/// theme, `Delete` by the inspector.)
+/// toggles the wire tool; `F` fits the view; `?` or `F1` opens or shuts
+/// the cheat sheet (`Esc` shuts it first). Ignored while a text field has
+/// the keyboard. (`1`–`9` are handled by the parts bar, `T` by the theme,
+/// `Delete` by the inspector, the arrows and `E`, `H`, `V` by
+/// [`super::shortcuts::arrange_keys_system`].)
 pub fn editor_keys_system(
     mut contexts: EguiContexts,
     keys: Res<ButtonInput<KeyCode>>,
@@ -1521,19 +1523,26 @@ pub fn editor_keys_system(
     // `Esc` during a wire drag drops the wire (the canvas pointer sees to
     // it) and nothing else.
     let wiring = canvas.is_some_and(|c| c.wiring());
-    if keys.just_pressed(KeyCode::Escape) && !wiring {
+    use super::shortcuts::{Action, fired};
+    if fired(&keys, Action::Shortcuts) {
+        state.shortcuts_open = !state.shortcuts_open;
+    }
+    // `Esc` shuts the cheat sheet first.
+    if fired(&keys, Action::Escape) && state.shortcuts_open {
+        state.shortcuts_open = false;
+    } else if fired(&keys, Action::Escape) && !wiring {
         let mut next = selected.as_deref().copied().unwrap_or_default();
         escape(&mut state, &mut next);
         if let Some(selected) = selected.as_mut() {
             selected.set_if_neq(next);
         }
     }
-    if keys.just_pressed(KeyCode::KeyW) {
+    if fired(&keys, Action::WireTool) {
         state.connection_mode = !state.connection_mode;
         state.selected_gate_type = None;
         state.clear_connection();
     }
-    if keys.just_pressed(KeyCode::KeyF) {
+    if fired(&keys, Action::Fit) {
         fit.write(FitView);
     }
     Ok(())

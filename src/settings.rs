@@ -576,10 +576,15 @@ pub fn fullscreen_key_system(keys: Res<ButtonInput<KeyCode>>, mut settings: ResM
     if cfg!(target_arch = "wasm32") {
         return;
     }
-    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
-    if keys.just_pressed(KeyCode::F11) || (alt && keys.just_pressed(KeyCode::Enter)) {
+    if fullscreen_shortcut(&keys) {
         settings.video.fullscreen = !settings.video.fullscreen;
     }
+}
+
+/// Whether `F11` or `Alt+Enter` was pressed this frame.
+pub fn fullscreen_shortcut(keys: &ButtonInput<KeyCode>) -> bool {
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    keys.just_pressed(KeyCode::F11) || (alt && keys.just_pressed(KeyCode::Enter))
 }
 
 /// Loads the player's settings (unless a [`Settings`] resource is already
