@@ -76,7 +76,7 @@ them: it goes to the circuit, which a shell or an editor there needs.
 | Alt (Option) + a letter, a digit or one of `.,<>/-_` | `ESC` and the character ("meta sends escape") |
 | AltGr, Ctrl+Alt (Windows's AltGr), or Option typing another character | the character the layout types (`@`, `[`, `å`, ...) |
 | Ctrl+Shift+V | the clipboard's text, line ends as `\r` |
-| a character composed with an input method | its UTF-8 |
+| a character composed with an input method (on while a terminal has the keyboard, natively) | its UTF-8 |
 
 **In the browser**, the same, with these limits: the browser keeps
 Ctrl+W, Ctrl+T, Ctrl+N and the like for itself, so they never reach the

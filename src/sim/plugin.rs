@@ -214,6 +214,7 @@ impl Plugin for SimulationViewPlugin {
                 PreUpdate,
                 (
                     crate::sim::terminal_input::terminal_keys_system,
+                    crate::sim::terminal_input::terminal_ime_system,
                     crate::sim::keybind::key_binding_system,
                 )
                     .chain()

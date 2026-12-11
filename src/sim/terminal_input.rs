@@ -234,6 +234,9 @@ pub fn terminal_keys_system(
     }
     let mut bytes: Vec<u8> = Vec::new();
     let mut release = false;
+    // What the key events typed: an input method may commit the same text
+    // for a key it did not compose (see the IME loop below).
+    let mut typed: Vec<&str> = Vec::new();
     for event in events.read() {
         let down = event.state == ButtonState::Pressed;
         match event.logical_key {
@@ -263,10 +266,16 @@ pub fn terminal_keys_system(
         }
         if let Some(b) = pressed_bytes(&event.logical_key, event.text.as_deref(), capture.mods) {
             bytes.extend(b);
+            typed.extend(event.text.as_deref());
         }
     }
     for event in ime.read() {
         if let bevy::window::Ime::Commit { value, .. } = event {
+            // Text a key event of this frame already sent is not sent twice.
+            if let Some(k) = typed.iter().position(|t| t == value) {
+                typed.remove(k);
+                continue;
+            }
             bytes.extend(value.bytes());
         }
     }
@@ -281,6 +290,36 @@ pub fn terminal_keys_system(
     if release {
         capture.release();
         changed.write(CaptureChanged::Released);
+    }
+}
+
+/// The window's input method (IME) is on while a terminal has the
+/// keyboard, so composed text (Chinese, Japanese, Korean; dead keys on
+/// macOS) arrives as `Ime::Commit`, and back as it was when it is
+/// released (the editor keeps it off: it wants the exact keys). Runs
+/// after [`terminal_keys_system`]. Where the candidate box goes is left
+/// to the system.
+pub fn terminal_ime_system(
+    mut changed: MessageReader<CaptureChanged>,
+    mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
+    mut before: Local<Option<bool>>,
+) {
+    let Some(last) = changed.read().last() else {
+        return;
+    };
+    let Ok(mut window) = windows.single_mut() else {
+        return;
+    };
+    match last {
+        CaptureChanged::Captured(_) => {
+            if before.is_none() {
+                *before = Some(window.ime_enabled);
+            }
+            window.ime_enabled = true;
+        }
+        CaptureChanged::Released => {
+            window.ime_enabled = before.take().unwrap_or(false);
+        }
     }
 }
 

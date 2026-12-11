@@ -182,7 +182,9 @@ use bevy::input::keyboard::{Key, KeyboardFocusLost, KeyboardInput};
 use crate::sim::history::UndoHistory;
 use crate::sim::keybind::{HeldKeys, key_binding_system};
 use crate::sim::systems::CanvasCursor;
-use crate::sim::terminal_input::{CaptureChanged, KeyboardCapture, terminal_keys_system};
+use crate::sim::terminal_input::{
+    CaptureChanged, KeyboardCapture, terminal_ime_system, terminal_keys_system,
+};
 
 /// The echo, with the keyboard systems as the game has them, running.
 fn keyboard_app() -> (App, Entity) {
@@ -197,10 +199,16 @@ fn keyboard_app() -> (App, Entity) {
         .add_message::<KeyboardFocusLost>()
         .add_systems(
             PreUpdate,
-            (terminal_keys_system, key_binding_system)
+            (
+                terminal_keys_system,
+                terminal_ime_system,
+                key_binding_system,
+            )
                 .chain()
                 .after(bevy::input::InputSystems),
         );
+    app.world_mut()
+        .spawn((Window::default(), bevy::window::PrimaryWindow));
     let t = echo(&mut app);
     set_input(&mut app, "Take", 1);
     app.world_mut()
@@ -306,6 +314,54 @@ fn keys_typed_before_the_capturing_click_are_not_sent() {
     assert_eq!(app.world().resource::<KeyboardCapture>().sent, 1);
     wait_shown(&mut app, "g");
     assert!(!shown(&mut app).contains('a'), "{}", shown(&mut app));
+}
+
+fn ime_enabled(app: &mut App) -> bool {
+    let mut q = app
+        .world_mut()
+        .query_filtered::<&Window, With<bevy::window::PrimaryWindow>>();
+    q.single(app.world()).unwrap().ime_enabled
+}
+
+/// The input method is on while a terminal has the keyboard (composed text
+/// comes as a commit), and off again after; a commit of what a key event
+/// of the same frame typed is not sent twice.
+#[test]
+fn the_input_method_is_on_while_captured() {
+    let (mut app, t) = keyboard_app();
+    assert!(!ime_enabled(&mut app));
+    click(&mut app, Some(t));
+    assert!(ime_enabled(&mut app));
+    let window = app.world_mut().spawn_empty().id();
+    // Composed: only a commit.
+    app.world_mut().write_message(bevy::window::Ime::Commit {
+        window,
+        value: "日本".into(),
+    });
+    app.update();
+    assert_eq!(
+        app.world().resource::<KeyboardCapture>().sent,
+        "日本".len() as u64
+    );
+    // A plain key, and the same text committed with it: once.
+    press(
+        &mut app,
+        KeyCode::KeyA,
+        Key::Character("a".into()),
+        Some("a"),
+    );
+    app.world_mut().write_message(bevy::window::Ime::Commit {
+        window,
+        value: "a".into(),
+    });
+    app.update();
+    assert_eq!(
+        app.world().resource::<KeyboardCapture>().sent,
+        "日本".len() as u64 + 1
+    );
+    click(&mut app, None);
+    assert_eq!(captured(&app), None);
+    assert!(!ime_enabled(&mut app), "back as it was");
 }
 
 #[test]
