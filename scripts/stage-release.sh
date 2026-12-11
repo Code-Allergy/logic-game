@@ -38,6 +38,8 @@ for name in nes gb riscv riscv-os; do
     cp "$manifest" "$dest/assets/workspaces/$name/manifest.json"
 done
 cp "$root/THIRD-PARTY.txt" "$dest/licenses/"
+# NuttX, in the riscv-os workspace's ROM (see THIRD-PARTY.txt).
+cp "$root"/riscv-os/nuttx/licenses/NuttX-*.txt "$dest/licenses/"
 if [ -n "${CRATE_LICENSES:-}" ]; then
     if [ ! -s "$CRATE_LICENSES" ]; then
         echo "stage-release: no crate licences at $CRATE_LICENSES" >&2

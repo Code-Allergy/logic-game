@@ -5,9 +5,9 @@ operating system needs from its CPU: control and status registers, traps
 and interrupts. It is the first stage of the plan in
 [docs/riscv-linux-plan.md](../docs/riscv-linux-plan.md): Apache NuttX with
 its shell first, Linux later. Today it runs programs written for it, and
-the official RISC-V privileged-architecture tests, and talks to you through
-a UART and a serial terminal you can type into; the operating system comes
-in the next stage.
+the official RISC-V privileged-architecture tests, talks to you through a
+UART and a serial terminal you can type into, and boots **Apache NuttX**
+with its shell, NSH, out of its ROM ([nuttx/README.md](nuttx/README.md)).
 
 Everything in `riscv` is still here and works the same way: the RV32IM
 CPU that does one instruction per tick (a multiply or divide 34), 64 KiB
@@ -103,15 +103,16 @@ Its other side is the root's `tty`, a [Terminal](../docs/terminal.md)
 part: what the program sends shows there, and while the simulation runs a
 click on it takes the keyboard, so what you type comes in through RBR
 (Ctrl+] or a click elsewhere gives the keyboard back). The workspace
-ships with `sw/programs/echo.c` in its ROM, a line editor driven by the
-interrupt: open `riscv-os` from the workspace list (it is built into the
-game), run, click the terminal and type. From the command line:
+ships with NuttX in its ROM: open `riscv-os` from the workspace list (it
+is built into the game), run, click the terminal and type at `nsh>`. From
+the command line:
 
 ```sh
-gatequest run riscv-os/workspace --ticks 120000 --type '30000:hello\r' --text
+gatequest run riscv-os/workspace --ticks 600000 --type '150000:ls /proc\r' --text
 ```
 
-Another program goes in with `--load program/rom=file.bin`, or by
+`sw/programs/echo.c`, a line editor driven by the interrupt, is a smaller
+example: another program goes in with `--load program/rom=file.bin`, or by
 loading it into the program ROM in the editor.
 
 ## The chips
@@ -144,16 +145,19 @@ unknown instruction traps instead.
 cargo build --release -p gate_quest --features mcp --bin gatequest-mcp
 riscv-os/tests/build.sh        # the ISA tests and ours, each run on the model first
 riscv-os/sw/build.sh           # the programs (echo), with clang and ld.lld
-python3 riscv-os/gen/build.py  # the workspace: generate, apply, echo in the ROM, run every stored test, save
+riscv-os/nuttx/build.sh        # NuttX, the image the ROM ships (nuttx/README.md)
+python3 riscv-os/gen/build.py  # the workspace: generate, apply, NuttX in the ROM, run every stored test, save
 riscv-os/tests/run.sh          # the suites on the saved workspace
 ```
 
 - `riscv-os/model/rv32os.py` is the reference model, tick for tick. Every
   new chip's stored tests are generated from it.
-- The root's stored tests run eight programs to the end and compare the
+- The root's stored tests run nine programs to the end and compare the
   registers, `mtime`, `mcycle`, `minstret`, `mepc`, `mcause` and `mtval`
-  with the model. One of them, `echo`, types two lines into the terminal
-  (one with a backspace) and checks what it answers.
+  with the model. `echo` types three lines into the terminal (one with a
+  backspace, one longer than its buffer) and checks what it answers;
+  `nuttx` boots the shipped ROM to `nsh>`, runs `echo hi`, `ls /` and
+  `free`, and checks the screen, at 1.3 million ticks.
 - The suites: riscv-tests `rv32ui`, `rv32um`, `rv32mi`, our own tests of
   interrupts and illegal instructions, and co-simulation of the PC against
   the model ([tests/README.md](tests/README.md)).

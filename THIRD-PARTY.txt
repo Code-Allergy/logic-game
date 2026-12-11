@@ -54,8 +54,30 @@ riscv: the RISC-V computer workspace. Its ROM holds programs written for
 GateQuest (riscv/sw in the GateQuest sources), part of GateQuest.
 
 riscv-os: the RISC-V computer with CSRs, interrupts and a UART. Its ROM
-holds the echo program (riscv-os/sw in the GateQuest sources), part of
-GateQuest. Four of its stored tests run programs built from riscv-tests
+holds Apache NuttX 12.13.0 with its shell, NSH (https://nuttx.apache.org),
+built for it by riscv-os/nuttx/build.sh in the GateQuest sources:
+
+    Apache NuttX
+    Copyright 2020 The Apache Software Foundation
+
+    This product includes software developed at
+    The Apache Software Foundation (http://www.apache.org/).
+
+  NuttX is licensed under the Apache License 2.0. Its LICENSE file, in
+  licenses/NuttX-LICENSE.txt, holds that licence and the notices of the
+  files under other licences; of those, the image is built with these
+  headers: include/nuttx/list.h, include/nuttx/list_type.h,
+  include/sys/tree.h and include/sys/utsname.h (BSD-2-Clause),
+  include/sys/queue.h, include/sys/uio.h, include/sys/epoll.h,
+  include/nuttx/fs/nfs.h and include/nuttx/net/{ethernet,ip,netconfig,
+  netdev,tun}.h (BSD-3-Clause), and include/search.h (public domain).
+  NuttX's NOTICE files are licenses/NuttX-NOTICE.txt and
+  licenses/NuttX-apps-NOTICE.txt. The board port for the riscv-os
+  computer (riscv-os/nuttx) is derived from NuttX's qemu-rv chip and
+  rv-virt board, under the same licence.
+
+Its stored tests also run the echo program (riscv-os/sw in the GateQuest
+sources), part of GateQuest. Four of its stored tests run programs built from riscv-tests
 (rv32mi-csr, rv32mi-ma_fetch, rv32mi-zicntr, rv32um-div;
 https://github.com/riscv-software-src/riscv-tests), under this licence:
 

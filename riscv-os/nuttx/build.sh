@@ -51,6 +51,11 @@ cp nuttx "$build/nuttx.elf"
 "${CROSS}size" nuttx
 sum="$(sha256sum "$build/nuttx.bin" | cut -d' ' -f1)"
 echo "nuttx.bin: $(wc -c <"$build/nuttx.bin") bytes, sha256 $sum"
+# The licence files that ship with the image are the tag's.
+for f in nuttx/LICENSE:NuttX-LICENSE.txt nuttx/NOTICE:NuttX-NOTICE.txt apps/NOTICE:NuttX-apps-NOTICE.txt; do
+  cmp -s "$build/${f%%:*}" "$here/licenses/${f#*:}" || \
+    echo "build.sh: riscv-os/nuttx/licenses/${f#*:} is not $NUTTX_TAG's ${f%%:*}" >&2
+done
 if [ "$config" = nsh ] && [ -f "$here/nuttx.sha256" ]; then
   if [ "$sum" = "$(cat "$here/nuttx.sha256")" ]; then
     echo "the same image as the shipped one"

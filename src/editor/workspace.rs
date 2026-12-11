@@ -1158,7 +1158,8 @@ pub fn exit_save_plan(
 /// Boy the committed `gb` workspace, with Libbet in its slot; `riscv` is
 /// the RISC-V computer (`riscv/README.md`), with a game in its ROM;
 /// `riscv-os` the one with CSRs, interrupts and a UART
-/// (`riscv-os/README.md`), with the echo program in its ROM, to type into.
+/// (`riscv-os/README.md`), with NuttX and its shell in its ROM, to type
+/// into.
 #[cfg(target_arch = "wasm32")]
 pub const WEB_WORKSPACES: &[(&str, &str)] = &[
     ("nes", include_str!("../../nes/workspace/manifest.json")),
