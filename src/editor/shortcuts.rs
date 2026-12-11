@@ -162,6 +162,7 @@ pub enum Action {
     Zoom,
     // Keys.
     PickPart,
+    FindPart,
     WireTool,
     Escape,
     Delete,
@@ -300,6 +301,12 @@ pub const SHORTCUTS: &[Shortcut] = &[
             bare(K::Digit9),
         ],
         "Pick a part from the open tab",
+    ),
+    keys(
+        Action::FindPart,
+        Group::Parts,
+        &[bare(K::Slash)],
+        "Find a part by name; pinned and recent parts",
     ),
     keys(
         Action::WireTool,

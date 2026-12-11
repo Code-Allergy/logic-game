@@ -55,6 +55,7 @@ pub mod files;
 pub mod gb_cartridge;
 pub mod hide_save;
 pub mod hud;
+pub mod palette;
 pub mod parts;
 pub mod record;
 pub mod romload;
@@ -122,6 +123,14 @@ pub struct EditorState {
     pub shortcuts_open: bool,
     /// The parts bar's open tab.
     pub part_tab: PartTab,
+    /// The parts bar's open shelf (Pinned or Recent), shown instead of
+    /// the tab ([`palette`]).
+    pub part_shelf: Option<palette::PartShelf>,
+    /// What is typed in the parts bar's search box: while it is not
+    /// blank, the bar shows the parts that match ([`palette::search`]).
+    pub part_search: String,
+    /// Give the search box the keyboard when it is next drawn (`/`).
+    pub part_search_focus: bool,
     /// A part being dragged from the parts bar onto the canvas.
     pub dragging_part: Option<(GateKind, Option<String>)>,
     /// Gates (by id) pinned to the top of the Signals card.
@@ -169,6 +178,9 @@ impl Default for EditorState {
             library_open: false,
             shortcuts_open: false,
             part_tab: PartTab::default(),
+            part_shelf: None,
+            part_search: String::new(),
+            part_search_focus: false,
             dragging_part: None,
             watched: Vec::new(),
             waves_open: false,
