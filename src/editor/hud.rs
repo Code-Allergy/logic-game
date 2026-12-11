@@ -770,7 +770,9 @@ pub fn parts_bar_system(
                 for t in PartTab::ALL {
                     let response = chip(ui, &palette, t.title(), t == tab);
                     // The lesson points at the tab to open.
-                    if t != tab && lesson.as_ref().is_some_and(|h| h.tab == Some(t)) {
+                    if tab_pulse(lesson.as_ref().and_then(|h| h.tab), tab, false)
+                        == Some(TabPulse::Tab(t))
+                    {
                         pulse(ui, &palette, response.rect);
                     }
                     if response.clicked() {
@@ -805,10 +807,14 @@ pub fn parts_bar_system(
                         search.clear();
                     }
                 }
-                if chip(ui, &palette, "Tabs", false)
-                    .on_hover_text("Back to the part families")
-                    .clicked()
+                let back = chip(ui, &palette, "Tabs", false);
+                // The lesson's tab is behind this chip.
+                if tab_pulse(lesson.as_ref().and_then(|h| h.tab), tab, true)
+                    == Some(TabPulse::BackToTabs)
                 {
+                    pulse(ui, &palette, back.rect);
+                }
+                if back.on_hover_text("Back to the part families").clicked() {
                     shelf = None;
                     search.clear();
                 }
@@ -1668,6 +1674,39 @@ pub fn escape(state: &mut EditorState, selected: &mut SelectedGate) {
     }
 }
 
+/// What `Esc` does, first thing first: it shuts the cheat sheet, else
+/// closes the parts bar's finder (back to the tabs, the search cleared),
+/// else (not during a wire drag, which the canvas pointer drops) what
+/// [`escape`] does.
+pub fn escape_key(state: &mut EditorState, selected: &mut SelectedGate, wiring: bool) {
+    if state.shortcuts_open {
+        state.shortcuts_open = false;
+    } else if state.part_shelf.is_some() {
+        state.part_shelf = None;
+        state.part_search.clear();
+    } else if !wiring {
+        escape(state, selected);
+    }
+}
+
+/// Where the lesson's pulse goes in the parts bar's header: on the tab it
+/// points at (unless that tab is open), or, while the finder hides the
+/// tabs, on the finder's Tabs chip that leads back to them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabPulse {
+    Tab(PartTab),
+    BackToTabs,
+}
+
+pub fn tab_pulse(hint: Option<PartTab>, open: PartTab, finder_open: bool) -> Option<TabPulse> {
+    let tab = hint?;
+    if finder_open {
+        Some(TabPulse::BackToTabs)
+    } else {
+        (tab != open).then_some(TabPulse::Tab(tab))
+    }
+}
+
 /// `Esc` drops the armed part, the wire tool and the Library drawer, or
 /// with none of those clears the selection (see [`escape`]); during a
 /// wire drag it only drops the wire; `W`
@@ -1702,12 +1741,9 @@ pub fn editor_keys_system(
     if fired(&keys, Action::Shortcuts) {
         state.shortcuts_open = !state.shortcuts_open;
     }
-    // `Esc` shuts the cheat sheet first.
-    if fired(&keys, Action::Escape) && state.shortcuts_open {
-        state.shortcuts_open = false;
-    } else if fired(&keys, Action::Escape) && !wiring {
+    if fired(&keys, Action::Escape) {
         let mut next = selected.as_deref().copied().unwrap_or_default();
-        escape(&mut state, &mut next);
+        escape_key(&mut state, &mut next, wiring);
         if let Some(selected) = selected.as_mut() {
             selected.set_if_neq(next);
         }
@@ -2004,6 +2040,61 @@ mod tests {
         assert_eq!(selected.0, Some(gate));
         escape(&mut state, &mut selected);
         assert_eq!(selected.0, None);
+    }
+
+    #[test]
+    fn escape_shuts_the_cheat_sheet_then_the_finder_then_the_rest() {
+        use super::super::palette::PartShelf;
+        let gate = World::new().spawn_empty().id();
+        let mut selected = SelectedGate(Some(gate));
+        let mut state = EditorState {
+            shortcuts_open: true,
+            part_shelf: Some(PartShelf::Pinned),
+            part_search: "reg".into(),
+            ..Default::default()
+        };
+        state.arm(GateKind::Not { w: 1 }, None);
+        escape_key(&mut state, &mut selected, false);
+        assert!(!state.shortcuts_open);
+        assert_eq!(
+            state.part_shelf,
+            Some(PartShelf::Pinned),
+            "one thing at a time"
+        );
+        escape_key(&mut state, &mut selected, false);
+        assert_eq!(state.part_shelf, None, "the finder closes");
+        assert!(state.part_search.is_empty(), "and its search is cleared");
+        assert!(state.selected_gate_type.is_some(), "before anything else");
+        assert_eq!(selected.0, Some(gate));
+        // During a wire drag the finder still closes, nothing else.
+        state.part_shelf = Some(PartShelf::Recent);
+        escape_key(&mut state, &mut selected, true);
+        assert_eq!(state.part_shelf, None);
+        escape_key(&mut state, &mut selected, true);
+        assert!(state.selected_gate_type.is_some());
+        escape_key(&mut state, &mut selected, false);
+        assert!(state.selected_gate_type.is_none());
+        escape_key(&mut state, &mut selected, false);
+        assert_eq!(selected.0, None);
+    }
+
+    #[test]
+    fn the_lesson_pulse_finds_its_tab_behind_the_finder() {
+        let (memory, logic) = (PartTab::Memory, PartTab::Logic);
+        assert_eq!(
+            tab_pulse(Some(memory), logic, false),
+            Some(TabPulse::Tab(memory))
+        );
+        assert_eq!(tab_pulse(Some(memory), memory, false), None, "already open");
+        assert_eq!(
+            tab_pulse(Some(memory), logic, true),
+            Some(TabPulse::BackToTabs)
+        );
+        assert_eq!(
+            tab_pulse(Some(memory), memory, true),
+            Some(TabPulse::BackToTabs)
+        );
+        assert_eq!(tab_pulse(None, logic, true), None);
     }
 
     #[test]
