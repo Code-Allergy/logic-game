@@ -126,6 +126,10 @@ pub const CHUNK: usize = 64;
 /// costs no more than the reload of a spill, and saves the spill.
 pub const REMAT: u32 = 16;
 
+/// Whether each settle of a superstep runs in depth-first order
+/// (`superstep::schedule`) rather than its body's rank order.
+pub const SCHEDULE: bool = true;
+
 /// Commits per commit chunk at most.
 pub const COMMIT_CHUNK: usize = 256;
 
@@ -698,7 +702,7 @@ fn compile_body(
 }
 
 /// One unit of a chunk: an instruction or a packed word.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Item {
     Instr { op: Op, k: u32 },
     Pack { op: Op, k: u32 },
