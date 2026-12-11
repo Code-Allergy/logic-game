@@ -652,6 +652,36 @@ against it (4 interleaved rounds of 3, M ticks/s): `nes.engine.jit-spec`
 (9.85-10.54) to 11.62 (11.03-11.83), +12%; `nes.nestest.jit-nosuper` 5.20
 (4.83-5.28) to 5.74 (5.71-5.79), +10%; the other 26 scenes within noise.
 
+### Tried after the reorder
+
+Measured 2026-12-11 on the depth-first order, nothing kept. Per GB
+superstep (static), 1 220 of 2 788 stores are values written inside a
+guarded range and read after it (NES: 338 of 1 382). Carrying them to
+their readers through block parameters at the range's end, instead of
+storing and loading them, would save their store only when the range
+runs, and most do not (the Game Boy's skip 70-90% of ticks): about 2-3%
+of executed instructions on the Game Boy, less on the NES, below what an
+A/B on these hosts resolves, for phi merges in both backends and a
+change to the store plan's rule for a previous value that lives on. Not
+built; nor fewer commit copies (under 3%: copies are about 3% of items,
+and most find `next` in a register).
+
+Native superstep chunks and `REMAT`, executed instructions per tick
+(valgrind, both programs of nes_bench):
+
+| | NES | Game Boy | RISC-V |
+|---|---|---|---|
+| chunk 128, remat 16 (default) | 4 725 | 8 235 | 1 817 |
+| chunk 256 | 4 631 (-2.0%) | 7 999 (-2.9%) | 1 845 (+1.5%) |
+| chunk 512 | 4 617 | 7 976 | 1 835 |
+| remat 0 | 4 902 | 8 620 | 1 895 |
+| remat 32 | 4 761 | 8 406 | 1 825 |
+
+Chunks of 256 against 128, `scenes ab`, 6 interleaved rounds of 3: no
+scene beyond noise (medians: NES +4 to +5%, Game Boy +2 to +3%, RISC-V
+-0.4 to +0.1%, `stress.bus` -4.8%), so the default stays 128, and
+`REMAT` stays 16.
+
 ### 32-bit stores: not safe
 
 A 32-bit `cmov` result is zero-extended (`mov r32, r32`) before its
