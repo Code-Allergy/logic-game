@@ -1532,7 +1532,11 @@ pub fn ui_for_selected_gate(
     mut sel: ResMut<SelectedGate>,
     library: Res<CircuitLibrary>,
     view: Res<CircuitView>,
-    keys: Res<ButtonInput<KeyCode>>,
+    // (With the pointer: the system is at the parameter limit.)
+    (keys, gesture): (
+        Res<ButtonInput<KeyCode>>,
+        crate::editor::shortcuts::PointerGesture,
+    ),
     gates: Query<SelectedGateQuery>,
     names: Query<(&GateIdentity, &GateLabel, &GateType)>,
     wires: Query<(Entity, &WireEndpoints, &WireState)>,
@@ -1562,6 +1566,8 @@ pub fn ui_for_selected_gate(
 
     if !ctx.egui_wants_keyboard_input()
         && crate::editor::shortcuts::fired(&keys, crate::editor::shortcuts::Action::Delete)
+        // Not in the middle of a drag (it would delete what is held).
+        && !gesture.busy()
     {
         // A read-only demo refuses the delete (with a toast); the part
         // stays, and so does the selection.

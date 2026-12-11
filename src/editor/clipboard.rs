@@ -49,6 +49,14 @@ pub fn shortcut(keys: &ButtonInput<KeyCode>) -> Option<ClipboardKey> {
     .map(|(_, key)| key)
 }
 
+/// Whether `key` may act while a pointer gesture is in progress
+/// ([`super::shortcuts::pointer_busy`]): only a copy, which changes
+/// nothing. A cut, paste or duplicate in the middle of a drag would fight
+/// it (and a paste would land wherever the drag has the pointer).
+pub fn acts_mid_gesture(key: ClipboardKey) -> bool {
+    key == ClipboardKey::Copy
+}
+
 /// The command for `key` on the selection; a paste lands at `at` (the
 /// pointer on the canvas), if it is there.
 pub fn command(
@@ -94,6 +102,7 @@ pub fn clipboard_keys_system(
     selected: Res<SelectedGate>,
     multi: Res<MultiSelection>,
     cursor: Option<Res<CanvasCursor>>,
+    gesture: super::shortcuts::PointerGesture,
     pointer: Option<Res<crate::UiPointerState>>,
     mut system: Option<ResMut<bevy_egui::EguiClipboard>>,
     mut commands: MessageWriter<ClipboardCommand>,
@@ -107,6 +116,9 @@ pub fn clipboard_keys_system(
     let Some(key) = shortcut(&keys) else {
         return Ok(());
     };
+    if gesture.busy() && !acts_mid_gesture(key) {
+        return Ok(());
+    }
     let selection = multi.all(selected.0);
     let over_panel = pointer.is_some_and(|p| p.over_egui);
     let at = cursor.and_then(|c| c.world).filter(|_| !over_panel);
@@ -163,6 +175,33 @@ mod tests {
         assert_eq!(shortcut(&keys(&[ControlLeft, ShiftLeft], KeyC)), None);
         assert_eq!(shortcut(&keys(&[ControlLeft, AltLeft], KeyV)), None);
         assert_eq!(shortcut(&keys(&[ControlLeft], KeyZ)), None);
+    }
+
+    /// Mid-drag only a copy acts; Delete waits too (the inspector and the
+    /// selection card check the same [`super::super::shortcuts::PointerGesture`]).
+    #[test]
+    fn only_copy_acts_during_a_pointer_gesture() {
+        assert!(acts_mid_gesture(ClipboardKey::Copy));
+        for key in [
+            ClipboardKey::Cut,
+            ClipboardKey::Paste,
+            ClipboardKey::Duplicate,
+        ] {
+            assert!(!acts_mid_gesture(key), "{key:?}");
+        }
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<MouseButton>>();
+        let busy = |app: &mut App| {
+            use bevy::ecs::system::RunSystemOnce;
+            app.world_mut()
+                .run_system_once(|g: super::super::shortcuts::PointerGesture| g.busy())
+                .unwrap()
+        };
+        assert!(!busy(&mut app));
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        assert!(busy(&mut app), "a right drag (the group) is a gesture");
     }
 
     #[test]

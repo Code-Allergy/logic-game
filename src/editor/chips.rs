@@ -81,6 +81,8 @@ pub struct SelectionCard<'w, 's> {
     dialog: ResMut<'w, MakeChipDialog>,
     delete: MessageWriter<'w, DeleteGate>,
     make: MessageWriter<'w, MakeChip>,
+    /// `Delete` waits for a drag to end.
+    gesture: super::shortcuts::PointerGesture<'w>,
 }
 
 /// The selection card, the Make chip dialog and their keys (`Ctrl+G`,
@@ -123,7 +125,10 @@ pub fn selection_card_system(
             let ids = parts.iter().map(|p| p.0).collect();
             s.dialog.open(ids, &s.library);
         }
-        if s.multi.len() >= 2 && super::shortcuts::fired(&keys, super::shortcuts::Action::Delete) {
+        if s.multi.len() >= 2
+            && super::shortcuts::fired(&keys, super::shortcuts::Action::Delete)
+            && !s.gesture.busy()
+        {
             delete_all(s, &selection);
         }
     }

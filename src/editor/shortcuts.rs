@@ -669,6 +669,27 @@ pub fn pointer_busy(
         || boxed.is_some_and(|b| b.start.is_some())
 }
 
+/// [`pointer_busy`] as a system parameter, for the key systems that wait
+/// for a pointer gesture: the arrange keys, `Delete`, and cut, paste and
+/// duplicate (copy changes nothing, so it need not wait).
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct PointerGesture<'w> {
+    mouse: Option<Res<'w, ButtonInput<MouseButton>>>,
+    canvas: Option<Res<'w, crate::sim::systems::CanvasPointer>>,
+    boxed: Option<Res<'w, crate::sim::multi_select::BoxSelect>>,
+}
+
+impl PointerGesture<'_> {
+    /// Whether a pointer gesture is in progress.
+    pub fn busy(&self) -> bool {
+        pointer_busy(
+            self.mouse.as_deref(),
+            self.canvas.as_deref(),
+            self.boxed.as_deref(),
+        )
+    }
+}
+
 /// The nudge, rotate and flip keys on the selection, with key repeat for
 /// a held arrow ([`NudgeRepeat`]); ignored while a text field or a
 /// terminal has the keyboard, and in a read-only demo (where the arrows
@@ -684,9 +705,7 @@ pub fn arrange_keys_system(
     multi: Res<MultiSelection>,
     active: Res<ActiveCircuit>,
     capture: Option<Res<crate::sim::terminal_input::KeyboardCapture>>,
-    mouse: Option<Res<ButtonInput<MouseButton>>>,
-    canvas: Option<Res<crate::sim::systems::CanvasPointer>>,
-    boxed: Option<Res<crate::sim::multi_select::BoxSelect>>,
+    pointer: PointerGesture,
     editor: Option<Res<EditorState>>,
     mut repeat: Local<NudgeRepeat>,
     mut history: ResMut<crate::sim::UndoHistory>,
@@ -695,7 +714,7 @@ pub fn arrange_keys_system(
     let quiet = game_state.get() != &GameState::Simulating
         || capture.is_some_and(|c| c.active())
         || !arrows_nudge(selected.0, active.read_only)
-        || pointer_busy(mouse.as_deref(), canvas.as_deref(), boxed.as_deref())
+        || pointer.busy()
         // The cheat sheet covers the canvas: no edits behind it.
         || editor.is_some_and(|e| e.shortcuts_open)
         // (Without the interface's context nothing can be judged: quiet,
