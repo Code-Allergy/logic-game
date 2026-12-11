@@ -147,6 +147,27 @@ impl Teletype {
         rows.join("\n")
     }
 
+    /// The same screen at another size: the characters that fit stay
+    /// where they were, the cursor too (within the new grid); the scroll
+    /// region is the whole screen again.
+    pub fn resized(&self, cols: u16, rows: u16) -> Self {
+        let mut out = Self::new(cols, rows);
+        let (w, h) = (self.cols.min(out.cols), self.rows.min(out.rows));
+        for y in 0..usize::from(h) {
+            let from = y * usize::from(self.cols);
+            let to = y * usize::from(out.cols);
+            out.cells[to..to + usize::from(w)]
+                .copy_from_slice(&self.cells[from..from + usize::from(w)]);
+        }
+        out.x = self.x.min(out.cols - 1);
+        out.y = self.y.min(out.rows - 1);
+        out.wrap = self.wrap && self.x < out.cols;
+        out.inverse = self.inverse;
+        out.parse = self.parse.clone();
+        out.fed = self.fed;
+        out
+    }
+
     /// Everything back to the start: blank, cursor at the top left.
     pub fn clear(&mut self) {
         *self = Self::new(self.cols, self.rows);

@@ -505,13 +505,16 @@ impl GateKind {
     }
 
     /// Whether `other` is the same part as far as the simulation goes: a
-    /// speaker whose volume, pan, clock or signedness changed is
-    /// still the same node (its sound follows at once, nothing is
-    /// recompiled and the circuit keeps its state).
+    /// speaker whose volume, pan, clock or signedness changed, a terminal
+    /// with another size or scale, a screen with another scale, is still
+    /// the same node (nothing is recompiled, the circuit keeps its state,
+    /// and a terminal what it shows).
     pub fn same_simulated(&self, other: &GateKind) -> bool {
         self == other
-            || (matches!(self, GateKind::Speaker { .. })
-                && self.to_netlist().is_some()
+            || (matches!(
+                self,
+                GateKind::Speaker { .. } | GateKind::Terminal { .. } | GateKind::Screen { .. }
+            ) && self.to_netlist().is_some()
                 && self.to_netlist() == other.to_netlist())
     }
 

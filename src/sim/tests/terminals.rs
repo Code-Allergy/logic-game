@@ -162,6 +162,62 @@ fn echo_shows_what_is_pushed(runtime: SimRuntime) {
     wait_shown(&mut app, "0123456789");
 }
 
+/// A new scale, or a new size, rebuilds the terminal's tile: what it
+/// shows stays, though its ring no longer holds all of it.
+#[test]
+fn a_terminal_keeps_its_text_across_a_new_scale_or_size() {
+    let mut app = app_with(SimRuntime::Threadless);
+    app.add_plugins(SimulationVisualsPlugin);
+    let t = echo(&mut app);
+    set_input(&mut app, "Take", 1);
+    current(&mut app);
+    // A header on the first row, kept by a scroll region below it, then
+    // 11 000 bytes, more than the ring's 8 KiB, read as they come: the
+    // ring alone no longer has the header.
+    let mut text = b"header\x1b[2;4r\x1b[2;1H".to_vec();
+    for k in 0..1000 {
+        text.extend(format!("line {k:4}\r\n").bytes());
+    }
+    text.extend(b"end");
+    let mut want = crate::sim::teletype::Teletype::new(20, 4);
+    want.feed(&text);
+    app.world().resource::<SimBridge>().push_bytes(t, &text);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while shown(&mut app) != want.text() {
+        assert!(Instant::now() < deadline, "shows {:?}", shown(&mut app));
+        app.world().resource::<SimBridge>().step(2000);
+        app.update();
+        app.world().resource::<SimBridge>().request_screens();
+        app.update();
+    }
+    let set_kind = |app: &mut App, kind: GateKind| {
+        app.world_mut().get_mut::<GateType>(t).unwrap().kind = kind;
+        for _ in 0..3 {
+            app.update();
+            app.world().resource::<SimBridge>().request_screens();
+        }
+        app.update();
+    };
+    set_kind(
+        &mut app,
+        GateKind::Terminal {
+            cols: 20,
+            rows: 4,
+            scale: 2,
+        },
+    );
+    assert_eq!(shown(&mut app), want.text(), "a new scale");
+    set_kind(
+        &mut app,
+        GateKind::Terminal {
+            cols: 30,
+            rows: 6,
+            scale: 2,
+        },
+    );
+    assert_eq!(shown(&mut app), want.text(), "a bigger size");
+}
+
 #[test]
 fn an_echo_shows_what_is_pushed_threadless() {
     echo_shows_what_is_pushed(SimRuntime::Threadless);

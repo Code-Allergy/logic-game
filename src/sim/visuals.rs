@@ -181,6 +181,22 @@ impl TerminalView {
         })
     }
 
+    /// The view for a terminal part of `kind` that was this one's (its
+    /// tile rebuilt: a new scale, or a new size): the text, the cursor
+    /// into the ring and the restart count carry over, so nothing the
+    /// terminal showed is lost. `None` if `kind` is not a terminal.
+    pub fn carried(self, kind: &GateKind) -> Option<Self> {
+        let GateKind::Terminal { cols, rows, .. } = kind else {
+            return None;
+        };
+        let tty = if (self.tty.cols(), self.tty.rows()) == (*cols, *rows) {
+            self.tty
+        } else {
+            self.tty.resized(*cols, *rows)
+        };
+        Some(Self { tty, ..self })
+    }
+
     /// Take in what the terminal sent since the last copy: `mem` is a new
     /// copy of its memory (or none: it no longer exists, or not yet), from
     /// a frame of the engine's `restarts`.
@@ -195,9 +211,10 @@ impl TerminalView {
             return;
         };
         if self.cursor.went_back(mem) {
-            // The count went back without a restart the frames saw (the
-            // terminal's state was replaced): start again too.
-            self.restart();
+            // The count went back without a restart (the terminal's state
+            // was replaced, not reset): what it showed stays, and what it
+            // sends from now on follows.
+            self.cursor = logi_sim::terminal::TxCursor::new(super::kind::TERMINAL_TX_BITS);
         }
         let mut bytes = Vec::new();
         let got = self.cursor.drain(mem, &mut bytes);
@@ -399,6 +416,8 @@ fn build_tile(
     spec: &TileSpec,
     label: Option<&GateLabel>,
     values: Option<&GateValues>,
+    // A terminal's view from the tile this one replaces.
+    tty: Option<TerminalView>,
 ) {
     let size = kind.size();
     let fam = family(kind);
@@ -578,7 +597,10 @@ fn build_tile(
                     kind: kind.clone(),
                     image: None,
                     shown: None,
-                    tty: TerminalView::new(kind),
+                    tty: match tty {
+                        Some(view) => view.carried(kind),
+                        None => TerminalView::new(kind),
+                    },
                 },
                 Transform::from_xyz(0.0, 0.0, 0.1),
                 Visibility::default(),
@@ -659,7 +681,7 @@ pub fn attach_gate_visuals_system(
         Option<&GateValues>,
         Option<&Children>,
     )>,
-    pieces: Query<(), With<TileArt>>,
+    mut pieces: Query<Option<&mut ScreenPicture>, With<TileArt>>,
     work: Option<Res<EntityWorkCounter>>,
 ) {
     let mut dirty: Vec<(Entity, TileSpec)> = Vec::new();
@@ -686,8 +708,13 @@ pub fn attach_gate_visuals_system(
             continue;
         };
         EntityWorkCounter::add(&work, 1);
+        let mut tty = None;
         for child in children.into_iter().flat_map(|c| c.iter()) {
-            if pieces.contains(child) {
+            if let Ok(picture) = pieces.get_mut(child) {
+                // A terminal keeps what it shows across a new tile.
+                if let Some(mut picture) = picture {
+                    tty = tty.or(picture.tty.take());
+                }
                 commands.entity(child).despawn();
             }
         }
@@ -700,6 +727,7 @@ pub fn attach_gate_visuals_system(
             &spec,
             label,
             values,
+            tty,
         );
     }
 }
