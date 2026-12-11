@@ -28,6 +28,7 @@ interrupt, with the root input `external_irq` (either raises MEIP).
 
     python3 riscv-os/model/rv32os.py program.bin [--max N] [--trace out.log]
         [--irq TICK:LEVEL,...] [--type TICK:TEXT] [--terminal]
+        [--rom-bits N] [--ram-bits N]
 
 Prints the console output and where the program stopped. A program stops
 when it jumps to itself (`j .`) or after --max ticks. `--trace` writes
@@ -169,11 +170,16 @@ def trap_cause(pending):
 
 
 class Machine:
-    def __init__(self, image=b""):
+    def __init__(self, image=b"", rom_bits=ROM_BITS, ram_bits=RAM_BITS):
+        """`rom_bits` and `ram_bits` are the memories' address widths in
+        words: the workspace's are ROM_BITS and RAM_BITS; NuttX needs more
+        (riscv-os/nuttx/README.md)."""
         image = image + b"\0" * (-len(image) % 4)
+        self.rom_mask, self.ram_mask = (1 << rom_bits) - 1, (1 << ram_bits) - 1
         self.rom = [int.from_bytes(image[i:i + 4], "little") for i in range(0, len(image), 4)]
-        self.rom += [0] * (ROM_WORDS - len(self.rom))
-        self.ram = [0] * RAM_WORDS
+        assert len(self.rom) <= 1 << rom_bits, "the image is larger than the ROM"
+        self.rom += [0] * ((1 << rom_bits) - len(self.rom))
+        self.ram = [0] * (1 << ram_bits)
         self.x = [0] * 32
         self.pc = 0
         self.tick = 0
@@ -269,11 +275,11 @@ class Machine:
     # ── memory ───────────────────────────────────────────────────────────
     def read(self, addr, tick):
         """The word at `addr`, read on tick `tick`."""
-        dev, word = addr >> 28, addr >> 2 & 0x3FFF
+        dev, word = addr >> 28, addr >> 2
         if dev == 0:
-            return self.rom[word]
+            return self.rom[word & self.rom_mask]
         if dev == 1:
-            return self.ram[word]
+            return self.ram[word & self.ram_mask]
         if dev == 4:
             return (self.keys, tick & M32, self.random, self.random)[addr >> 2 & 3]
         if dev == UART:
@@ -293,7 +299,7 @@ class Machine:
         dev = addr >> 28
         byte = wdata >> 8 * (addr & 3) & 0xFF
         if dev == 1:
-            word = addr >> 2 & 0x3FFF
+            word = addr >> 2 & self.ram_mask
             self.ram[word] = self.ram[word] & ~wmask & M32 | wdata & wmask
         elif dev == 2:
             self.screen[addr & 0x3FFF] = byte
@@ -343,7 +349,7 @@ class Machine:
         if self.stuck:
             return False
         pc = self.pc
-        inst = self.rom[pc >> 2 & (ROM_WORDS - 1)]
+        inst = self.rom[pc >> 2 & self.rom_mask]
         op, rd, f3 = inst & 0x7F, bits(inst, 11, 7), bits(inst, 14, 12)
         rs1, rs2 = self.x[bits(inst, 19, 15)], self.x[bits(inst, 24, 20)]
         f7b5 = bits(inst, 30, 30)
@@ -452,7 +458,8 @@ class Machine:
 
 def main():
     args = sys.argv[1:]
-    opt = {"--max": "10000000", "--trace": None, "--irq": "", "--type": None}
+    opt = {"--max": "10000000", "--trace": None, "--irq": "", "--type": None,
+           "--rom-bits": str(ROM_BITS), "--ram-bits": str(RAM_BITS)}
     flags, files = set(), []
     while args:
         a = args.pop(0)
@@ -462,7 +469,7 @@ def main():
             opt[a] = args.pop(0)
         else:
             files.append(a)
-    m = Machine(open(files[0], "rb").read())
+    m = Machine(open(files[0], "rb").read(), int(opt["--rom-bits"]), int(opt["--ram-bits"]))
     m.irq_schedule = sorted((int(t, 0), int(v, 0)) for t, v in (p.split(":") for p in opt["--irq"].split(",") if p))
     if opt["--type"]:
         t, text = opt["--type"].split(":", 1)
