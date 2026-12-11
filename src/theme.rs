@@ -66,7 +66,8 @@ pub struct Palette {
     pub on_ink: Color,
     /// Off, idle, disabled (slate).
     pub off: Color,
-    /// A pin whose signal is off.
+    /// A pin whose signal is off: at least 3:1 against its ink ring and
+    /// the surfaces it sits on, and never mistaken for `on`.
     pub pin_off: Color,
     /// Buses (teal).
     pub bus: Color,
@@ -184,7 +185,7 @@ impl Palette {
         on_text: hex(0xFFB627),
         on_ink: hex(0x1A2030),
         off: hex(0x4A556C),
-        pin_off: hex(0x36405A),
+        pin_off: hex(0x7D89A3),
         bus: hex(0x2CC2B0),
         bus_zero: hex(0x24504C),
         bus_text: hex(0x2CC2B0),
@@ -1012,6 +1013,54 @@ mod tests {
             for surface in [p.well, p.logic] {
                 let ratio = contrast(p.text, surface);
                 assert!(ratio >= 3.0, "{id:?}: {ratio:.2}");
+            }
+        }
+    }
+
+    /// A pin whose signal is off is a dot of `pin_off` in a ring of ink,
+    /// on the edge of a tile. In every theme, with either signal set, it
+    /// stands out at 3:1 (WCAG 1.4.11, non-text contrast): the dot from
+    /// its ring, and the pin from every tile body and the bench, by its
+    /// dot or by its ring (Workshop night's ring is a shadow tone that
+    /// sinks into the tile, so there the dot carries it). It does not
+    /// pass for a lit pin: it stays apart from `on` and from a nonzero
+    /// bus under every common colour-vision deficiency.
+    #[test]
+    fn off_pins_stand_out_and_stay_off() {
+        for id in ThemeId::ALL {
+            for signals in [SignalColors::Standard, SignalColors::ColourBlindSafe] {
+                let p = Theme::themed(id, signals).palette;
+                let ring = contrast(p.pin_off, p.ink);
+                assert!(ring >= 3.0, "{id:?}: off pin on its ring {ring:.2}");
+                for (name, surface) in [
+                    ("bench", p.bench),
+                    ("tile", p.tile),
+                    ("logic", p.logic),
+                    ("state_tint", p.state_tint),
+                    ("io_tint", p.io_tint),
+                ] {
+                    let ratio = contrast(p.pin_off, surface).max(contrast(p.ink, surface));
+                    assert!(ratio >= 3.0, "{id:?}: off pin on {name} {ratio:.2}");
+                }
+                // Marigold means a lit pin, so the off pin stays well
+                // clear of it; a nonzero bus pin is also told by its
+                // value pill, so it gets the floor signal colours get
+                // from each other.
+                for (name, lit, floor) in [("on", p.on, 25.0), ("bus", p.bus, 15.0)] {
+                    for kind in 0..4 {
+                        let (a, b) = (lab(simulate(p.pin_off, kind)), lab(simulate(lit, kind)));
+                        let d = a
+                            .iter()
+                            .zip(b)
+                            .map(|(x, y)| (x - y).powi(2))
+                            .sum::<f32>()
+                            .sqrt();
+                        assert!(
+                            d >= floor,
+                            "{id:?} {signals:?}: off pin and {name} only {d:.1} apart (vision {kind})"
+                        );
+                    }
+                }
             }
         }
     }
