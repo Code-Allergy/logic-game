@@ -568,6 +568,40 @@ fn a_click_hits_where_the_pointer_moved_in_that_frame() {
     assert_eq!(captured(&app), None, "moved off it and clicked");
 }
 
+/// A terminal parked away (a chip's view is open over the root) gives
+/// the keyboard back, and a click where it was does not take it.
+#[test]
+fn a_parked_terminal_neither_keeps_nor_takes_the_keyboard() {
+    use bevy::ecs::entity_disabling::Disabled;
+    let (mut app, t) = keyboard_app();
+    click(&mut app, Some(t));
+    assert_eq!(captured(&app), Some(t));
+    let at = app
+        .world()
+        .get::<Transform>(t)
+        .unwrap()
+        .translation
+        .truncate();
+    app.world_mut().entity_mut(t).insert(Disabled);
+    app.update();
+    assert_eq!(captured(&app), None, "released when parked");
+    app.world_mut().resource_mut::<CanvasCursor>().world = Some(at);
+    let window = app.world_mut().spawn_empty().id();
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        app.world_mut()
+            .write_message(bevy::input::mouse::MouseButtonInput {
+                button: MouseButton::Left,
+                state,
+                window,
+            });
+        app.update();
+    }
+    assert_eq!(captured(&app), None, "not taken where it is parked");
+    app.world_mut().entity_mut(t).remove::<Disabled>();
+    click(&mut app, Some(t));
+    assert_eq!(captured(&app), Some(t), "back on show");
+}
+
 #[test]
 fn shortcuts_are_quiet_while_captured_and_typing_is_no_edit() {
     let (mut app, t) = keyboard_app();

@@ -36,7 +36,7 @@ use bevy::input::keyboard::{Key, KeyboardFocusLost, KeyboardInput};
 use bevy::prelude::*;
 
 use super::systems::CanvasCursor;
-use super::{GateKind, GateType, RootItems, SimBridge};
+use super::{GateKind, GateType, SimBridge};
 
 /// Which terminal has the keyboard, if one does.
 #[derive(Resource, Debug, Default)]
@@ -173,7 +173,9 @@ pub fn terminal_keys_system(
     cursor: Option<Res<CanvasCursor>>,
     pointer: Option<Res<crate::UiPointerState>>,
     bridge: Option<Res<SimBridge>>,
-    terminals: Query<(Entity, &GateType, &Transform), RootItems>,
+    // The root's terminals on show: a parked one (a chip's view is open)
+    // can neither be clicked into nor keep the keyboard.
+    terminals: Query<(Entity, &GateType, &Transform), Without<super::InstanceViewItem>>,
     mut clipboard: Option<ResMut<bevy_egui::EguiClipboard>>,
     mut changed: MessageWriter<CaptureChanged>,
 ) {
