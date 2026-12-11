@@ -545,6 +545,117 @@ fn early_copies_never_split_a_guarded_range() {
     }
 }
 
+/// The depth-first order of a body's items (`order::depth_first`, which
+/// every settle chunk and superstep runs) is a valid order: the same
+/// items, every guarded range in one piece, and every slot the body
+/// writes written before any of its items reads it (a range reads its
+/// conditions where it starts). Checked on the order itself, for every
+/// body of designs with guards; with mutation 7, which ignores the
+/// conditions and visits operands last to first, it must find a range
+/// before its condition.
+#[cfg_attr(test, test)]
+fn depth_first_keeps_every_read_after_its_write() {
+    use super::superstep::MUTATION;
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            MUTATION.set(0);
+        }
+    }
+    let _reset = Reset;
+    // A register that loads a short chain on itself when a condition, a
+    // longer chain on the input and the state, holds.
+    let mut d = Design::new("late_condition");
+    let r = d.root;
+    let mut bb = d.builder(r);
+    let one = bb.one();
+    let x = bb.input("x", 8);
+    let (ra, a) = bb.state_placeholder(crate::netlist::NodeKind::Register { w: 8 });
+    let mut c = bb.xor(x, a);
+    for k in 1..12u64 {
+        let m = bb.konst(8, k * 29 + 3);
+        c = if k % 2 == 0 {
+            bb.xor(c, m)
+        } else {
+            bb.add(c, m, None).0
+        };
+    }
+    let en = bb.split(c, 0, 1);
+    let mut y = a;
+    for k in 1..4u64 {
+        let m = bb.konst(8, k * 53 + 1);
+        y = bb.add(y, m, None).0;
+        y = bb.xor(y, x);
+    }
+    let an = bb.mux(en, a, y);
+    bb.connect(one, (ra, 0));
+    bb.connect(an, (ra, 1));
+    bb.output("a", a);
+    let designs = [d, clocked(&[2, 3]), fixtures::cpu(&fixtures::LOOP_PROGRAM)];
+    let programs: Vec<_> = designs
+        .iter()
+        .flat_map(|d| [Options::default(), Options::debug()].map(|o| program(d, &o)))
+        .collect();
+    // The first violation in the order of a body of `p`, if any.
+    let violation = |p: &Arc<Program>| -> Option<String> {
+        let s = Sim::with_options(
+            Arc::clone(p),
+            SimOptions {
+                guard_min: 1,
+                ..SimOptions::jit()
+            },
+        );
+        for (k, b) in s.body_refs().iter().enumerate() {
+            let original = super::body_items(b);
+            let items = super::order::depth_first(p, b, original.clone());
+            let key = |x: &(super::Item, u32)| (format!("{:?}", x.0), x.1);
+            let mut want: Vec<_> = original.iter().map(key).collect();
+            let mut got: Vec<_> = items.iter().map(key).collect();
+            want.sort();
+            got.sort();
+            if want != got {
+                return Some(format!("body {k}: not the same items"));
+            }
+            let mut writer: std::collections::HashMap<u32, usize> = Default::default();
+            for (j, &(it, _)) in items.iter().enumerate() {
+                it.writes(p, b, |s| {
+                    writer.insert(s, j);
+                });
+            }
+            let mut done = std::collections::HashSet::new();
+            let mut prev = 0;
+            for (j, &(it, seg)) in items.iter().enumerate() {
+                let mut reads = Vec::new();
+                if seg != prev && seg != 0 {
+                    if !done.insert(seg) {
+                        return Some(format!("body {k}: range {seg} in two pieces"));
+                    }
+                    reads.extend(b.guards[seg as usize - 1].slots());
+                }
+                prev = seg;
+                it.reads(p, b, |s| reads.push(s));
+                if let Some(s) = reads
+                    .into_iter()
+                    .find(|s| writer.get(s).is_some_and(|&w| w > j))
+                {
+                    return Some(format!("body {k}: slot {s} read at {j}, written later"));
+                }
+            }
+        }
+        None
+    };
+    for p in &programs {
+        if let Some(e) = violation(p) {
+            panic!("{e}");
+        }
+    }
+    MUTATION.set(7);
+    assert!(
+        programs.iter().any(|p| violation(p).is_some()),
+        "mutation 7 is not caught"
+    );
+}
+
 /// `Shl` and `ShlV` inside supersteps: a barrel shifter and a shifted
 /// register on a period-3 clock (master/slave registers), against single
 /// unfused ticks and the interpreter.
@@ -801,6 +912,10 @@ pub fn all() -> Vec<(&'static str, fn())> {
         (
             "superstep_mutations_are_caught",
             superstep_mutations_are_caught,
+        ),
+        (
+            "depth_first_keeps_every_read_after_its_write",
+            depth_first_keeps_every_read_after_its_write,
         ),
         ("shift_ops_run_in_supersteps", shift_ops_run_in_supersteps),
         (

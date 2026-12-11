@@ -601,6 +601,57 @@ APU stage B:
 | Executed instructions per tick (valgrind) | 5 002 to 4 865 (-2.8%) | 9 633 to 9 544 (-0.9%) | 1 998, unchanged |
 | k ticks/s, interleaved, median (range) | 14 rounds: 6 826 (5 987-7 048) to 7 040 (5 944-7 268), +3.1% | 6 rounds: 2 269 (2 157-2 315) to 2 244 (2 080-2 347), -1.1% | 4 rounds: 19 280 (18 066-21 736) to 20 784 (20 485-22 578), +7.8%, with identical code: the noise |
 
+### Depth-first settles in the superstep
+
+Where a superstep's memory traffic comes from, measured 2026-12-11. This VM
+has no hardware counters, so cache misses come from cachegrind's simulated
+caches (`valgrind --tool=cachegrind --cache-sim=yes`, the difference of
+two run lengths, both programs of nes_bench), and the causes of slot loads
+and stores from a temporary count in the code generator:
+
+| per tick | NES (nestest) | Game Boy (Libbet) | RISC-V (snake) |
+|---|---|---|---|
+| Slots | 2 971 (23 KiB) | 4 871 (38 KiB) | 408 (3 KiB) |
+| Data references / instructions | 51% | 46% | 44% |
+| L1d misses per tick (rate) | about 1 (0.04%) | about 3 (0.07%) | about 0 |
+
+The slots fit the 48 KiB L1d, and memories are read about a hundred times
+per superstep, so the cost is the number of loads and stores, not misses
+or bytes: a slot layout for locality, or packing bits to touch fewer
+bytes, cannot pay. Per superstep, about half of the slot loads and stores
+were a value stored in one chunk function and loaded back in a later one
+(Game Boy: 2 140 of 3 596 stores, 2 922 of 5 670 loads; NES: 1 263 of
+1 820 and 1 505 of 2 664), then values written in a guarded range and
+read after it, and remat reloads. The cause was the order: a body runs
+rank by rank, every item of a rank before any of the next, which puts a
+value far from its readers.
+
+So every body now runs in depth-first order (`jit/order.rs`, in its
+settle chunks and in a superstep alike): from the items nothing in the settle reads, each
+item after the items it reads, and before whatever rewrites a slot it
+reads. A guarded range moves as a whole, after what its conditions read.
+Settle items are pure (memories change only in commits), so the order
+computes the same values; `depth_first_keeps_every_read_after_its_write`
+checks the order of every body, and the JIT-against-interpreter tests run
+with it. `LOGI_JIT_SCHEDULE=0` turns it off.
+
+| | NES | Game Boy | RISC-V |
+|---|---|---|---|
+| Slot loads / stores per superstep (static) | 2 664 / 1 820 to 2 103 / 1 382 | 5 670 / 3 596 to 4 196 / 2 788 | 212 / 114 to 172 / 92 |
+| Executed instructions per tick (valgrind, both programs) | 5 543 to 4 723 (-14.8%) | 9 545 to 8 236 (-13.7%) | 1 997 to 1 817 (-9.0%) |
+| `scenes ab`, 4 interleaved rounds of 3, M ticks/s median (range) | nestest 6.36 (5.24-6.60) to 7.21 (5.85-7.49), +13%; apu_script 6.24 (4.71-6.51) to 7.27 (7.20-7.45), +17% | Libbet 2.35 (2.14-2.46) to 3.31 (3.19-3.40), +41%; blargg 2.43 (2.39-2.52) to 3.43 (3.32-3.50), +41% | snake 22.6 (19.7-23.3) to 24.9 (22.7-25.5), +10%; plasma 23.3 (22.2-23.9) to 25.3 (25.1-26.1), +9% |
+| Browser (wasm JIT, `web_sim_bench`, 4 interleaved rounds), k ticks/s | 5 459 (5 344-5 614) to 6 357 (6 196-6 501), +16% | 1 962 (1 924-1 974) to 3 016 (2 932-3 096), +54% | 17 737 (17 600-18 073) to 19 228 (18 687-19 456), +8% |
+
+No scene of the A/B (27 JIT scenes: consoles, gallery, stress, JIT
+compile) was slower beyond noise; `stress.bus` +79%,
+`stress.regs2k.jit-noguard` +56%, `gallery.cpu16.jit` +21%. That first
+step reordered only the superstep's settles; scenes without a superstep
+were unchanged. The same order in every body's settle chunks then gave,
+against it (4 interleaved rounds of 3, M ticks/s): `nes.engine.jit-spec`
+(the threaded engine with specialized bodies, what the game runs) 10.39
+(9.85-10.54) to 11.62 (11.03-11.83), +12%; `nes.nestest.jit-nosuper` 5.20
+(4.83-5.28) to 5.74 (5.71-5.79), +10%; the other 26 scenes within noise.
+
 ### 32-bit stores: not safe
 
 A 32-bit `cmov` result is zero-extended (`mov r32, r32`) before its

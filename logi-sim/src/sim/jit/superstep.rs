@@ -29,6 +29,9 @@
 //!   `Commit::Copy` placed inside it, after the last write of the copy's
 //!   `next` and the last read of its state (`early_copies`), where `next`
 //!   is usually still in a register.
+//! - **Depth-first settles.** Each settle runs in depth-first order
+//!   (`order::depth_first`, as every body's chunks do), so that most
+//!   values are read while still in a register.
 //!
 //! # Guards
 //!
@@ -56,7 +59,10 @@ use crate::compile::{Commit, Program};
 // (`Sim::run`); 3, values read by a later chunk are not stored; 4, a
 // copy placed early ignores the reads of its state (`early_copies`); 6,
 // it may go inside a guarded range (exact, but the range is split: see
-// `early_copies_never_split_a_guarded_range`).
+// `early_copies_never_split_a_guarded_range`); 7, the depth-first order
+// of a body (`order::depth_first`) ignores what a guarded range's
+// conditions read, and takes a unit's operands last to first (see
+// `depth_first_keeps_every_read_after_its_write`).
 #[cfg(any(test, feature = "selftest"))]
 thread_local! {
     pub(crate) static MUTATION: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
@@ -159,19 +165,7 @@ pub(super) fn stream(p: &Program, bodies: &[BodyRef<'_>], s: &SuperRef<'_>) -> S
                 let base = regions.len() as u32;
                 let b = &bodies[body];
                 regions.extend((0..b.guards.len()).map(|g| (body as u32, g as u32)));
-                let items: Vec<(SItem, u32)> = super::chunks(b)
-                    .into_iter()
-                    .flatten()
-                    .map(|(item, seg)| {
-                        let seg = if seg == 0 { 0 } else { base + seg };
-                        let it = SItem::Settle {
-                            body: body as u32,
-                            item,
-                            offset,
-                        };
-                        (it, seg)
-                    })
-                    .collect();
+                let items = settle_items(p, bodies, body, offset, base);
                 if early(s.parts, pi + 1) {
                     early_copies(p, bodies, body, base, items, &mut flat);
                 } else {
@@ -182,6 +176,31 @@ pub(super) fn stream(p: &Program, bodies: &[BodyRef<'_>], s: &SuperRef<'_>) -> S
     }
     let chunks = flat.chunks(s.chunk.max(1)).map(<[_]>::to_vec).collect();
     Stream { chunks, regions }
+}
+
+/// The items of a settle of `body` at `offset` in the stream, in the
+/// order they run (`super::chunks`), with their region (`base`: the
+/// stream's region number of the body's first guard).
+fn settle_items(
+    p: &Program,
+    bodies: &[BodyRef<'_>],
+    body: usize,
+    offset: u64,
+    base: u32,
+) -> Vec<(SItem, u32)> {
+    super::chunks(p, &bodies[body])
+        .into_iter()
+        .flatten()
+        .map(|(item, seg)| {
+            let seg = if seg == 0 { 0 } else { base + seg };
+            let it = SItem::Settle {
+                body: body as u32,
+                item,
+                offset,
+            };
+            (it, seg)
+        })
+        .collect()
 }
 
 /// Whether part `pi` commits the body the part before it settles: its

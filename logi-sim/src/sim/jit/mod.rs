@@ -68,6 +68,7 @@ use std::sync::Mutex;
 mod bits;
 #[cfg(not(target_arch = "wasm32"))]
 mod clif;
+mod order;
 mod superstep;
 #[cfg(any(test, feature = "selftest"))]
 pub mod tests;
@@ -125,6 +126,11 @@ pub const CHUNK: usize = 64;
 /// keeping it in a register, or in a spill slot: a load from the slot
 /// costs no more than the reload of a spill, and saves the spill.
 pub const REMAT: u32 = 16;
+
+/// Whether a body's items run in depth-first order (`order::depth_first`)
+/// rather than in the body's rank order, in its settle chunks and in a
+/// superstep.
+pub const SCHEDULE: bool = true;
 
 /// Commits per commit chunk at most.
 pub const COMMIT_CHUNK: usize = 256;
@@ -622,7 +628,7 @@ fn compile_body(
     if body.key.iter().any(|g| g.slot >= p.slot_count) {
         return Err(JitError("a key slot past the slots".into()));
     }
-    let chunks = chunks(body);
+    let chunks = chunks(p, body);
     // Slots read by commits and by later chunks: live out of a chunk.
     let mut live: HashSet<u32> = HashSet::new();
     if body.fused_only {
@@ -698,13 +704,29 @@ fn compile_body(
 }
 
 /// One unit of a chunk: an instruction or a packed word.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Item {
     Instr { op: Op, k: u32 },
     Pack { op: Op, k: u32 },
 }
 
 impl Item {
+    /// Call `f` with every slot this item writes (a packed word: its word
+    /// and its scatters).
+    fn writes(&self, p: &Program, body: &BodyRef<'_>, mut f: impl FnMut(u32)) {
+        match *self {
+            Item::Instr { k, .. } => f(body.instrs[k as usize].dst),
+            Item::Pack { k, .. } => {
+                let pk = &p.packs[k as usize];
+                f(pk.dst);
+                let s0 = pk.scatter_start as usize;
+                for x in &p.scatters[s0..s0 + pk.scatter_len as usize] {
+                    f(x.slot);
+                }
+            }
+        }
+    }
+
     /// Call `f` with every slot this item reads.
     fn reads(&self, p: &Program, body: &BodyRef<'_>, mut f: impl FnMut(u32)) {
         match *self {
@@ -732,12 +754,28 @@ impl Item {
     }
 }
 
-/// The body's items in order, cut into chunks of at most [`CHUNK`], each
-/// with its guard (`k + 1` for `body.guards[k]`, 0 for none).
-fn chunks(body: &BodyRef<'_>) -> Vec<Vec<(Item, u32)>> {
-    let mut out: Vec<Vec<(Item, u32)>> = vec![Vec::new()];
-    let mut g = 0;
+/// The body's items in the order they run (depth first, see
+/// [`SCHEDULE`]), cut into chunks of at most [`CHUNK`], each with its
+/// guard (`k + 1` for `body.guards[k]`, 0 for none).
+fn chunks(p: &Program, body: &BodyRef<'_>) -> Vec<Vec<(Item, u32)>> {
+    let items = body_items(body);
+    let items = if tune::get().schedule {
+        order::depth_first(p, body, items)
+    } else {
+        items
+    };
+    if items.is_empty() {
+        return vec![Vec::new()];
+    }
     let chunk = tune::get().settle_chunk;
+    items.chunks(chunk).map(<[_]>::to_vec).collect()
+}
+
+/// The body's items in its own order, each with its guard (as
+/// [`chunks`]).
+fn body_items(body: &BodyRef<'_>) -> Vec<(Item, u32)> {
+    let mut out = Vec::new();
+    let mut g = 0;
     for (bi, b) in body.blocks.iter().enumerate() {
         while g < body.guards.len() && body.guards[g].end as usize <= bi {
             g += 1;
@@ -747,15 +785,12 @@ fn chunks(body: &BodyRef<'_>) -> Vec<Vec<(Item, u32)>> {
             _ => 0,
         };
         for k in b.start..b.start + b.len {
-            if out.last().is_some_and(|c| c.len() >= chunk) {
-                out.push(Vec::new());
-            }
             let item = if b.packed {
                 Item::Pack { op: b.op, k }
             } else {
                 Item::Instr { op: b.op, k }
             };
-            out.last_mut().expect("non-empty").push((item, seg));
+            out.push((item, seg));
         }
     }
     out
