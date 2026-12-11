@@ -420,6 +420,28 @@ fn recordings_go_to_a_trace_and_compare_with_expected_rows() {
         2,
         "{text}"
     );
+    // It ends at the last row recorded, not at the last change: a signal
+    // that holds still for ten ticks is shown for all ten.
+    let csv = dir.join("still.csv");
+    let still = |trace: &std::path::Path| json!({"trace": trace, "steps": [{"record": ["Go"]}, {"ticks": 10}]});
+    let out = script(&ws, still(&csv));
+    assert!(!out.failed, "{}", out.text);
+    let csv_text = std::fs::read_to_string(&csv).unwrap();
+    let last_tick: u64 = csv_text
+        .lines()
+        .last()
+        .and_then(|l| l.split(',').next()?.parse().ok())
+        .unwrap();
+    let out = script(&ws, still(&vcd));
+    assert!(!out.failed, "{}", out.text);
+    let text = std::fs::read_to_string(&vcd).unwrap();
+    let times: Vec<u64> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix('#')?.parse().ok())
+        .collect();
+    assert!(times.len() == 2 && times[0] < last_tick, "{text}");
+    assert_eq!(times.last(), Some(&last_tick), "{text}");
+    assert!(text.ends_with(&format!("#{last_tick}\n")), "{text}");
     // A reset takes the tick back; the times of the trace still go up.
     let out = script(
         &ws,

@@ -686,6 +686,10 @@ enum Trace {
         /// takes the tick back: the trace then goes on one time unit
         /// later. Without one, the time is the tick.
         at: Option<(u64, u64)>,
+        /// The last time written (`#t`). [`Trace::finish`] writes the
+        /// time of the last row when it is later, so a viewer shows the
+        /// recording to its end and not to its last change.
+        stamped: Option<u64>,
     },
 }
 
@@ -765,6 +769,7 @@ impl Trace {
                 last: Vec::new(),
                 declared: false,
                 at: None,
+                stamped: None,
             }
         } else {
             Trace::Csv(out)
@@ -809,22 +814,27 @@ impl Trace {
                 }
                 writeln!(out).map_err(io)
             }
-            Trace::Vcd { out, last, at, .. } => {
+            Trace::Vcd {
+                out,
+                last,
+                at,
+                stamped,
+                ..
+            } => {
                 let time = match *at {
                     None => tick,
                     Some((before, time)) if tick > before => time + (tick - before),
                     Some((_, time)) => time + 1,
                 };
                 *at = Some((tick, time));
-                let mut stamped = false;
                 for (i, (v, c)) in row.iter().zip(columns).enumerate() {
                     if last[i] == Some(*v) {
                         continue;
                     }
                     last[i] = Some(*v);
-                    if !stamped {
+                    if *stamped != Some(time) {
                         writeln!(out, "#{time}").map_err(io)?;
-                        stamped = true;
+                        *stamped = Some(time);
                     }
                     if c.width == 1 {
                         writeln!(out, "{v}{}", vcd_id(i)).map_err(io)?;
@@ -838,9 +848,19 @@ impl Trace {
     }
 
     fn finish(&mut self) -> Result<(), String> {
+        let io = |e: std::io::Error| format!("trace: {e}");
         match self {
-            Trace::Csv(out) | Trace::Vcd { out, .. } => {
-                out.flush().map_err(|e| format!("trace: {e}"))
+            Trace::Csv(out) => out.flush().map_err(io),
+            Trace::Vcd {
+                out, at, stamped, ..
+            } => {
+                if let Some((_, time)) = *at
+                    && *stamped != Some(time)
+                {
+                    writeln!(out, "#{time}").map_err(io)?;
+                    *stamped = Some(time);
+                }
+                out.flush().map_err(io)
             }
         }
     }
