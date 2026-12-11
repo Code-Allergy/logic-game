@@ -1,0 +1,44 @@
+[package]
+name = "perf"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Benchmarks of the app side (documents, routing, undo, challenges, chips, frames) and the gallery CPUs. See docs/performance.md."
+
+# Nothing here is a dependency of the game: this crate only depends on it.
+[dependencies]
+gate_quest = { path = ".." }
+logi-sim = { path = "../logi-sim" }
+bevy = { version = "0.20.1", default-features = false }
+uuid = "1"
+serde_json = { version = "1.0", features = ["preserve_order"] }
+
+[features]
+# The Cranelift JIT backend (logi-sim feature `jit`): scenes that ask for
+# `jit`, the threaded engine's tiering and JIT compile-time scenes need it;
+# without it they are skipped with a note.
+jit = ["logi-sim/jit", "gate_quest/jit"]
+
+[dev-dependencies]
+criterion = "0.8"
+
+# The scene runner (docs/performance.md, "Scenes").
+[[bin]]
+name = "scenes"
+path = "src/bin/scenes.rs"
+
+[[bench]]
+name = "gallery"
+harness = false
+
+[[bench]]
+name = "app"
+harness = false
+
+[[bench]]
+name = "frame"
+harness = false
+
+[[bench]]
+name = "mcp"
+harness = false

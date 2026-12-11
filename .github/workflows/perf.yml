@@ -1,0 +1,180 @@
+name: Performance
+
+# The regression gate of docs/performance.md: deterministic metrics
+# (program sizes, executed operations and allocations per tick) against
+# perf/baseline.json, and, report-only, the scene catalog's quick tier as an
+# interleaved A/B of the pull request against its base (the table goes to
+# the job summary; wall-clock times of a shared runner are not gated).
+# Runner budget (as ci.yml): only PRs into main and dev/sim-v2, pushes to
+# main and manual runs.
+on:
+  pull_request:
+    branches: [main, dev/sim-v2]
+  push:
+    branches: [main, dev/sim-v2]
+  workflow_dispatch:
+
+concurrency:
+  group: perf-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# Read-only by default; the history job asks for `contents: write` itself.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # As ci.yml: override `-C target-cpu=native` from .cargo/config.toml (a
+  # cached target/ from another runner's CPU dies with SIGILL). The metrics
+  # do not depend on it.
+  RUSTFLAGS: ""
+
+jobs:
+  perf-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ubuntu-latest-cargo-perf-${{ hashFiles('**/Cargo.toml') }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - name: Install alsa and udev
+        run: sudo apt-get update; sudo apt-get install --no-install-recommends libasound2-dev libudev-dev
+      - name: Check performance metrics against the baseline
+        run: cargo xtask perf check
+
+  # Report-only: wall-clock times on a shared runner move by more than a
+  # useful threshold, so this never fails the PR (continue-on-error) and
+  # only writes the table of the quick tier, base against head, interleaved
+  # rounds on the same runner, to the job summary.
+  perf-scenes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ubuntu-latest-cargo-scenes-${{ hashFiles('**/Cargo.toml', 'Cargo.lock') }}
+          restore-keys: ubuntu-latest-cargo-scenes-
+      - uses: actions/cache@v4
+        with:
+          path: |
+            nes/roms
+            gb/roms
+          key: scene-roms-${{ hashFiles('perf/roms.sh') }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - name: Install alsa, udev and the RISC-V toolchain
+        run: sudo apt-get update; sudo apt-get install --no-install-recommends libasound2-dev libudev-dev clang lld llvm
+      - name: Fetch the test ROMs (scenes without them are skipped)
+        run: sh perf/roms.sh || true
+      - name: Scenes, base against head
+        run: |
+          git fetch origin "${{ github.base_ref }}"
+          {
+            echo "## Scenes: ${{ github.base_ref }} → this PR"
+            echo
+            echo "Quick tier, interleaved A/B on one runner; report only. Changes are flagged beyond the measured noise band (docs/performance.md, \"Scenes\")."
+            echo
+            cargo xtask perf scenes ab "origin/${{ github.base_ref }}" HEAD --rounds 2 --reps 3 --md
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # History: on pushes to dev/sim-v2 only, one compact JSON line of the quick
+  # tier (the headline metric of every scene, [median, min, max]) is appended
+  # to history.jsonl on the orphan `perf-data` branch, and the chart page
+  # (perf/history.html) with that file is published to GitHub Pages under
+  # /perf/. Shared-runner numbers are a trend, not exact values.
+  perf-history:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev/sim-v2'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    # One writer of perf-data and gh-pages at a time.
+    concurrency:
+      group: gh-pages-push
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ubuntu-latest-cargo-scenes-${{ hashFiles('**/Cargo.toml', 'Cargo.lock') }}
+          restore-keys: ubuntu-latest-cargo-scenes-
+      - uses: actions/cache@v4
+        with:
+          path: |
+            nes/roms
+            gb/roms
+          key: scene-roms-${{ hashFiles('perf/roms.sh') }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - name: Install alsa, udev and the RISC-V toolchain
+        run: sudo apt-get update; sudo apt-get install --no-install-recommends libasound2-dev libudev-dev clang lld llvm
+      - name: Fetch the test ROMs (scenes without them are skipped)
+        run: sh perf/roms.sh || true
+      - name: Run the quick tier
+        run: cargo xtask perf scenes run --tier quick --reps 5 --label history
+      - name: Append one line to history.jsonl on perf-data
+        env:
+          # The image version is the runner's own environment variable,
+          # which the `env` context does not hold: it is read in the shell.
+          RUNNER_TEXT: ${{ runner.os }}-${{ runner.arch }}
+        run: |
+          set -e
+          line=$(target/perf/bins/head/scenes history-line target/perf/scenes/history.json --runner "$RUNNER_TEXT image ${ImageVersion:-unknown}")
+          rm -rf perf-data
+          if git ls-remote --exit-code --heads origin perf-data >/dev/null; then
+            git clone --depth 1 --branch perf-data "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" perf-data
+          else
+            git init -q -b perf-data perf-data
+            git -C perf-data remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
+            printf '# Performance history\n\nOne JSON line per push to dev/sim-v2: see docs/performance.md, "Perf history".\n' > perf-data/README.md
+          fi
+          echo "$line" >> perf-data/history.jsonl
+          git -C perf-data config user.name "github-actions[bot]"
+          git -C perf-data config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C perf-data add -A
+          git -C perf-data commit -q -m "perf: ${GITHUB_SHA::10}"
+          git -C perf-data push origin perf-data
+      - name: Assemble the page
+        run: |
+          mkdir -p pages-perf
+          cp perf/history.html pages-perf/index.html
+          cp perf-data/history.jsonl pages-perf/history.jsonl
+          cp pages-perf/index.html pages-perf/history.html
+      - name: Publish to GitHub Pages under /perf/
+        # Only the perf/ folder of gh-pages is written (and cleaned); the
+        # game's deploy (deploy-page.yaml) must keep it: see docs/performance.md.
+        uses: JamesIves/github-pages-deploy-action@v4.2.5
+        with:
+          branch: gh-pages
+          folder: pages-perf
+          target-folder: perf
+

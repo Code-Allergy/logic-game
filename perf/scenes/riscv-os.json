@@ -1,0 +1,20 @@
+{
+  "format": "gatequest-scene",
+  "version": 1,
+  "_comment": "The RISC-V computer with CSRs, traps and the CLINT (riscv-os/workspace), running riscv's plasma (riscv/sw/build.sh, `sh perf/roms.sh`): the same program as riscv.plasma.*, so the two compare the cost of the privileged CPU. riscv-os.echo types into the terminal (riscv-os/sw/build.sh echo).",
+  "defaults": {"optional": true, "workspace": "../../riscv-os/workspace", "runtime": "interp", "measure": {"ticks": 2000000}, "warmup": {"ticks": 100000}, "reps": 5},
+  "presets": {
+    "plasma": {"load": [{"circuit": "rom_port", "part": "rom", "file": "../../riscv/sw/build/plasma.bin", "at": 0}]},
+    "echo": {"load": [{"circuit": "rom_port", "part": "rom", "file": "../../riscv-os/sw/build/echo.bin", "at": 0}],
+             "type": [{"tick": 30000, "text": "the quick brown fox jumps over the dog\r"},
+                      {"tick": 400000, "text": "ls -l /dev\r"}, {"tick": 900000, "text": "cat /proc/version\r"},
+                      {"tick": 1500000, "text": "echo $PATH\r"}, {"tick": 2200000, "text": "help\r"}]}
+  },
+  "scenes": [
+    {"name": "riscv-os.plasma.interp", "about": "plasma on the privileged CPU, interpreter", "use": ["plasma"], "measure": {"ticks": 330000}},
+    {"name": "riscv-os.plasma.jit", "about": "plasma on the privileged CPU, JIT", "use": ["plasma"], "runtime": "jit", "measure": {"ticks": 5000000}},
+    {"name": "riscv-os.echo.jit", "about": "the echo program (riscv-os/sw/build.sh echo) with lines typed into the UART: the terminal's feed and the external interrupt, JIT", "use": ["echo"], "runtime": "jit", "measure": {"ticks": 500000}, "tier": "full"},
+    {"name": "riscv-os.compile.default", "about": "full compile of the computer", "kind": "compile", "reps": 5},
+    {"name": "riscv-os.jit_compile", "about": "Cranelift compile of the computer", "kind": "jit_compile", "reps": 5}
+  ]
+}

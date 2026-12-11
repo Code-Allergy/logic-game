@@ -6,13 +6,27 @@ on:
 permissions:
   contents: write
 
+env:
+  # Pinned web build tools (bump deliberately, not via `latest`).
+  TRUNK_VERSION: v0.22.2
+  BINARYEN_VERSION: version_123
+
 jobs:
   build-web:
     runs-on: ubuntu-latest
+    # One writer of gh-pages at a time (perf.yml's perf-history job shares it).
+    concurrency:
+      group: gh-pages-push
+      cancel-in-progress: false
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # The sound files (assets/audio) are in Git LFS, and Pages
+          # serves what is pushed as it is: without this the page would
+          # carry LFS pointers instead of audio.
+          lfs: true
       - name: Install rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
@@ -22,19 +36,39 @@ jobs:
       - name: Install trunk
         uses: jetli/trunk-action@v0.5.0
         with:
-          version: 'latest'
+          version: ${{ env.TRUNK_VERSION }}
       - name: Add wasm target
         run: |
           rustup target add wasm32-unknown-unknown
       - name: Build Release
         run: |
           trunk build --release
-      - name: optimize Wasm
-        uses: NiklasEi/wasm-opt-action@v2
-        with:
-          file: dist/*.wasm
+      - name: Install wasm-opt
+        run: |
+          curl -sSfL "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN_VERSION}/binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz
+          echo "$PWD/binaryen-${BINARYEN_VERSION}/bin" >> "$GITHUB_PATH"
+      - name: Optimize Wasm
+        # The features rustc enables by default for wasm32-unknown-unknown.
+        run: |
+          for f in dist/*.wasm; do
+            # The simulator's worker is all hot loop and generated code:
+            # speed (-O3), not size, as for logi-sim in the game's profile.
+            case "$f" in *sim-worker*) level=-O3 ;; *) level=-Os ;; esac
+            wasm-opt $level --enable-bulk-memory --enable-nontrapping-float-to-int \
+              --enable-sign-ext --enable-mutable-globals --enable-reference-types \
+              --enable-multivalue "$f" -o "$f"
+          done
+      - name: Check the sound files are audio
+        # Trunk copies assets/ into dist/: never publish an LFS pointer.
+        run: scripts/check-audio-assets.sh dist/assets/audio
+      - name: Build the sound audition page
+        # dist/sounds/: every sound with its picture, measurements and a
+        # player (docs/audio.md, "Auditioning and reviewing sounds").
+        run: scripts/build-sound-site.sh dist/sounds
       - name: Deploy to GitHub Pages
         uses: JamesIves/github-pages-deploy-action@v4.2.5
         with:
           branch: gh-pages
           folder: dist
+          # /perf/ is published by perf.yml (docs/performance.md, "Perf history").
+          clean-exclude: perf
