@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::sim::{GateKind, WorkspaceDocument};
 use logi_sim::compile::{Program, compile, compile_cached};
-use logi_sim::engine::{Engine, EngineEvent, LocalEngine, Probe, Rate, Watch};
+use logi_sim::engine::{Engine, EngineEvent, LocalEngine, MemProbe, Probe, Rate, Watch};
 use logi_sim::netlist::{Design, NodeId, NodeKind, mask};
 use logi_sim::sim::{Sim, SimOptions};
 use logi_sim::terminal::{TerminalFeeds, TerminalTarget};
@@ -278,6 +278,69 @@ fn typed_events(
     Ok(ev)
 }
 
+/// Bytes the terminals a scene types into sent, in all (`terminal_sent`,
+/// for comparing backends): read from each one's count of bytes written.
+fn terminal_sent(
+    typed: &[(u64, TerminalTarget, Vec<u8>)],
+    mut count: impl FnMut(&TerminalTarget) -> Option<u64>,
+) -> f64 {
+    let mut seen: Vec<&TerminalTarget> = Vec::new();
+    let mut sent = 0;
+    for (_, target, _) in typed {
+        if !seen.contains(&target) {
+            seen.push(target);
+            sent += count(target).unwrap_or(0);
+        }
+    }
+    sent as f64
+}
+
+/// The word of a terminal's memory that counts the bytes it sent.
+fn tx_count_word(design: &Design, target: &TerminalTarget) -> Option<usize> {
+    match design.root_def().nodes.get(target.node)?.kind {
+        NodeKind::Terminal { tx_bits, rx_bits } => {
+            Some(logi_sim::netlist::TerminalLayout { tx_bits, rx_bits }.tx_count())
+        }
+        _ => None,
+    }
+}
+
+/// Typing for a runtime that runs on its own (the threaded engine): the
+/// scene's presses and typed text go in as its tick count passes theirs,
+/// looked at every millisecond while it runs, warm-up included. Records
+/// the most ticks any of them went in late (`typed_late_ticks`).
+struct Feeder {
+    events: std::iter::Peekable<std::vec::IntoIter<(u64, NodeId, u64)>>,
+    typed: std::iter::Peekable<std::vec::IntoIter<(u64, TerminalTarget, Vec<u8>)>>,
+    late: u64,
+}
+
+impl Feeder {
+    fn feed(&mut self, e: &Engine) {
+        let now = e.tick_count();
+        while let Some((_, node, v)) = self.events.next_if(|ev| ev.0 <= now) {
+            e.set_input(node, v);
+        }
+        while let Some((at, target, bytes)) = self.typed.next_if(|ev| ev.0 <= now) {
+            self.late = self.late.max(now - at);
+            e.push_bytes(target, bytes);
+        }
+    }
+
+    /// Run for `time`, feeding as it goes.
+    fn run_for(&mut self, e: &Engine, time: Duration) {
+        let end = Instant::now() + time;
+        loop {
+            self.feed(e);
+            let now = Instant::now();
+            if now >= end {
+                return;
+            }
+            std::thread::sleep((end - now).min(Duration::from_millis(1)));
+        }
+    }
+}
+
 /// Ticks a run goes on while typed bytes wait, between moving them into
 /// the terminal's queue (as the rig and the engines do after a run).
 const TYPE_CHUNK: u64 = 1024;
@@ -441,6 +504,18 @@ fn ticks(ctx: &mut Ctx, scene: &Scene, params: Params) -> Result<Outcome, Fail> 
     extras.insert("ticks_per_rep".into(), n as f64);
     extras.insert("rss_delta_kib".into(), rss_kib() - rss0);
     extras.insert("state_kib".into(), state_bytes(&sim) as f64 / 1024.0);
+    if !scene.setup.typed.is_empty() {
+        let typed = typed_events(scene, &model.design)?;
+        let sent = terminal_sent(&typed, |t| {
+            let at = logi_sim::compile::NodePath {
+                instances: t.path.clone(),
+                node: t.node,
+            };
+            let port = logi_sim::terminal::TerminalPort::new(&sim, &at, t.rx_bits)?;
+            sim.mem(port.mem()).get(port.layout().tx_count()).copied()
+        });
+        extras.insert("terminal_sent".into(), sent);
+    }
     program_extras(&program, &mut extras);
     let (g, total) = sim.guarded();
     if total > 0 {
@@ -567,31 +642,54 @@ fn engine_threaded(ctx: &mut Ctx, scene: &Scene, params: Params) -> Result<Outco
     for (name, v) in &scene.setup.inputs {
         e.set_input(root_input(&model.design, name)?, *v);
     }
+    let typed = typed_events(scene, &model.design)?;
+    let mut feeder = Feeder {
+        events: held_presses(scene, &model.design)?.into_iter().peekable(),
+        typed: typed.clone().into_iter().peekable(),
+        late: 0,
+    };
+    // The terminals typed into, read back at the end.
+    e.set_mem_probes(
+        typed
+            .iter()
+            .map(|(_, t, _)| MemProbe {
+                path: t.path.clone(),
+                node: t.node,
+            })
+            .collect(),
+    );
     e.set_rate(Rate::Unlimited);
     // Warm up: the tiered code and the plans arrive while it runs.
     let warm = Duration::from_millis(scene.warm.max(500));
-    std::thread::sleep(warm);
-    let mut events = held_presses(scene, &model.design)?.into_iter().peekable();
-    let mut typed = typed_events(scene, &model.design)?.into_iter().peekable();
+    feeder.run_for(&e, warm);
     let rep = params.rep_time(scene);
     let mut samples = Vec::new();
     for _ in 0..params.reps(scene) {
         e.sync();
-        while let Some((_, node, v)) = events.next_if(|ev| ev.0 <= e.tick_count()) {
-            e.set_input(node, v);
-        }
-        while let Some((_, target, bytes)) = typed.next_if(|ev| ev.0 <= e.tick_count()) {
-            e.push_bytes(target, bytes);
-        }
         let t0 = e.tick_count();
         let t = Instant::now();
-        std::thread::sleep(rep);
+        feeder.run_for(&e, rep);
         e.sync();
         samples.push((e.tick_count() - t0) as f64 / t.elapsed().as_secs_f64());
     }
     let mut extras = BTreeMap::new();
     extras.insert("load_ms".into(), load_ms);
     extras.insert("spec_installed".into(), e.spec_installed() as f64);
+    if !typed.is_empty() {
+        extras.insert("typed_late_ticks".into(), feeder.late as f64);
+        // A fresh copy of the terminals' memories, after the last batch.
+        e.set_rate(Rate::Paused);
+        e.sync();
+        e.request_mems();
+        e.sync();
+        let frame = e.frame();
+        let index = |t: &TerminalTarget| typed.iter().position(|(_, x, _)| x == t);
+        let sent = terminal_sent(&typed, |t| {
+            let mem = frame.mems.get(index(t)?)?.as_ref()?;
+            mem.get(tx_count_word(&model.design, t)?).copied()
+        });
+        extras.insert("terminal_sent".into(), sent);
+    }
     Ok(Outcome {
         metric: TICKS_PER_S,
         samples,
@@ -816,6 +914,39 @@ mod tests {
                 Ok(_) => panic!("{runtime}: a timed release was run"),
             }
         }
+    }
+
+    /// One scene typing into riscv-os's echo, on the interpreter and on
+    /// the threaded engine: the terminal sends the same text back on both,
+    /// and the engine puts each line in as its tick comes, warm-up
+    /// included, not at the next repetition.
+    #[test]
+    fn typing_is_the_same_on_the_interpreter_and_the_threaded_engine() {
+        let run_on = |runtime: &str| {
+            let v = serde_json::json!({"name": "t.echo", "workspace": "riscv-os/workspace",
+                "runtime": runtime, "warmup": {"ticks": 0}, "measure": {"ticks": 300000},
+                "reps": 1, "rep_ms": 300,
+                "type": [{"tick": 0, "text": "hi\r"}, {"tick": 150000, "text": "yo\r"}]});
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            let s = Scene::parse(v, "t", root).expect("a scene").remove(0);
+            let mut ctx = Ctx::new(root.to_path_buf());
+            match run(&mut ctx, &s, Params::QUICK) {
+                Ok(o) => o.extras,
+                Err(Fail::Error(e) | Fail::Skip(e)) => panic!("{runtime}: {e}"),
+            }
+        };
+        let interp = run_on("interp");
+        let engine = run_on("engine");
+        // The banner, two lines echoed and two answers.
+        assert!(interp["terminal_sent"] > 100.0, "{interp:?}");
+        assert_eq!(
+            interp["terminal_sent"], engine["terminal_sent"],
+            "{engine:?}"
+        );
+        assert!(
+            engine["typed_late_ticks"] < 50_000.0,
+            "typed as the ticks come: {engine:?}"
+        );
     }
 
     /// A scene's `type` reaches the terminal at its tick: an echo sends

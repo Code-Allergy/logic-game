@@ -378,7 +378,11 @@ and `wave` runtimes set inputs between frames, not at a tick: a held
 press lands at the first frame boundary at or after its tick, and a press
 with a length (`ticks`, `frames`) is refused there (it could start and end
 within one frame); use the `interp` or `jit` runtime for those. Typed text
-lands the same way, at the first boundary at or after its tick.
+goes in at its tick on `interp` and `jit`, at the first frame boundary at
+or after it on `local`, and on `engine` as the run passes it (looked at
+every millisecond, warm-up included; `typed_late_ticks` says by how many
+ticks at most). A scene that types reports `terminal_sent`, the bytes
+its terminals sent, to compare backends.
 
 ### The browser tier
 
