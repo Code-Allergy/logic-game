@@ -69,6 +69,7 @@ fn workspace(name: &str) -> Result<gate_quest::sim::WorkspaceDocument, String> {
     let text = match name {
         "gb" => Some(include_str!("../gb/workspace/manifest.json")),
         "riscv" => Some(include_str!("../riscv/workspace/manifest.json")),
+        "riscv-os" => Some(include_str!("../riscv-os/workspace/manifest.json")),
         _ => None,
     };
     if let Some(text) = text {

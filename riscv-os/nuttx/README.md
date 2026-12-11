@@ -45,7 +45,13 @@ at `/proc`, the line editor, `ls`, `cat`, `echo`, `ps`, `free`, `uname`,
 | image | 146,008 bytes (`text` 145,100, `data` 904; `bss` 6,576) |
 | RAM after boot | 50 KB of the heap free (`free`) |
 | to the first `nsh>` | 88,474 ticks (74,000 instructions): 0.09 s at the workspace's 1 MHz |
+| the same at Max, native | 0.008 s on the JIT (11.3 M ticks/s; it compiles in 14 ms first), 0.08 s on the interpreter (1.1 M ticks/s): `gatequest run riscv-os/workspace --ticks 88474 --jit` |
+| the same at Max, in the browser | about 0.01 s on the wasm JIT (5 to 10 M ticks/s), 0.11 s on the interpreter (0.79 M ticks/s): the scene `web.riscv-os.nsh` in headless Chromium |
 | a command | `uname -a` 58,000 ticks, `ls /proc` 122,000, `ps` 466,000, `help` 305,000 |
+
+Measured on a shared 4-core x86 machine; the scenes `riscv-os.nsh.boot`
+(native) and `web.riscv-os.nsh` (`cargo xtask perf scenes web`) run NSH
+for as many ticks as its boot takes.
 
 ## Tests
 

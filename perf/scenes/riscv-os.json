@@ -14,6 +14,7 @@
     {"name": "riscv-os.plasma.interp", "about": "plasma on the privileged CPU, interpreter", "use": ["plasma"], "measure": {"ticks": 330000}},
     {"name": "riscv-os.plasma.jit", "about": "plasma on the privileged CPU, JIT", "use": ["plasma"], "runtime": "jit", "measure": {"ticks": 5000000}},
     {"name": "riscv-os.echo.jit", "about": "the echo program (riscv-os/sw/build.sh echo) with lines typed into the UART: the terminal's feed and the external interrupt, JIT", "use": ["echo"], "runtime": "jit", "measure": {"ticks": 500000}, "tier": "full"},
+    {"name": "riscv-os.nsh.boot", "about": "riscv-os as it ships, running NuttX: a repetition is as long as its boot to nsh> (88,474 ticks; the runner warms up for one first)", "runtime": "both", "warmup": {"ticks": 0}, "measure": {"ticks": 88474}, "reps": 5},
     {"name": "riscv-os.compile.default", "about": "full compile of the computer", "kind": "compile", "reps": 5},
     {"name": "riscv-os.jit_compile", "about": "Cranelift compile of the computer", "kind": "jit_compile", "reps": 5}
   ]

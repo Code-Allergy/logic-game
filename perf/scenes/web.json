@@ -6,6 +6,7 @@
   "scenes": [
     {"name": "web.nes", "about": "the bundled NES workspace (nestest) in the browser", "workspace": "../../nes/workspace", "measure": {"ticks": 200000}},
     {"name": "web.cpu16", "about": "the gate-level CPU in the browser", "workspace": "demo:cpu16", "measure": {"ticks": 200000}},
-    {"name": "web.cpu16_rtl", "about": "the RTL CPU in the browser", "workspace": "demo:cpu16_rtl", "measure": {"ticks": 400000}}
+    {"name": "web.cpu16_rtl", "about": "the RTL CPU in the browser", "workspace": "demo:cpu16_rtl", "measure": {"ticks": 400000}},
+    {"name": "web.riscv-os.nsh", "about": "riscv-os as it ships, running NuttX in the browser: a repetition is as long as its boot to nsh> (88,474 ticks)", "workspace": "../../riscv-os/workspace", "warmup": {"ticks": 0}, "measure": {"ticks": 88474}, "reps": 3}
   ]
 }
