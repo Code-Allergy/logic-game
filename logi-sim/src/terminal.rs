@@ -59,7 +59,10 @@ impl TerminalFeeds {
             .any(|f| f.port.is_some() && !f.backlog.is_empty())
     }
 
-    /// Queue `bytes` for `target` and move what fits now into `sim`.
+    /// Queue `bytes` for `target` and move what fits now into `sim`: what
+    /// the terminal's receive queue has room for goes in first, in order
+    /// after what was already waiting, and only the rest counts against
+    /// [`BACKLOG_LIMIT`] (beyond it, bytes are dropped and counted).
     pub fn push(&mut self, target: TerminalTarget, bytes: &[u8], sim: Option<&mut Sim>) {
         let k = match self.feeds.iter().position(|f| f.target == target) {
             Some(k) => k,
@@ -73,13 +76,20 @@ impl TerminalFeeds {
                 self.feeds.len() - 1
             }
         };
+        let mut bytes = bytes;
+        if let Some(sim) = sim {
+            // What waited goes first; then, with none left waiting, as
+            // many of these as the queue takes.
+            self.flush(sim);
+            let f = &self.feeds[k];
+            if let (Some(port), true) = (f.port, f.backlog.is_empty()) {
+                bytes = &bytes[port.push(sim, bytes)..];
+            }
+        }
         let f = &mut self.feeds[k];
         let room = BACKLOG_LIMIT.saturating_sub(f.backlog.len());
         f.backlog.extend(&bytes[..bytes.len().min(room)]);
         self.dropped += bytes.len().saturating_sub(room) as u64;
-        if let Some(sim) = sim {
-            self.flush(sim);
-        }
     }
 
     /// Move waiting bytes into the receive queues that have room.

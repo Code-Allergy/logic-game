@@ -293,6 +293,48 @@ fn an_engine_keeps_bytes_across_a_load() {
     assert_eq!(transmitted(&core, term), b"early");
 }
 
+/// A paste of the backlog's limit plus the queue's room, into an empty
+/// terminal, loses nothing: the queue takes its part first; one byte more
+/// is dropped, the last.
+#[test]
+fn the_queue_fills_before_the_backlog_limit_counts() {
+    use crate::terminal::{BACKLOG_LIMIT, TerminalFeeds};
+    let (d, term) = echo();
+    let mut sim = sim_of(&d, SimOptions::default());
+    let queue = 1usize << RX_BITS;
+    let mut paste: Vec<u8> = (0..BACKLOG_LIMIT + queue)
+        .map(|k| b'a' + (k % 26) as u8)
+        .collect();
+    *paste.last_mut().unwrap() = b'\r';
+    let mut feeds = TerminalFeeds::default();
+    feeds.push(target(term), &paste, Some(&mut sim));
+    assert_eq!(feeds.dropped, 0);
+    assert_eq!(port(&sim, term).queued(&sim), queue);
+    // And in order: the echo sends all of it back.
+    let take = sim
+        .program()
+        .ports
+        .input_by_node(d.defs[d.root].find("take").unwrap())
+        .unwrap();
+    sim.set_input(take, 1);
+    let mut out = Vec::new();
+    let mut cursor = TxCursor::new(TX_BITS);
+    while out.len() < paste.len() {
+        sim.run(32);
+        feeds.flush(&mut sim);
+        let got = cursor.drain(sim.mem(port(&sim, term).mem()), &mut out);
+        assert_eq!(got.lost, 0);
+    }
+    assert_eq!(out, paste);
+    // One more byte than that: the last one is dropped, not the first.
+    let mut sim = sim_of(&d, SimOptions::default());
+    let mut feeds = TerminalFeeds::default();
+    let mut more = paste.clone();
+    more.push(b'!');
+    feeds.push(target(term), &more, Some(&mut sim));
+    assert_eq!(feeds.dropped, 1);
+}
+
 /// Frames say how often the simulation started again: a reset, or a
 /// program loaded with no state to carry; not an edit that keeps state.
 #[test]
