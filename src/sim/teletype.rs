@@ -159,9 +159,17 @@ impl Teletype {
             out.cells[to..to + usize::from(w)]
                 .copy_from_slice(&self.cells[from..from + usize::from(w)]);
         }
-        out.x = self.x.min(out.cols - 1);
+        // Where the next character goes, against the new right margin: a
+        // wrap pending at the old one is just the next column when the
+        // screen widens; past the new one, the cursor waits at its last
+        // column with a wrap pending.
+        let next = self.x + u16::from(self.wrap);
+        (out.x, out.wrap) = if next < out.cols {
+            (next, false)
+        } else {
+            (out.cols - 1, true)
+        };
         out.y = self.y.min(out.rows - 1);
-        out.wrap = self.wrap && self.x < out.cols;
         out.inverse = self.inverse;
         out.parse = self.parse.clone();
         out.fed = self.fed;
@@ -283,7 +291,14 @@ impl Teletype {
                         sub,
                     };
                 }
+                // A parameter with sub-parameters (`38:2:r:g:b`, `4:3`) is
+                // one attribute, none we show: it becomes a value nothing
+                // matches, and its sub-parameters are dropped.
                 b':' => {
+                    if params.is_empty() {
+                        params.push(0);
+                    }
+                    *params.last_mut().expect("one at least") = u16::MAX;
                     sub = true;
                     self.parse = Parse::Csi {
                         params,
@@ -673,6 +688,36 @@ mod tests {
         // The parameter before the `:` still counts: 7 is inverse.
         let t = tty(b"\x1b[7;4:3mx");
         assert_eq!(t.cells()[0], b'x' | 0x80);
+    }
+
+    #[test]
+    fn a_resize_moves_a_pending_wrap_to_the_new_margin() {
+        // Wider: the wrap pending at column 8 is column 9 now.
+        let mut t = Teletype::new(8, 4);
+        t.feed(b"12345678");
+        let mut wide = t.resized(16, 4);
+        wide.feed(b"9");
+        assert_eq!(wide.text(), "123456789");
+        // Narrower: past the new margin, the next character wraps.
+        let mut t = Teletype::new(16, 4);
+        t.feed(b"123456");
+        let mut narrow = t.resized(4, 4);
+        narrow.feed(b"x");
+        assert_eq!(narrow.text(), "1234\nx");
+        // Within it: nothing changes.
+        let mut t = Teletype::new(16, 4);
+        t.feed(b"12");
+        let mut narrow = t.resized(8, 4);
+        narrow.feed(b"3");
+        assert_eq!(narrow.text(), "123");
+    }
+
+    #[test]
+    fn colon_groups_are_one_parameter() {
+        // The colour by colons is one attribute: dim (2) and inverse (7)
+        // after it still count.
+        let t = tty(b"\x1b[38:2:255:0:0;2;7mX");
+        assert_eq!(t.cells()[0], b'X' | 0x80);
     }
 
     #[test]
