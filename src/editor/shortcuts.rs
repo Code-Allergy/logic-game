@@ -299,19 +299,19 @@ pub const SHORTCUTS: &[Shortcut] = &[
             bare(K::Digit8),
             bare(K::Digit9),
         ],
-        "Pick a part from the open tab; click or drag it onto the canvas",
+        "Pick a part from the open tab",
     ),
     keys(
         Action::WireTool,
         Group::Parts,
         &[bare(K::KeyW)],
-        "Wire tool: click the source, then the sink, and choose the pins",
+        "Wire tool (click a source, then a sink)",
     ),
     keys(
         Action::Escape,
         Group::Parts,
         &[bare(K::Escape)],
-        "Drop the armed part or the wire tool, else deselect",
+        "Drop the armed part or tool, else deselect",
     ),
     keys(
         Action::Delete,
@@ -323,37 +323,37 @@ pub const SHORTCUTS: &[Shortcut] = &[
         Action::Nudge,
         Group::Selection,
         &ARROWS,
-        "Nudge the selected parts one grid step (with nothing selected: pan)",
+        "Nudge one grid step (nothing selected: pan)",
     ),
     keys(
         Action::NudgeFar,
         Group::Selection,
         &SHIFT_ARROWS,
-        "Nudge the selected parts five grid steps",
+        "Nudge five grid steps",
     ),
     keys(
         Action::RotateCw,
         Group::Selection,
         &[bare(K::KeyE)],
-        "Rotate the arrangement of the selected parts clockwise",
+        "Turn the arrangement clockwise",
     ),
     keys(
         Action::RotateCcw,
         Group::Selection,
         &[shift(K::KeyE)],
-        "Rotate the arrangement counter-clockwise",
+        "Turn it counter-clockwise",
     ),
     keys(
         Action::FlipHorizontal,
         Group::Selection,
         &[bare(K::KeyH)],
-        "Flip the arrangement left to right",
+        "Flip it left to right",
     ),
     keys(
         Action::FlipVertical,
         Group::Selection,
         &[bare(K::KeyV)],
-        "Flip the arrangement top to bottom",
+        "Flip it top to bottom",
     ),
     keys(
         Action::MakeChip,
@@ -415,7 +415,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
         Action::Pan,
         Group::View,
         &ARROWS,
-        "Pan (hold; with parts selected, the arrows nudge them)",
+        "Pan (parts selected: nudge)",
     ),
     keys(
         Action::Fit,
@@ -447,18 +447,14 @@ pub const SHORTCUTS: &[Shortcut] = &[
     mouse(
         Action::Select,
         "Left-click",
-        "Select a part and flip a 1-bit input; on empty canvas, deselect",
+        "Select a part, flip a 1-bit input",
     ),
     mouse(
         Action::AddToSelection,
         "Shift+click",
-        "Add a part to the selection or take it out",
+        "Add to the selection or take out",
     ),
-    mouse(
-        Action::BoxSelect,
-        "Shift+drag",
-        "On empty canvas: select the parts in a box",
-    ),
+    mouse(Action::BoxSelect, "Shift+drag", "Select the parts in a box"),
     mouse(Action::MovePart, "Left-drag", "Move a part"),
     mouse(Action::MoveGroup, "Right-drag", "Move the selected group"),
     mouse(Action::PanDrag, "Middle-drag", "Pan"),
@@ -604,7 +600,7 @@ pub fn arrange_keys_system(
 pub fn shortcut_rows(ui: &mut egui::Ui, group: Group, size: f32) {
     egui::Grid::new(("shortcuts", group.title()))
         .num_columns(2)
-        .spacing([16.0, 4.0])
+        .spacing([14.0, 2.0])
         .show(ui, |ui| {
             for row in rows(group) {
                 ui.label(egui::RichText::new(input_label(row)).size(size).strong());
