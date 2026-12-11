@@ -89,6 +89,30 @@ fn each_arrangement_is_one_step_and_undoes() {
     }
 }
 
+/// An arrow held to repeat the nudge is one step, however many nudges.
+#[test]
+fn a_held_arrow_is_one_step() {
+    let mut app = app();
+    let parts = laid_out(&mut app).to_vec();
+    let start = at(&app, parts[0]);
+    let steps = undo_steps(&app);
+    app.world_mut().resource_mut::<UndoHistory>().key_hold = true;
+    for _ in 0..5 {
+        arrange(
+            &mut app,
+            parts.clone(),
+            Arrange::Nudge(Vec2::X * NUDGE_STEP),
+        );
+    }
+    assert_eq!(at(&app, parts[0]), start + Vec2::X * 5.0 * NUDGE_STEP);
+    assert_eq!(undo_steps(&app), steps, "not yet: the key is held");
+    app.world_mut().resource_mut::<UndoHistory>().key_hold = false;
+    app.update();
+    assert_eq!(undo_steps(&app), steps + 1, "let go: one step");
+    send(&mut app, HistoryCommand::Undo);
+    assert_eq!(at(&app, parts[0]), start, "the whole hold undoes");
+}
+
 #[test]
 fn rotating_twice_the_same_way_and_flipping_twice() {
     let mut app = app();

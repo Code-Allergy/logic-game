@@ -330,7 +330,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
         Action::Nudge,
         Group::Selection,
         &ARROWS,
-        "Nudge one grid step (nothing selected: pan)",
+        "Nudge one grid step, held: again (else pan)",
     ),
     keys(
         Action::NudgeFar,
@@ -571,30 +571,130 @@ pub fn arrange_shortcut(keys: &ButtonInput<KeyCode>) -> Option<Arrange> {
     .map(|(_, op)| op)
 }
 
-/// The nudge, rotate and flip keys on the selection; ignored while a text
-/// field or a terminal has the keyboard, and in a read-only demo (where
-/// the arrows pan).
+/// Seconds an arrow is held before the nudge repeats.
+pub const REPEAT_DELAY: f64 = 0.4;
+
+/// Nudges a second while an arrow stays held after [`REPEAT_DELAY`].
+pub const REPEAT_RATE: f64 = 15.0;
+
+/// The nudge the held arrow keys ask for now (one step, or the far step
+/// with `Shift`), whether or not one was pressed this frame.
+pub fn held_nudge(keys: &ButtonInput<KeyCode>) -> Option<Vec2> {
+    let cmd_or_alt = keys.any_pressed([
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+        KeyCode::SuperLeft,
+        KeyCode::SuperRight,
+        KeyCode::AltLeft,
+        KeyCode::AltRight,
+    ]);
+    if cmd_or_alt {
+        return None;
+    }
+    let step = if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+        NUDGE_FAR
+    } else {
+        NUDGE_STEP
+    };
+    let axis = |neg: KeyCode, pos: KeyCode| {
+        f32::from(u8::from(keys.pressed(pos))) - f32::from(u8::from(keys.pressed(neg)))
+    };
+    let by = Vec2::new(
+        axis(K::ArrowLeft, K::ArrowRight),
+        axis(K::ArrowDown, K::ArrowUp),
+    ) * step;
+    (by != Vec2::ZERO).then_some(by)
+}
+
+/// Key repeat of a held arrow: the nudge repeats [`REPEAT_DELAY`] after
+/// the press, then [`REPEAT_RATE`] times a second, while an arrow stays
+/// held. One hold is one undo step ([`crate::sim::UndoHistory::key_hold`]).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct NudgeRepeat {
+    /// When the next repeat is due, while an arrow is held after a nudge.
+    next: Option<f64>,
+}
+
+impl NudgeRepeat {
+    /// Whether a hold is in progress.
+    pub fn holding(&self) -> bool {
+        self.next.is_some()
+    }
+
+    /// At time `now`: `pressed` is the nudge pressed this frame, if any,
+    /// and `held` the one the held arrows ask for. The repeat nudge due
+    /// now, if any (at most one a frame).
+    pub fn tick(&mut self, now: f64, pressed: bool, held: Option<Vec2>) -> Option<Vec2> {
+        if pressed {
+            self.next = Some(now + REPEAT_DELAY);
+            return None;
+        }
+        let Some(by) = held else {
+            self.next = None;
+            return None;
+        };
+        let next = self.next?;
+        if now < next {
+            return None;
+        }
+        // Behind by more than a step (a slow frame): no burst, the next
+        // one a full interval on.
+        let following = next + 1.0 / REPEAT_RATE;
+        self.next = Some(if following <= now {
+            now + 1.0 / REPEAT_RATE
+        } else {
+            following
+        });
+        Some(by)
+    }
+
+    /// The hold ends (focus moved, the selection went, ...).
+    pub fn stop(&mut self) {
+        self.next = None;
+    }
+}
+
+/// The nudge, rotate and flip keys on the selection, with key repeat for
+/// a held arrow ([`NudgeRepeat`]); ignored while a text field or a
+/// terminal has the keyboard, and in a read-only demo (where the arrows
+/// pan).
 #[allow(clippy::too_many_arguments)]
 pub fn arrange_keys_system(
     mut contexts: EguiContexts,
     keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time>,
     game_state: Res<State<GameState>>,
     selected: Res<SelectedGate>,
     multi: Res<MultiSelection>,
     active: Res<ActiveCircuit>,
     capture: Option<Res<crate::sim::terminal_input::KeyboardCapture>>,
+    mut repeat: Local<NudgeRepeat>,
+    mut history: ResMut<crate::sim::UndoHistory>,
     mut commands: MessageWriter<ArrangeCommand>,
 ) -> Result {
-    if game_state.get() != &GameState::Simulating
+    let quiet = game_state.get() != &GameState::Simulating
         || capture.is_some_and(|c| c.active())
         || !arrows_nudge(selected.0, active.read_only)
-    {
-        return Ok(());
+        // (Without the interface's context nothing can be judged: quiet,
+        // and the hold ends rather than sticking.)
+        || !contexts
+            .ctx_mut()
+            .is_ok_and(|c| !c.egui_wants_keyboard_input());
+    let op = if quiet {
+        repeat.stop();
+        None
+    } else {
+        let pressed = arrange_shortcut(&keys);
+        let nudged = matches!(pressed, Some(Arrange::Nudge(_)));
+        let repeated = repeat
+            .tick(time.elapsed_secs_f64(), nudged, held_nudge(&keys))
+            .map(Arrange::Nudge);
+        pressed.or(repeated)
+    };
+    if history.key_hold != repeat.holding() {
+        history.key_hold = repeat.holding();
     }
-    if contexts.ctx_mut()?.egui_wants_keyboard_input() {
-        return Ok(());
-    }
-    if let Some(op) = arrange_shortcut(&keys) {
+    if let Some(op) = op {
         commands.write(ArrangeCommand {
             parts: multi.all(selected.0),
             op,
@@ -866,6 +966,41 @@ mod tests {
         assert!(arrows_nudge(Some(e), false));
         assert!(!arrows_nudge(None, false));
         assert!(!arrows_nudge(Some(e), true));
+    }
+
+    #[test]
+    fn a_held_arrow_repeats_after_a_delay() {
+        let mut r = NudgeRepeat::default();
+        let by = Some(Vec2::X * NUDGE_STEP);
+        assert_eq!(r.tick(0.0, true, by), None, "the press nudged by itself");
+        assert!(r.holding());
+        assert_eq!(r.tick(0.2, false, by), None, "within the delay");
+        assert_eq!(r.tick(REPEAT_DELAY, false, by), by, "then it repeats");
+        assert_eq!(r.tick(REPEAT_DELAY + 0.03, false, by), None);
+        assert_eq!(r.tick(REPEAT_DELAY + 1.0 / REPEAT_RATE, false, by), by);
+        // A slow frame: one nudge, not a burst.
+        assert_eq!(r.tick(5.0, false, by), by);
+        assert_eq!(r.tick(5.0, false, by), None);
+        // Shift pressed mid-hold: the far step.
+        let far = Some(Vec2::X * NUDGE_FAR);
+        assert_eq!(r.tick(6.0, false, far), far);
+        // Let go: the hold ends.
+        assert_eq!(r.tick(6.1, false, None), None);
+        assert!(!r.holding());
+        assert_eq!(r.tick(9.0, false, by), None, "no repeat without a press");
+    }
+
+    #[test]
+    fn held_arrows() {
+        let mut keys = ButtonInput::default();
+        assert_eq!(held_nudge(&keys), None);
+        keys.press(K::ArrowUp);
+        keys.press(K::ArrowLeft);
+        assert_eq!(held_nudge(&keys), Some(Vec2::new(-1.0, 1.0) * NUDGE_STEP));
+        keys.press(K::ShiftLeft);
+        assert_eq!(held_nudge(&keys), Some(Vec2::new(-1.0, 1.0) * NUDGE_FAR));
+        keys.press(K::ControlLeft);
+        assert_eq!(held_nudge(&keys), None, "Ctrl+arrow is not a nudge");
     }
 
     #[test]

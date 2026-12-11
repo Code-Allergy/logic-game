@@ -64,7 +64,8 @@ open tab (then click the canvas, or drag a slot onto it), `Esc` drops it
 (or the wire tool, or closes the Library; with nothing to drop it clears
 the selection), `Space` run or pause, `W` wire tool, `F` fit, `R` reset to
 tick 0, arrow keys pan (with parts selected they nudge them one grid
-step, five with `Shift`), `E` and `Shift+E` rotate the arrangement of
+step, five with `Shift`; held, they repeat, and the whole hold is one
+undo step), `E` and `Shift+E` rotate the arrangement of
 the selected parts a quarter turn, `H` and `V` flip it left to right or
 top to bottom (the parts keep their own orientation; the wires follow),
 `Delete` deletes the selected part (or parts),
