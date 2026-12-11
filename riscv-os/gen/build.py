@@ -106,6 +106,35 @@ def program_test(name, irq=(), typed=(), ticks=None):
     return {"name": f"runs {name}", "script": {"steps": steps}}
 
 
+def echo_race_check(data=None):
+    """On the model: echo's ring loses no byte when the UART interrupt
+    comes at any tick while the main loop takes a byte out of it. "A" is
+    typed; then 63 "B", "Z" and Enter come in at each tick of the next
+    400, one run each. The ring (64) fills with "AB...B" and Z waits in
+    the UART; the line holds 64, so every run must answer "A" and 63 "B"
+    exactly once. (A ring index stored before its byte was read let the
+    interrupt refill the slot: the line began with "Z".)"""
+    import copy
+    data = image("echo") if data is None else data
+    m = rv32os.Machine(data)
+    while b"> " not in m.tx:
+        m.step()
+    start = m.tick + 10
+    m.type_text(start, b"A")
+    while m.tick < start:
+        m.step()
+    want = b"you typed: A" + b"B" * 63 + b" ("
+    for d in range(400):
+        run = copy.deepcopy(m)
+        run.type_text(start + d, b"B" * 63 + b"Z\r")
+        while run.tick < start + d + 40000 and not run.tx.endswith(b"interrupts)\r\n> "):
+            run.step()
+        answers = run.tx.count(b"you typed: ")
+        if answers != 1 or want not in run.tx:
+            raise SystemExit(f"echo lost a byte with the interrupt at tick {d} after A:\n"
+                             + run.tx.decode("latin-1"))
+
+
 def main():
     args = sys.argv[1:]
     rom = os.path.join(SW, "echo.bin")
@@ -113,6 +142,7 @@ def main():
         rom = args[args.index("--rom") + 1]
         rom = None if rom == "none" else rom
     os.makedirs(BUILD, exist_ok=True)
+    echo_race_check()
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     for gen in ("cpu", "computer"):
         with open(os.path.join(BUILD, gen + ".json"), "w") as f:

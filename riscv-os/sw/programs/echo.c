@@ -14,6 +14,9 @@ static volatile uint8_t ring[RING];
 static volatile uint32_t ring_in, ring_out;
 static volatile uint32_t interrupts;
 
+/* The compiler keeps the accesses on either side where they are. */
+#define BARRIER() __asm__ volatile("" ::: "memory")
+
 __attribute__((interrupt("machine"))) static void on_trap(void) {
   uint32_t cause = csr_read(mcause);
   if (cause == CAUSE_EXTERNAL) {
@@ -24,7 +27,11 @@ __attribute__((interrupt("machine"))) static void on_trap(void) {
         UART_IER = 0;
         return;
       }
-      ring[ring_in++ % RING] = UART_RBR;
+      /* The byte first, then the count that says it is there. */
+      uint32_t in = ring_in;
+      ring[in % RING] = UART_RBR;
+      BARRIER();
+      ring_in = in + 1;
     }
     return;
   }
@@ -55,7 +62,12 @@ int main(void) {
   for (;;) {
     __asm__ volatile("wfi");
     while (ring_out != ring_in) {
-      char c = (char)ring[ring_out++ % RING];
+      /* The byte first, then the count that gives its slot back: an
+       * interrupt between them must not refill the slot unread. */
+      uint32_t out = ring_out;
+      char c = (char)ring[out % RING];
+      BARRIER();
+      ring_out = out + 1;
       if (c == '\r') {
         uart_puts("\r\nyou typed: ");
         for (uint32_t k = 0; k < len; k++) uart_putc(line[k]);
