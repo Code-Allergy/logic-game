@@ -28108,7 +28108,7 @@
           "kind": {
             "type": "Const",
             "w": 3,
-            "value": 2
+            "value": 3
           },
           "label": "mux_2_a_k",
           "x": 200.0,
@@ -28303,7 +28303,7 @@
           "kind": {
             "type": "Const",
             "w": 3,
-            "value": 3
+            "value": 2
           },
           "label": "mux_2_b_k",
           "x": 200.0,
