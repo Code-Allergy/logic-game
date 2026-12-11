@@ -650,8 +650,10 @@ parts = [
     (13, 12, part("reg_write_now", "And")), (13, 13, part("mem_write_now", "And")),
     (13, 14, part("csr_write", "And")), (14, 14, part("csr_write_now", "And")), (13, 15, part("mret_now", "And")),
     (8, 15, part("no_exception", "Not")), (9, 16, part("mem_read_now", "And")),
+    (14, 16, part("load_now", "And")),
     (15, 0, out("pc_out", 32)), (15, 5, out("addr", 32)), (15, 7, out("wdata", 32)), (15, 8, out("wmask", 32)),
     (15, 12, out("mem_read")), (15, 13, out("mem_write")), (15, 14, out("trap")), (15, 15, out("retire")),
+    (15, 16, out("load_done")),
 ]
 wires = [
     # Fetch: the PC, and what it will be next: the trap vector, mepc, or the
@@ -713,15 +715,19 @@ wires = [
     # either ends the instruction (commit) or traps instead.
     ["go", "run.a"], ["not_reset", "run.b"], ["run", "pc_enable.a", "commit.a", "trap_now.a"],
     ["not_trap", "commit.b"], ["traps.trap", "trap_now.b"],
-    ["commit", "reg_write_now.b", "mem_write_now.b", "csr_write_now.b", "mret_now.b", "retire", "csrs.retire"],
+    ["commit", "reg_write_now.b", "mem_write_now.b", "csr_write_now.b", "mret_now.b", "retire", "csrs.retire",
+     "load_now.b"],
     ["writes_rd", "reg_write_now.a"], ["reg_write_now", "registers.write"],
     ["ctl.mem_write", "mem_write_now.a"], ["mem_write_now", "store.write", "mem_write"],
     ["csr_write", "csr_write_now.a"], ["csr_write_now", "csrs.write"],
     ["system.is_mret", "mret_now.a"], ["mret_now", "csrs.mret"],
     ["trap_now", "csrs.trap", "trap"], ["traps.cause", "csrs.trap_cause"], ["traps.tval", "csrs.trap_tval"],
     # A load that traps does not read (so the program ROM does not wait for it).
-    ["traps.exception", "no_exception"], ["ctl.mem_read", "mem_read_now.a"], ["no_exception", "mem_read_now.b"],
-    ["mem_read_now", "mem_read"],
+    ["traps.exception", "no_exception"], ["ctl.mem_read", "mem_read_now.a", "load_now.a"],
+    ["no_exception", "mem_read_now.b"], ["mem_read_now", "mem_read"],
+    # A load that ends (on its last tick, without a trap): a device whose
+    # read takes something (the UART's RBR) takes it then, once.
+    ["load_now", "load_done"],
 ]
 MTVEC = 0x100
 PROGRAM = [

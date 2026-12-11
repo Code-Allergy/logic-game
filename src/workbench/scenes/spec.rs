@@ -78,6 +78,16 @@ pub struct Press {
     pub len: Option<Span>,
 }
 
+/// Text typed into a terminal at a tick: `{"tick": 300000, "text": "ls\r"}`
+/// (or `frame`), with `"terminal"` naming a root terminal part when there
+/// are several. Ticks count from the start of the warm-up, as a press's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Typed {
+    pub at: Span,
+    pub text: String,
+    pub terminal: Option<String>,
+}
+
 /// Changes to the design and the inputs before and while it is measured.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Setup {
@@ -89,6 +99,8 @@ pub struct Setup {
     /// Root inputs held from the start.
     pub inputs: Vec<(String, u64)>,
     pub presses: Vec<Press>,
+    /// Text typed into a terminal (extension `type`).
+    pub typed: Vec<Typed>,
 }
 
 /// Compiler options: a preset and what to switch off.
@@ -360,6 +372,27 @@ impl Scene {
                 presses.push(Press { input, at, len });
             }
         }
+        let mut typed = Vec::new();
+        if let Some(v) = o.take("type") {
+            let Value::Array(list) = v else {
+                return Err(format!("{what}: \"type\" takes a list"));
+            };
+            for t in list {
+                let mut t = Obj::new(t, &what)?;
+                let text = t
+                    .str("text")?
+                    .ok_or(format!("{what}: a type needs a \"text\""))?;
+                let at = match (t.num("tick")?, t.num("frame")?) {
+                    (Some(n), None) => Span::Ticks(n),
+                    (None, Some(n)) => Span::Frames(n),
+                    (None, None) => Span::Ticks(0),
+                    _ => return Err(format!("{what}: a type gives tick or frame, not both")),
+                };
+                let terminal = t.str("terminal")?;
+                t.finish()?;
+                typed.push(Typed { at, text, terminal });
+            }
+        }
         // (Presses in frames are resolved with the frame length of the
         // scene's console now, so the runner only sees ticks.)
         let resolve = |s: Span| -> Result<u64, String> {
@@ -381,10 +414,20 @@ impl Scene {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let typed = typed
+            .into_iter()
+            .map(|t| {
+                Ok(Typed {
+                    at: Span::Ticks(resolve(t.at)?),
+                    ..t
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let setup = Setup {
             load,
             inputs: pairs(o.take("inputs"), "inputs")?,
             presses,
+            typed,
         };
         let preset = o.str("preset")?.unwrap_or_else(|| "default".into());
         let compile = CompileSpec {
@@ -734,6 +777,18 @@ mod tests {
         let p = &parse(s).unwrap()[0].setup.presses[0];
         assert_eq!(p.at, Span::Ticks(70_224));
         assert_eq!(p.len, Some(Span::Ticks(2 * 70_224)));
+    }
+
+    #[test]
+    fn typing_resolves_to_ticks() {
+        let s = json!({"name": "g.x", "workspace": "../../gb/workspace",
+            "type": [{"frame": 2, "text": "ls\r"}, {"tick": 5, "text": "x", "terminal": "tty"}]});
+        let t = &parse(s).unwrap()[0].setup.typed;
+        assert_eq!(t[0].at, Span::Ticks(2 * 70_224));
+        assert_eq!(t[0].text, "ls\r");
+        assert_eq!(t[1].terminal.as_deref(), Some("tty"));
+        let s = json!({"name": "g.x", "workspace": "demo:a", "type": [{"text": "x", "tik": 1}]});
+        assert!(parse(s).unwrap_err().contains("tik"));
     }
 
     #[test]

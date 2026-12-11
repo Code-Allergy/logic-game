@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use super::memfile;
-use super::rig::{Memory, Rig, Signal, Snapshot, StateTarget};
+use super::rig::{Memory, Rig, Signal, Snapshot, StateTarget, Terminal};
 use crate::sim::challenges::expr::Expr;
 use crate::sim::source::{parse_int_text, valid_name};
 
@@ -143,7 +143,20 @@ enum Step {
     Snapshot(String),
     Restore(String),
     Reset,
+    /// Bytes into a terminal's receive queue.
+    Type(Terminal, Vec<u8>),
+    /// Run until the terminal shows `text`, looking every
+    /// [`TEXT_CHUNK`] ticks.
+    UntilText {
+        terminal: Terminal,
+        text: String,
+        max: u64,
+    },
+    ExpectText(Terminal, String),
 }
+
+/// Ticks between two looks at a terminal's text in `until_text`.
+const TEXT_CHUNK: u64 = 1024;
 
 fn number(v: &Value) -> Result<u64, String> {
     match v {
@@ -377,12 +390,53 @@ impl Reader<'_> {
         } else if take(&mut map, "reset").is_some() {
             done(&map)?;
             Ok(Step::Reset)
+        } else if let Some(v) = take(&mut map, "type") {
+            let terminal = self.terminal(&mut map)?;
+            done(&map)?;
+            let Value::String(text) = v else {
+                return Err("\"type\" takes the text to type (a string; \\r is Enter)".into());
+            };
+            Ok(Step::Type(terminal, text.into_bytes()))
+        } else if let Some(v) = take(&mut map, "until_text") {
+            let terminal = self.terminal(&mut map)?;
+            let max = match take(&mut map, "max_ticks") {
+                Some(v) => number(&v)?,
+                None => return Err("\"until_text\" needs \"max_ticks\"".into()),
+            };
+            done(&map)?;
+            let Value::String(text) = v else {
+                return Err("\"until_text\" takes the text to wait for (a string)".into());
+            };
+            Ok(Step::UntilText {
+                terminal,
+                text,
+                max,
+            })
+        } else if let Some(v) = take(&mut map, "expect_text") {
+            let terminal = self.terminal(&mut map)?;
+            done(&map)?;
+            let Value::String(text) = v else {
+                return Err("\"expect_text\" takes the text the terminal shows (a string)".into());
+            };
+            Ok(Step::ExpectText(terminal, text))
         } else {
             Err(
                 "unknown step (steps: set, poke, ticks, until, expect, read, load, store, \
-                 record, compare, snapshot, restore, reset)"
+                 record, compare, snapshot, restore, reset, type, until_text, expect_text)"
                     .into(),
             )
+        }
+    }
+
+    /// The step's `"terminal"`, or the only terminal of the circuit.
+    fn terminal(&mut self, map: &mut Map<String, Value>) -> Result<Terminal, String> {
+        match map.shift_remove("terminal") {
+            Some(Value::String(name)) => {
+                let path = self.state.aliases.get(&name).cloned().unwrap_or(name);
+                self.state.rig.terminal(Some(&path))
+            }
+            Some(_) => Err("\"terminal\" takes a part name".into()),
+            None => self.state.rig.terminal(None),
         }
     }
 
@@ -1154,6 +1208,59 @@ impl Runner<'_> {
                 );
             }
             Step::Reset => self.state.rig.reset(),
+            Step::Type(terminal, bytes) => {
+                self.state.rig.type_bytes(&terminal, &bytes);
+                let _ = writeln!(
+                    self.out,
+                    "typed {} byte(s) into {} at tick {}",
+                    bytes.len(),
+                    terminal.text,
+                    self.state.rig.tick_count()
+                );
+            }
+            Step::UntilText {
+                terminal,
+                text,
+                max,
+            } => {
+                let mut ran = 0;
+                loop {
+                    if self.state.rig.terminal_text(&terminal)?.contains(&text) {
+                        let _ = writeln!(
+                            self.out,
+                            "until_text {text:?}: shown at tick {}",
+                            self.state.rig.tick_count()
+                        );
+                        break;
+                    }
+                    if ran >= max {
+                        return Ok(Err(format!(
+                            "until_text {text:?}: not shown in {max} ticks (tick {}); {} shows:\n{}",
+                            self.state.rig.tick_count(),
+                            terminal.text,
+                            self.state.rig.terminal_text(&terminal)?
+                        )));
+                    }
+                    // Looked at every TEXT_CHUNK ticks, and after the last
+                    // ticks the script has left (as `until`, only the
+                    // ticks run count). With none left, the run says so.
+                    let n = TEXT_CHUNK.min(max - ran).min(self.budget.max(1));
+                    if let Err(f) = self.advance(n, None)? {
+                        return Ok(Err(f));
+                    }
+                    ran += n;
+                }
+            }
+            Step::ExpectText(terminal, text) => {
+                let shown = self.state.rig.terminal_text(&terminal)?;
+                if !shown.contains(&text) {
+                    return Ok(Err(format!(
+                        "expect_text at tick {}: {} does not show {text:?}; it shows:\n{shown}",
+                        self.state.rig.tick_count(),
+                        terminal.text
+                    )));
+                }
+            }
         }
         Ok(Ok(()))
     }

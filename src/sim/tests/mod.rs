@@ -19,6 +19,7 @@ mod rtl;
 mod rtl_cells;
 mod screens;
 mod speakers;
+mod terminals;
 mod visuals;
 mod waves;
 

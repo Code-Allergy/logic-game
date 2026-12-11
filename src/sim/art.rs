@@ -78,6 +78,7 @@ pub fn family(kind: &GateKind) -> Family {
         | G::Output { .. }
         | G::Display { .. }
         | G::Screen { .. }
+        | G::Terminal { .. }
         | G::Speaker { .. }
         | G::Clock { .. } => Family::Io,
         G::Delay { .. }

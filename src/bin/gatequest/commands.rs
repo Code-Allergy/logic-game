@@ -19,7 +19,8 @@ usage: gatequest <command> [args] [--json]
 
 commands:
   run <workspace> [--circuit c] [--rom file] [--ticks N | --frames N] [--set in=v ...]
-      [--off pass,..] [--screen out.png] [--audio out.wav] [--jit | --interp]
+      [--load part=file ...] [--type TICK:TEXT ...] [--off pass,..] [--screen out.png]
+      [--text] [--terminal out.png] [--audio out.wav] [--jit | --interp]
   test <workspace> [--circuit c] [--name t]
   bench [run|list|compare|merge|calibrate] [--tier quick|full] [--filter F] [--reps N]
       [--rounds N] [--out file] [--ab <other gatequest>]   (the scene runner; docs/performance.md)
@@ -158,10 +159,19 @@ fn run(rest: &[String]) -> Result<Output, String> {
     let a = args::parse(
         rest,
         &[
-            "circuit", "rom", "ticks", "frames", "screen", "audio", "set", "off",
+            "circuit", "rom", "ticks", "frames", "screen", "audio", "set", "off", "load", "type",
+            "terminal",
         ],
-        &["jit", "interp"],
+        &["jit", "interp", "text"],
     )?;
+    if a.value("audio").is_some() && !a.all("type").is_empty() {
+        // A recording runs in one piece: the typing would be lost.
+        return Err(
+            "--type cannot be used with --audio: a recording runs without \
+                    stopping to type, so the typing would be lost"
+                .into(),
+        );
+    }
     let opened = one_workspace(&a, "run")?;
     let setup = Setup {
         circuit: a.value("circuit").map(str::to_string),
@@ -171,6 +181,30 @@ fn run(rest: &[String]) -> Result<Output, String> {
         runtime: runtime_of(&a)?,
     };
     let mut m = Machine::build(&opened.workspace, &setup)?;
+    // Files into memories (a program into a ROM), as a script's `load`.
+    for spec in a.all("load") {
+        let (part, file) = spec
+            .split_once('=')
+            .ok_or_else(|| format!("--load takes part=file, not \"{spec}\""))?;
+        let memory = m.rig.memory(part.trim())?;
+        let load =
+            gate_quest::workbench::memfile::read(&json!({ "file": file.trim() }), memory.width)?;
+        m.rig.load(&memory, &load)?;
+    }
+    // Text to type into the terminal, each at its tick.
+    let mut typed: Vec<(u64, Vec<u8>)> = a
+        .all("type")
+        .iter()
+        .map(|spec| {
+            let (tick, text) = spec
+                .split_once(':')
+                .ok_or_else(|| format!("--type takes TICK:TEXT, not \"{spec}\""))?;
+            let tick = args::parse_count(tick.trim())
+                .ok_or_else(|| format!("--type: \"{tick}\" is not a tick"))?;
+            Ok((tick, unescape(text)))
+        })
+        .collect::<Result<_, String>>()?;
+    typed.sort_by_key(|(t, _)| *t);
     let (ticks, frames) = match (a.number("ticks")?, a.number("frames")?) {
         (Some(_), Some(_)) => return Err("--ticks or --frames, not both".into()),
         (Some(t), None) => (t, None),
@@ -198,6 +232,24 @@ fn run(rest: &[String]) -> Result<Output, String> {
     }
     let mut audio_text = None;
     let timed = match a.value("audio") {
+        None if !typed.is_empty() => {
+            let terminal = m.rig.terminal(None)?;
+            let mut done = gate_quest::workbench::machine::Timed {
+                ticks: 0,
+                elapsed: std::time::Duration::ZERO,
+            };
+            for (tick, bytes) in &typed {
+                let to = (*tick).min(ticks);
+                let t = m.run(to.saturating_sub(done.ticks), &[])?;
+                done.ticks += t.ticks;
+                done.elapsed += t.elapsed;
+                m.rig.type_bytes(&terminal, bytes);
+            }
+            let t = m.run(ticks - done.ticks, &[])?;
+            done.ticks += t.ticks;
+            done.elapsed += t.elapsed;
+            done
+        }
         None => m.run(ticks, &[])?,
         Some(out) => {
             // The run is the recording: its time includes recording.
@@ -235,9 +287,25 @@ fn run(rest: &[String]) -> Result<Output, String> {
         human.push_str(&format!("screen {path} written to {out}\n"));
         screen = json!({ "part": path, "file": out });
     }
+    let mut terminal = Value::Null;
+    if a.flag("text") || a.value("terminal").is_some() {
+        let (part, text) = m.terminal_text(None)?;
+        if a.flag("text") {
+            human.push_str(&format!("{part} shows:\n{text}\n"));
+        }
+        let mut file = Value::Null;
+        if let Some(out) = a.value("terminal") {
+            let (_, png) = m.terminal_png(None)?;
+            write_file(Path::new(out), &png)?;
+            human.push_str(&format!("terminal {part} written to {out}\n"));
+            file = out.into();
+        }
+        terminal = json!({ "part": part, "text": text, "file": file });
+    }
     Ok(Output {
         human,
         json: json!({
+            "terminal": terminal,
             "workspace": opened.name,
             "circuit": m.rig.circuit().name,
             "console": console,
@@ -632,4 +700,48 @@ fn suite_cmd(rest: &[String]) -> Result<Output, String> {
         }),
         ok: failed == 0 && not_run == 0,
     })
+}
+
+/// `\r`, `\n`, `\t`, `\e` (ESC), `\x41` and `\\` in a command-line text.
+fn unescape(text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            continue;
+        }
+        match chars.next() {
+            Some('r') => out.push(b'\r'),
+            Some('n') => out.push(b'\n'),
+            Some('t') => out.push(b'\t'),
+            Some('e') => out.push(0x1B),
+            Some('x') => {
+                let hex: String = chars.by_ref().take(2).collect();
+                out.push(u8::from_str_radix(&hex, 16).unwrap_or(b'?'));
+            }
+            Some(other) => {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(other.encode_utf8(&mut buf).as_bytes());
+            }
+            None => out.push(b'\\'),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_while_recording_is_refused() {
+        let args: Vec<String> = ["ws", "--audio", "out.wav", "--type", "100:ls\\r"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let e = run(&args).err().expect("refused");
+        assert!(e.contains("--type cannot be used with --audio"), "{e}");
+    }
 }

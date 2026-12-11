@@ -495,6 +495,12 @@ impl<'a> Builder<'a> {
         self.node(NodeKind::Speaker { mode, w, ring_bits }, inputs)
     }
 
+    /// A terminal (see [`NodeKind::Terminal`]); `inputs` are `tx`,
+    /// `tx_write`, `rx_take`, `None` for unconnected. Returns the node.
+    pub fn terminal(&mut self, tx_bits: u8, rx_bits: u8, inputs: &[Option<NetId>]) -> NodeId {
+        self.node(NodeKind::Terminal { tx_bits, rx_bits }, inputs)
+    }
+
     /// Add a state element with its inputs unconnected, for building
     /// feedback: use its output, then [`Self::connect`] its inputs later.
     /// Returns `(node, q)`.

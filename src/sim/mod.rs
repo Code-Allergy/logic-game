@@ -63,6 +63,8 @@ pub mod spatial_grid;
 pub mod speaker;
 pub mod stats;
 pub mod systems;
+pub mod teletype;
+pub mod terminal_input;
 pub mod view;
 pub mod visuals;
 pub mod waves;

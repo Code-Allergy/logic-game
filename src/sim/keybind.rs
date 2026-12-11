@@ -125,6 +125,7 @@ pub fn key_binding_system(
     inputs: Query<(Entity, &GateType, &PersistentGateData, &InputDrive), RootItems>,
     mut set: MessageWriter<SetInputValue>,
     mut sfx: crate::audio::Sfx,
+    capture: Option<Res<super::terminal_input::KeyboardCapture>>,
 ) {
     // Keys that went down or up this frame: what the player did.
     let mut moved: Vec<KeyCode> = Vec::new();
@@ -142,6 +143,10 @@ pub fn key_binding_system(
     }
     if !bridge.is_some_and(|b| b.is_running()) {
         return;
+    }
+    // A terminal has the keyboard: the keys are its, bound inputs let go.
+    if capture.is_some_and(|c| c.active()) {
+        held.0.clear();
     }
     // One sound a direction a frame, however many inputs a key drives.
     let (mut on, mut off) = (false, false);

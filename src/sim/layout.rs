@@ -56,9 +56,10 @@ impl Role {
     pub fn of(kind: &GateKind) -> Role {
         match kind {
             GateKind::Input { .. } => Role::Input,
-            GateKind::Output { .. } | GateKind::Display { .. } | GateKind::Screen { .. } => {
-                Role::Output
-            }
+            GateKind::Output { .. }
+            | GateKind::Display { .. }
+            | GateKind::Screen { .. }
+            | GateKind::Terminal { .. } => Role::Output,
             GateKind::Delay { .. } | GateKind::Register { .. } | GateKind::SrLatch => Role::State,
             _ => Role::Logic,
         }

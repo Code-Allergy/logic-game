@@ -10,6 +10,8 @@ Memory map (the top hex digit of an address picks the device):
 
     0 program ROM   1 RAM   2 screen   3 terminal   4 keys, timer, ...
     5 CLINT: msip (+0), mtimecmp (+0x4000), mtime (+0xBFF8)
+    6 UART: a 16550 as far as a driver needs one (riscv-os/model/rv32os.py),
+      joined to the root's Terminal part `tty`
 
 The CLINT is decoded by address bits 15..14 (00 msip, 01 mtimecmp, 1x
 mtime) and bit 2 (which half of a 64-bit register). mtime counts ticks
@@ -38,7 +40,7 @@ lib.EDITS[:] = [e for e in lib.EDITS if e["circuit"] not in ("address_decoder", 
 
 M32 = m.M32
 M64 = m.M64
-DEVICES = ["rom", "ram", "screen", "terminal", "io", "clint"]
+DEVICES = ["rom", "ram", "screen", "terminal", "io", "clint", "uart"]
 BUTTONS, KEYS = rv.BUTTONS, rv.KEYS
 assert m.ROM_BITS == rv.ROM_BITS and m.RAM_BITS == rv.RAM_BITS
 
@@ -53,7 +55,7 @@ chip("address_decoder", place(parts), wires,
       table("each device", ["addr"], [f"is_{d}" for d in DEVICES],
             [[a] + [int(a >> 28 == i) for i in range(len(DEVICES))]
              for a in (0, 0x0000FFFC, 0x10000000, 0x1000FFFF, 0x20003FFF, 0x30000010, 0x40000004,
-                       0x5000BFF8, 0x60000000, 0xF0000000)]), unopt()])
+                       0x5000BFF8, 0x60000005, 0x70000000, 0xF0000000)]), unopt()])
 
 # ── masked_write: a word with only the bits of `mask` replaced ───────────
 chip("masked_write", place([
@@ -126,6 +128,75 @@ clint_steps = [
     {"ticks": 1, "expect": {"mtip": 1, "mtime_out": 13}}]
 chip("clint", place(parts), wires, [sequence("registers and the timer", clint_steps)])
 
+# ── uart: a 16550 as far as a driver needs one ───────────────────────────
+# The registers are bytes at offsets 0..7 (addr bits 2..0); a load reads the
+# word of four that holds its byte. `read` is a load from the UART that
+# ended this tick (the CPU's load_done): at offset 0 it takes the byte the
+# terminal shows (`rx_take`). DLAB (LCR bit 7) hides THR, RBR and IER behind
+# the divisor latches, which read 0 and keep nothing.
+parts = [(0, 0, inp("addr", 32)), (0, 2, inp("write")), (0, 3, inp("byte", 8)), (0, 4, inp("read")),
+         (0, 6, inp("rx", 8)), (0, 7, inp("rx_ready")),
+         (1, 0, const("reg_thr", 0, 3)), (1, 1, const("reg_ier", 1, 3)), (1, 2, const("reg_lcr", 3, 3)),
+         (1, 3, const("reg_scr", 7, 3)),
+         (2, 0, part("at_thr", "Eq", 3)), (2, 1, part("at_ier", "Eq", 3)), (2, 2, part("at_lcr", "Eq", 3)),
+         (2, 3, part("at_scr", "Eq", 3)),
+         (2, 5, part("latches", "Not")),
+         (3, 0, part("thr_open", "And")), (4, 0, part("send", "And")), (4, 4.5, part("take", "And")),
+         (3, 1, part("ier_open", "And")), (4, 1, part("write_ier", "And")),
+         (4, 2, part("write_lcr", "And")), (4, 3, part("write_scr", "And")),
+         (5, 1, part("ier", "Register")), (5, 2, part("lcr", "Register", 8)), (5, 3, part("scr", "Register", 8)),
+         # The interrupt: enabled, and a byte in.
+         (6, 6, part("pending", "And")),
+         # What a read sees.
+         (6, 0, part("rbr", "Switch", 8)), (6, 1, part("ier_byte", "Extend", **{"from": 1, "to": 8, "signed": False})),
+         (7, 1, part("ier_shown", "Switch", 8)),
+         (6, 8, const("iir_none", 1, 8)), (6, 9, const("iir_rx", 4, 8)), (7, 8, part("iir", "Mux", 8)),
+         (6, 10, const("zeros_4", 0, 4)), (6, 11, const("sent", 3, 2)), (6, 12, const("zero_1", 0, 1)),
+         (7, 10, part("lsr", "Merge", widths=[1, 4, 2, 1])),
+         (7, 12, const("zero_8", 0, 8)), (7, 13, const("msr", 0xB0, 8)),
+         (8, 2, part("word_0", "Merge", widths=[8, 8, 8, 8])), (8, 10, part("word_1", "Merge", widths=[8, 8, 8, 8])),
+         (9, 5, part("read_word", "Mux", 32)),
+         (10, 0, out("tx", 8)), (10, 1, out("tx_write")), (10, 3, out("rx_take")), (10, 5, out("rdata", 32)),
+         (10, 7, out("irq"))]
+wires = [["addr:0..3", "at_thr.a", "at_ier.a", "at_lcr.a", "at_scr.a"], ["reg_thr", "at_thr.b"],
+         ["reg_ier", "at_ier.b"], ["reg_lcr", "at_lcr.b"], ["reg_scr", "at_scr.b"],
+         ["lcr:7", "latches"],
+         ["at_thr", "thr_open.a"], ["latches", "thr_open.b", "ier_open.b", "rbr.en", "ier_shown.en"],
+         ["thr_open", "send.a", "take.a"], ["write", "send.b", "write_ier.b", "write_lcr.b", "write_scr.b"],
+         ["read", "take.b"],
+         ["at_ier", "ier_open.a"], ["ier_open", "write_ier.a"], ["at_lcr", "write_lcr.a"],
+         ["at_scr", "write_scr.a"],
+         ["byte:0", "ier.d"], ["write_ier", "ier.en"], ["byte", "lcr.d", "scr.d", "tx"],
+         ["write_lcr", "lcr.en"], ["write_scr", "scr.en"],
+         ["send", "tx_write"], ["take", "rx_take"],
+         ["ier", "pending.a", "ier_byte"], ["rx_ready", "pending.b", "lsr.a0"], ["pending", "irq", "iir.sel"],
+         ["rx", "rbr.d"], ["ier_byte", "ier_shown.d"], ["iir_none", "iir.a"], ["iir_rx", "iir.b"],
+         ["zeros_4", "lsr.a1"], ["sent", "lsr.a2"], ["zero_1", "lsr.a3"],
+         ["rbr", "word_0.a0"], ["ier_shown", "word_0.a1"], ["iir", "word_0.a2"], ["lcr", "word_0.a3"],
+         ["zero_8", "word_1.a0"], ["lsr", "word_1.a1"], ["msr", "word_1.a2"], ["scr", "word_1.a3"],
+         ["word_0", "read_word.a"], ["word_1", "read_word.b"], ["addr:2", "read_word.sel"],
+         ["read_word", "rdata"]]
+U = 0x60000000
+# Step i's tick runs on the inputs of step i - 1 (registers take them then);
+# what a step expects is read with its own inputs, after that tick.
+uart_steps = [
+    {"set": {"addr": U + 5, "rx": 0x41, "rx_ready": 1}, "ticks": 1, "expect": {"rdata": 0xB06100, "irq": 0}},
+    {"set": {"addr": U + 1, "write": 1, "byte": 1}, "ticks": 1,
+     "expect": {"rdata": 0x00010041, "irq": 0, "tx_write": 0}},
+    {"set": {"write": 0}, "ticks": 1, "expect": {"rdata": 0x00040141, "irq": 1}},
+    # A read of RBR takes the byte; a read elsewhere does not.
+    {"set": {"addr": U, "read": 1}, "ticks": 1, "expect": {"rx_take": 1}},
+    {"set": {"addr": U + 5}, "ticks": 1, "expect": {"rx_take": 0}},
+    {"set": {"read": 0, "addr": U, "write": 1, "byte": 0x5A}, "ticks": 1, "expect": {"tx": 0x5A, "tx_write": 1}},
+    # DLAB: THR, RBR and IER are the divisor latches.
+    {"set": {"addr": U + 3, "byte": 0x80}, "ticks": 1, "expect": {"tx_write": 0}},
+    {"set": {"addr": U, "byte": 0x0C}, "ticks": 1, "expect": {"tx_write": 0, "rdata": 0x80040000}},
+    {"set": {"read": 1, "write": 0}, "ticks": 1, "expect": {"rx_take": 0}},
+    {"set": {"read": 0, "addr": U + 3, "write": 1, "byte": 0x03}, "ticks": 1},
+    {"set": {"addr": U + 7, "byte": 0xA5}, "ticks": 1},
+    {"set": {"addr": U + 4, "write": 0, "rx_ready": 0}, "ticks": 1, "expect": {"rdata": 0xA5B06000, "irq": 0}}]
+chip("uart", place(parts), wires, [sequence("registers, a byte in and out, DLAB", uart_steps)])
+
 # ── main: the computer ───────────────────────────────────────────────────
 parts = [(0, 0, inp("reset")), (0, 1, inp("external_irq"))]
 parts += [(0, 9 + i, inp(b, key=KEYS[b])) for i, b in enumerate(BUTTONS)]
@@ -139,32 +210,42 @@ parts += [
     (10.5, 8, part("terminal", "Screen", mode="Text", width=32, height=16, scale=2)),
     (4, 10, part("write_io", "And")), (5, 11, use("devices", "io")),
     (4, 13, part("write_clint", "And")), (5, 14, use("timer", "clint")),
+    (4, 17, part("write_uart", "And")), (4, 18, part("uart_load", "And")), (5, 18, use("serial", "uart")),
+    (6, 20, part("any_irq", "Or")),
+    (10.5, 19, part("tty", "Terminal", cols=80, rows=25, scale=1)),
     (6, 2, part("read_ram_or_rom", "Mux", 32)), (7, 2, part("read_io", "Mux", 32)), (8, 2, part("read_clint", "Mux", 32)),
+    (8, 0.8, part("read_uart", "Mux", 32)),
     (7, 0, part("pc", "Display", 32)), (7, 14, part("leds", "Display", 32)),
     (7, 15, out("console", 8)), (7, 16, out("console_write")), (7, 17, out("trap")),
 ]
 wires = [
-    ["reset", "cpu.reset", "program.reset"], ["external_irq", "cpu.meip"],
+    ["reset", "cpu.reset", "program.reset"], ["external_irq", "any_irq.a"], ["serial.irq", "any_irq.b"],
+    ["any_irq", "cpu.meip"],
     ["cpu.pc_out", "program.pc", "pc"], ["program.inst", "cpu.inst"], ["program.ready", "cpu.ready"],
-    ["cpu.addr", "program.addr", "device.addr", "devices.addr", "timer.addr"],
+    ["cpu.addr", "program.addr", "device.addr", "devices.addr", "timer.addr", "serial.addr"],
     ["cpu.mem_read", "read_rom.a"], ["device.is_rom", "read_rom.b", "read_ram_or_rom.sel"],
     ["read_rom", "program.read_data"],
     [f"cpu.addr:2..{2 + m.RAM_BITS}", "ram.waddr", "ram.raddr0"],
     ["cpu.wdata", "ram.wdata", "stored_byte.word", "devices.wdata", "timer.wdata"],
     ["cpu.wmask", "ram_mask.d", "timer.wmask"], ["device.is_ram", "ram_mask.en"], ["ram_mask", "ram.we"],
     ["cpu.addr:0..2", "stored_byte.offset"],
-    ["cpu.mem_write", "write_screen.a", "write_terminal.a", "write_io.a", "write_clint.a"],
+    ["cpu.mem_write", "write_screen.a", "write_terminal.a", "write_io.a", "write_clint.a", "write_uart.a"],
     ["device.is_screen", "write_screen.b"], ["device.is_terminal", "write_terminal.b"],
     ["device.is_io", "write_io.b", "read_io.sel"], ["device.is_clint", "write_clint.b", "read_clint.sel"],
+    ["device.is_uart", "write_uart.b", "uart_load.b", "read_uart.sel"],
+    ["write_uart", "serial.write"], ["cpu.load_done", "uart_load.a"], ["uart_load", "serial.read"],
+    ["serial.tx", "tty.tx"], ["serial.tx_write", "tty.tx_write"], ["serial.rx_take", "tty.rx_take"],
+    ["tty.rx", "serial.rx"], ["tty.rx_ready", "serial.rx_ready"],
     ["cpu.addr:0..14", "screen.addr"], ["write_screen", "screen.we"], ["stored_byte.byte", "screen.wdata"],
     ["cpu.addr:0..9", "terminal.addr"], ["write_terminal", "terminal.we"],
-    ["stored_byte.byte", "terminal.char", "devices.byte"],
+    ["stored_byte.byte", "terminal.char", "devices.byte", "serial.byte"],
     ["write_io", "devices.write"], *[[b, f"devices.{b}"] for b in BUTTONS],
     ["write_clint", "timer.write"],
     ["timer.mtime_out", "cpu.mtime"], ["timer.msip", "cpu.msip"], ["timer.mtip", "cpu.mtip"],
     ["ram.rdata0", "read_ram_or_rom.a"], ["program.data", "read_ram_or_rom.b"],
     ["read_ram_or_rom", "read_io.a"], ["devices.rdata", "read_io.b"],
-    ["read_io", "read_clint.a"], ["timer.rdata", "read_clint.b"], ["read_clint", "cpu.rdata"],
+    ["read_io", "read_clint.a"], ["timer.rdata", "read_clint.b"], ["read_clint", "read_uart.a"],
+    ["serial.rdata", "read_uart.b"], ["read_uart", "cpu.rdata"],
     ["devices.leds", "leds"], ["devices.console", "console"], ["devices.console_write", "console_write"],
     ["cpu.trap", "trap"],
 ]

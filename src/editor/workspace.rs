@@ -1156,12 +1156,18 @@ pub fn exit_save_plan(
 /// committed `nes` workspace, its cartridges empty (the player inserts a
 /// game; see `romload::empty_cartridge_notice_system`); the Game
 /// Boy the committed `gb` workspace, with Libbet in its slot; `riscv` is
-/// the RISC-V computer (`riscv/README.md`), with a game in its ROM.
+/// the RISC-V computer (`riscv/README.md`), with a game in its ROM;
+/// `riscv-os` the one with CSRs, interrupts and a UART
+/// (`riscv-os/README.md`), with the echo program in its ROM, to type into.
 #[cfg(target_arch = "wasm32")]
 pub const WEB_WORKSPACES: &[(&str, &str)] = &[
     ("nes", include_str!("../../nes/workspace/manifest.json")),
     ("gb", include_str!("../../gb/workspace/manifest.json")),
     ("riscv", include_str!("../../riscv/workspace/manifest.json")),
+    (
+        "riscv-os",
+        include_str!("../../riscv-os/workspace/manifest.json"),
+    ),
 ];
 #[cfg(not(target_arch = "wasm32"))]
 pub const WEB_WORKSPACES: &[(&str, &str)] = &[];
@@ -1192,8 +1198,8 @@ pub fn builtin_workspaces_dir() -> Option<PathBuf> {
 /// The console workspaces a native release ships as built-ins (staged
 /// from `<name>/workspace` by `scripts/stage-release.sh`; see
 /// `THIRD-PARTY.txt`): the NES (cartridges empty), the Game Boy (Libbet
-/// in its slot) and the RISC-V computer.
-pub const NATIVE_BUILTINS: [&str; 3] = ["nes", "gb", "riscv"];
+/// in its slot) and the two RISC-V computers.
+pub const NATIVE_BUILTINS: [&str; 4] = ["nes", "gb", "riscv", "riscv-os"];
 
 /// The player's saved workspace names (see [`WorkspaceStore::player`]).
 pub fn load_saved_workspace_names() -> io::Result<Vec<String>> {

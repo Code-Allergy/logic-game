@@ -1278,6 +1278,26 @@ fn edit_kind_params(
     match &mut k {
         GateKind::Screen { .. } => edit_screen_params(ui, palette, &mut k),
         GateKind::Speaker { .. } => edit_speaker_params(ui, palette, &mut k),
+        GateKind::Terminal { cols, rows, scale } => {
+            ui.horizontal(|ui| {
+                ui.label("Columns");
+                ui.add(egui::DragValue::new(cols).range(super::kind::TERMINAL_COLS));
+                ui.label("Rows");
+                ui.add(egui::DragValue::new(rows).range(super::kind::TERMINAL_ROWS));
+            });
+            ui.horizontal(|ui| {
+                ui.label("Pixel size");
+                ui.add(egui::DragValue::new(scale).range(1..=super::kind::MAX_SCREEN_SCALE));
+            });
+            ui.label(
+                egui::RichText::new(
+                    "Bytes written to tx show as text; click the terminal while the circuit \
+                     runs to type into it (Ctrl+] or a click outside gives the keyboard back).",
+                )
+                .size(13.0)
+                .color(egui_color(palette.text_secondary)),
+            );
+        }
         GateKind::Clock {
             period,
             duty,

@@ -5,8 +5,9 @@ operating system needs from its CPU: control and status registers, traps
 and interrupts. It is the first stage of the plan in
 [docs/riscv-linux-plan.md](../docs/riscv-linux-plan.md): Apache NuttX with
 its shell first, Linux later. Today it runs programs written for it, and
-the official RISC-V privileged-architecture tests; the serial terminal and
-the operating system come in the next stages.
+the official RISC-V privileged-architecture tests, and talks to you through
+a UART and a serial terminal you can type into; the operating system comes
+in the next stage.
 
 Everything in `riscv` is still here and works the same way: the RV32IM
 CPU that does one instruction per tick (a multiply or divide 34), 64 KiB
@@ -73,7 +74,43 @@ FENCE.I do nothing either, as there is no cache.
 
 It has the layout of SiFive's CLINT, which NuttX and Linux know, and is
 decoded by address bits 15 and 14 and 2. The rest of the memory map is
-`riscv`'s.
+`riscv`'s, and the UART's.
+
+### The UART and the terminal
+
+At `0x6000_0000` is a UART with the registers of a 16550, as far as a
+driver needs them (NuttX's and Linux's 16550 drivers, and `os.h`'s
+`uart_putc` and `uart_getc`). Registers are bytes, one per address; a load
+of a word reads four of them.
+
+| Offset | Register | |
+|---|---|---|
+| 0 | RBR (read) | the next byte typed; reading it takes it |
+| 0 | THR (write) | a byte to send: it goes to the terminal at once |
+| 1 | IER | bit 0: the interrupt while a byte is waiting; the rest read 0 |
+| 2 | IIR (read) | 0x04 while that interrupt is pending, 0x01 otherwise |
+| 3 | LCR | kept; bit 7 (DLAB) puts the divisor latches at 0 and 1, which read 0 and keep nothing |
+| 5 | LSR (read) | bit 0: a byte is waiting; bits 5 and 6: always room to send |
+| 6 | MSR (read) | 0xB0: CTS, DSR and DCD on |
+| 7 | SCR | a byte kept for the driver |
+
+There is no baud rate and no FIFO to set up: FCR writes are ignored. The
+UART's interrupt is ORed with the `external_irq` input into MEIP.
+
+Its other side is the root's `tty`, a [Terminal](../docs/terminal.md)
+part: what the program sends shows there, and while the simulation runs a
+click on it takes the keyboard, so what you type comes in through RBR
+(Ctrl+] or a click elsewhere gives the keyboard back). The workspace
+ships with `sw/programs/echo.c` in its ROM, a line editor driven by the
+interrupt: open `riscv-os` from the workspace list (it is built into the
+game), run, click the terminal and type. From the command line:
+
+```sh
+gatequest run riscv-os/workspace --ticks 120000 --type '30000:hello\r' --text
+```
+
+Another program goes in with `--load program/rom=file.bin`, or by
+loading it into the program ROM in the editor.
 
 ## The chips
 
@@ -94,8 +131,8 @@ new `cpu` with these:
 | `trap_unit` | whether this instruction traps, its cause and `mtval`: a chain of muxes, lowest priority first |
 | `cpu` | the `riscv` CPU with all of that: the next PC is `mtvec` on a trap, `mepc` on MRET |
 
-and `riscv-os/gen/computer.py` adds `clint`, `masked_write` (a word with
-only the masked bits replaced: `mtimecmp` by bytes) and a six-device
+and `riscv-os/gen/computer.py` adds `clint`, `uart`, `masked_write` (a word with
+only the masked bits replaced: `mtimecmp` by bytes) and a seven-device
 `address_decoder`. The decoder's `halt` of `riscv` is not used: an
 unknown instruction traps instead.
 
@@ -104,15 +141,17 @@ unknown instruction traps instead.
 ```sh
 cargo build --release -p gate_quest --features mcp --bin gatequest-mcp
 riscv-os/tests/build.sh        # the ISA tests and ours, each run on the model first
-python3 riscv-os/gen/build.py  # the workspace: generate, apply, run every stored test, save
+riscv-os/sw/build.sh           # the programs (echo), with clang and ld.lld
+python3 riscv-os/gen/build.py  # the workspace: generate, apply, echo in the ROM, run every stored test, save
 riscv-os/tests/run.sh          # the suites on the saved workspace
 ```
 
 - `riscv-os/model/rv32os.py` is the reference model, tick for tick. Every
   new chip's stored tests are generated from it.
-- The root's stored tests run seven programs to the end and compare the
+- The root's stored tests run eight programs to the end and compare the
   registers, `mtime`, `mcycle`, `minstret`, `mepc`, `mcause` and `mtval`
-  with the model.
+  with the model. One of them, `echo`, types two lines into the terminal
+  (one with a backspace) and checks what it answers.
 - The suites: riscv-tests `rv32ui`, `rv32um`, `rv32mi`, our own tests of
   interrupts and illegal instructions, and co-simulation of the PC against
   the model ([tests/README.md](tests/README.md)).

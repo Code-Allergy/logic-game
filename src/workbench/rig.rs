@@ -192,6 +192,9 @@ pub struct Snapshot {
     /// The root inputs the logic had seen, and as last set.
     settled: Vec<u64>,
     staged: Vec<u64>,
+    /// Bytes typed and not yet in a terminal's queue: they belong to this
+    /// moment, as the queue itself (in `state`) does.
+    feeds: logi_sim::terminal::TerminalFeeds,
 }
 
 /// Import `state` into `sim` and settle it with the inputs `settled`,
@@ -209,6 +212,9 @@ fn import(sim: &mut Sim, state: &StateSnapshot, settled: &[u64], staged: &[u64])
 }
 
 /// A private simulation of one circuit.
+/// Ticks between two looks at the bytes waiting for a terminal.
+const TERMINAL_CHUNK: u64 = 1024;
+
 pub struct Rig {
     /// The workspace with the circuit under test as its root.
     ws: WorkspaceDocument,
@@ -236,6 +242,32 @@ pub struct Rig {
     cells: HashMap<CellKey, Result<Roles, String>>,
     /// How to name each node of the design in messages (filled on use).
     labels: HashMap<(DefId, NodeId), String>,
+    /// Bytes on their way into terminals (`type`), and what each terminal
+    /// read so far shows (as the game's picture of it builds it).
+    feeds: logi_sim::terminal::TerminalFeeds,
+    screens: HashMap<NodePath, crate::sim::visuals::TerminalView>,
+    /// Times the simulation went back to another state (a reset, a
+    /// snapshot restored): what the terminals showed is of the run before.
+    restarts: u64,
+}
+
+/// A terminal of the circuit, found by [`Rig::terminal`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Terminal {
+    /// What the script called it.
+    pub text: String,
+    pub target: logi_sim::terminal::TerminalTarget,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+impl Terminal {
+    fn at(&self) -> NodePath {
+        NodePath {
+            instances: self.target.path.clone(),
+            node: self.target.node,
+        }
+    }
 }
 
 fn compile(
@@ -300,6 +332,9 @@ impl Rig {
             unwritable: Default::default(),
             cells: HashMap::new(),
             labels: HashMap::new(),
+            feeds: Default::default(),
+            screens: HashMap::new(),
+            restarts: 0,
         };
         rig.index_keys();
         Ok(rig)
@@ -393,10 +428,122 @@ impl Rig {
 
     pub fn tick(&mut self) {
         self.sim.tick();
+        if self.feeds.active() {
+            self.feeds.flush(&mut self.sim);
+        }
     }
 
     pub fn run(&mut self, ticks: u64) {
-        self.sim.run(ticks);
+        // Bytes typed beyond what a terminal's queue holds go in as the
+        // circuit takes them: between chunks.
+        let mut left = ticks;
+        while left > 0 {
+            let n = if self.feeds.active() {
+                left.min(TERMINAL_CHUNK)
+            } else {
+                left
+            };
+            self.sim.run(n);
+            left -= n;
+            if self.feeds.active() {
+                self.feeds.flush(&mut self.sim);
+            }
+        }
+    }
+
+    /// The terminal part at `text` (`cpu/tty`), or with `None` the only
+    /// terminal of the circuit under test.
+    pub fn terminal(&mut self, text: Option<&str>) -> Result<Terminal, String> {
+        let ws = self.ws.clone();
+        let (doc, path, id, name) = match text {
+            Some(text) => {
+                let mut steps: Vec<&str> = text.split('/').map(str::trim).collect();
+                let last = steps.pop().unwrap_or_default();
+                let (doc, path) = self.descend(&ws, &steps)?;
+                let ids = self.part(doc, last)?;
+                let [id] = ids.as_slice() else {
+                    return Err(format!("\"{text}\" names {} parts; pick one", ids.len()));
+                };
+                (doc, path, *id, text.to_string())
+            }
+            None => {
+                let found: Vec<&crate::sim::DocNode> = ws
+                    .root
+                    .nodes
+                    .iter()
+                    .filter(|n| matches!(n.kind, GateKind::Terminal { .. }))
+                    .collect();
+                match found.as_slice() {
+                    [one] => (
+                        &ws.root,
+                        Vec::new(),
+                        one.id,
+                        one.label.clone().unwrap_or_else(|| "the terminal".into()),
+                    ),
+                    [] => return Err("the circuit has no terminal".into()),
+                    _ => {
+                        return Err(
+                            "the circuit has several terminals: say which (\"terminal\")".into(),
+                        );
+                    }
+                }
+            }
+        };
+        let node = doc.node(id).expect("named parts are in the document");
+        let GateKind::Terminal { cols, rows, .. } = node.kind else {
+            return Err(format!("\"{name}\" is not a terminal"));
+        };
+        let NodeKind::Terminal { rx_bits, .. } = node.kind.to_netlist().expect("simulated") else {
+            unreachable!("a terminal part is a terminal node");
+        };
+        Ok(Terminal {
+            text: name,
+            target: logi_sim::terminal::TerminalTarget {
+                path,
+                node: self.node(doc, id)?,
+                rx_bits,
+            },
+            cols,
+            rows,
+        })
+    }
+
+    /// Put `bytes` into a terminal's receive queue (they come out one a
+    /// tick, as the circuit takes them).
+    pub fn type_bytes(&mut self, terminal: &Terminal, bytes: &[u8]) {
+        self.feeds
+            .push(terminal.target.clone(), bytes, Some(&mut self.sim));
+    }
+
+    /// What a terminal shows now: its text, built from every byte it sent
+    /// since the rig first looked (or since a reset).
+    pub fn terminal_text(&mut self, terminal: &Terminal) -> Result<String, String> {
+        Ok(self.terminal_screen(terminal)?.text())
+    }
+
+    /// What a terminal shows now, as a teletype (its grid and cursor).
+    pub fn terminal_screen(
+        &mut self,
+        terminal: &Terminal,
+    ) -> Result<&crate::sim::teletype::Teletype, String> {
+        let at = terminal.at();
+        let index = self
+            .sim
+            .mem_index(&at)
+            .ok_or_else(|| format!("\"{}\" has no memory to read", terminal.text))?;
+        let mem = self.sim.mem(index);
+        let view = self.screens.entry(at).or_insert_with(|| {
+            crate::sim::visuals::TerminalView::new(&GateKind::Terminal {
+                cols: terminal.cols,
+                rows: terminal.rows,
+                scale: 1,
+            })
+            .expect("a terminal's view")
+        });
+        // Bytes the ring lost show as `[...]`, as in the game, so a text
+        // never matches across the gap.
+        view.update(Some(mem), self.restarts);
+        Ok(&view.tty)
     }
 
     /// Run the simulation with these runtime options from now on (the
@@ -409,6 +556,7 @@ impl Rig {
             .map_err(|e| e.0)?;
         import(&mut sim, &state, &settled, &staged);
         self.sim = sim;
+        self.feeds.resolve(Some(&self.sim));
         self.sim_options = options;
         Ok(())
     }
@@ -499,9 +647,12 @@ impl Rig {
         rec
     }
 
-    /// Back to power-on: state cleared, tick 0, inputs kept.
+    /// Back to power-on: state cleared, tick 0, inputs kept. Bytes still
+    /// waiting to be typed are dropped.
     pub fn reset(&mut self) {
         self.sim.reset();
+        self.feeds.clear();
+        self.restarts += 1;
     }
 
     /// The whole simulation: state, tick, and the root inputs (those the
@@ -512,6 +663,7 @@ impl Rig {
             state: self.sim.export_state(),
             settled,
             staged,
+            feeds: self.feeds.clone(),
         }
     }
 
@@ -522,6 +674,11 @@ impl Rig {
             &snapshot.settled,
             &snapshot.staged,
         );
+        self.feeds = snapshot.feeds.clone();
+        self.feeds.resolve(Some(&self.sim));
+        // The terminals show again what the restored state sent (as much
+        // as their rings hold).
+        self.restarts += 1;
     }
 
     /// The root inputs as of the last settle, and as last set.
@@ -853,6 +1010,7 @@ impl Rig {
         let (settled, staged) = self.input_values();
         import(&mut sim, &state, &settled, &staged);
         self.sim = sim;
+        self.feeds.resolve(Some(&self.sim));
         self.index_keys();
         Ok(())
     }
