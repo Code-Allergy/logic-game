@@ -16,6 +16,8 @@
 //! - `ui`: the file card, the Library drawer, the wire builder and
 //!   placement by click.
 //! - `hud`: the parts bar, minimap, zoom, build pill, signals and toasts.
+//! - `diagnostics`: the errors and warnings list, the jump to a part
+//!   (`F8`), and what the build pill shows of it.
 //! - `parts`: the parts bar's catalogue (tabs, number keys, names).
 //! - `chips`: the selection card (Make chip, Delete for several parts),
 //!   the Make chip dialog and the chip update prompt.
@@ -51,6 +53,7 @@ pub mod challenge;
 pub mod chips;
 pub mod clipboard;
 pub mod demo_map;
+pub mod diagnostics;
 pub mod files;
 pub mod gb_cartridge;
 pub mod hide_save;
@@ -245,6 +248,7 @@ impl Plugin for EditorPlugin {
             .init_resource::<waveform::WaveUi>()
             .init_resource::<chips::MakeChipDialog>()
             .init_resource::<stats::StatsPanel>()
+            .init_resource::<diagnostics::DiagnosticsPanel>()
             .init_resource::<challenge::ActiveChallenge>()
             .init_resource::<challenge::LessonWatch>()
             .init_resource::<challenge::PartsHint>()
@@ -283,7 +287,14 @@ impl Plugin for EditorPlugin {
                     challenge::back_to_challenge_system,
                 ),
             )
-            .add_systems(Update, stats::stats_compute_system)
+            .add_systems(
+                Update,
+                (
+                    stats::stats_compute_system,
+                    diagnostics::diagnostics_compute_system,
+                    diagnostics::diagnostics_jump_system,
+                ),
+            )
             .add_systems(Update, terminal_capture_status_system)
             .add_systems(
                 EguiPrimaryContextPass,
@@ -296,6 +307,8 @@ impl Plugin for EditorPlugin {
                     hud::signals_card_system,
                     waveform::waveform_card_system,
                     stats::stats_panel_system,
+                    diagnostics::diagnostics_panel_system,
+                    diagnostics::diagnostics_keys_system,
                     hud::toast_system,
                     hud::drawer_sound_system.after(editor_ui_system),
                     hud::editor_keys_system,

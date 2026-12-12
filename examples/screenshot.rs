@@ -16,6 +16,7 @@
 //! cargo run --example screenshot -- path/to/file.json out.png       # any version 6 file
 //! cargo run --example screenshot -- empty out.png               # a new empty workspace
 //! cargo run --example screenshot -- loop out.png                # a build (loop) error
+//! cargo run --example screenshot -- problems out.png            # a loop and the warnings besides it
 //! ```
 //!
 //! The first argument is a demo or gallery id, or the path of a version 6
@@ -194,6 +195,26 @@ fn load(id: &str) -> (String, Arc<WorkspaceDocument>, Circuits, bool) {
             root.nodes = vec![a, and, y];
             let ws = WorkspaceDocument::new(root);
             return ("loop".into(), Arc::new(ws), Vec::new(), true);
+        }
+        "problems" => {
+            // The loop, and what the diagnostics list besides it.
+            let mut root = CircuitDocument::new("problems");
+            let a = DocNode::labeled(GateKind::Input { w: 1 }, Vec2::new(-150.0, 0.0), "A");
+            let and = DocNode::labeled(GateKind::And { w: 1 }, Vec2::ZERO, "gate");
+            let y = DocNode::labeled(GateKind::Output { w: 1 }, Vec2::new(150.0, 0.0), "Y");
+            let k = DocNode::new(GateKind::Const { w: 1, value: 1 }, Vec2::new(-150.0, 120.0));
+            let or = DocNode::labeled(GateKind::Or { w: 1 }, Vec2::new(0.0, 120.0), "or");
+            let dead = DocNode::labeled(GateKind::Not { w: 1 }, Vec2::new(0.0, -120.0), "dead");
+            root.wires = vec![
+                DocWire::new(a.id, 0, and.id, 0),
+                DocWire::new(and.id, 0, and.id, 1),
+                DocWire::new(and.id, 0, y.id, 0),
+                DocWire::new(k.id, 0, or.id, 0),
+                DocWire::new(a.id, 0, dead.id, 0),
+            ];
+            root.nodes = vec![a, and, y, k, or, dead];
+            let ws = WorkspaceDocument::new(root);
+            return ("problems".into(), Arc::new(ws), Vec::new(), true);
         }
         _ => {}
     }

@@ -61,6 +61,7 @@ use logi_sim::stream::{
 };
 use uuid::Uuid;
 
+use super::diagnostics::BuildIssue;
 use super::document::{CircuitDocument, CircuitLibrary, DocNode};
 use super::speaker::{SpeakerParams, SpeakerSite, find_speakers};
 use super::view::{CircuitView, InstanceViewItem};
@@ -223,6 +224,9 @@ pub struct CompileFailure {
     /// compiler reported), by gate id and instance path. The editor
     /// highlights them in the open view.
     pub loops: Vec<Vec<LoopNode>>,
+    /// Each error as the diagnostics panel lists it: resolved to
+    /// document ids, in the order the compiler reported them.
+    pub issues: Vec<super::diagnostics::BuildIssue>,
 }
 
 /// A node on a combinational loop, addressed by stable gate ids.
@@ -893,6 +897,82 @@ impl SimBridge {
             .iter()
             .find(|(_, (n, _))| *n == node)
             .map(|(uuid, _)| *uuid)
+    }
+
+    /// A validation error of the compiler as a diagnostic: the circuit and
+    /// part it names (by document ids, where the design still has them),
+    /// in words.
+    pub fn invalid_issue(&self, error: &logi_sim::netlist::ValidationError) -> BuildIssue {
+        use logi_sim::netlist::ValidationError as V;
+        let (def, node, what) = match error {
+            V::BadParams { def, node, reason } => (Some(*def), Some(*node), reason.clone()),
+            V::MissingDefinition { def, node, .. } => (
+                Some(*def),
+                Some(*node),
+                "it instances a chip that no longer exists".to_string(),
+            ),
+            V::PinCount {
+                def,
+                node,
+                expected_inputs,
+                inputs,
+                expected_outputs,
+                outputs,
+            } => (
+                Some(*def),
+                Some(*node),
+                format!(
+                    "its pins ({inputs} in, {outputs} out) no longer match the chip's \
+                     ({expected_inputs} in, {expected_outputs} out)"
+                ),
+            ),
+            V::WidthMismatch {
+                def,
+                node,
+                pin,
+                expected,
+                actual,
+            } => (
+                Some(*def),
+                Some(*node),
+                format!("input {pin} is {expected} bits wide but is driven with {actual}"),
+            ),
+            V::DanglingNet { def, node, pin, .. } => (
+                Some(*def),
+                Some(*node),
+                format!("input {pin} is wired to a net that does not exist"),
+            ),
+            V::BadPort { def, node } => (
+                Some(*def),
+                Some(*node),
+                "it is not a valid port of its circuit".to_string(),
+            ),
+            V::NetWidth { def, .. } | V::BadDriver { def, .. } => {
+                (Some(*def), None, format!("{error:?}"))
+            }
+            V::MissingRoot | V::InstanceRecursion { .. } => (None, None, format!("{error:?}")),
+        };
+        let circuit = def.and_then(|d| self.def_ids.get(&d).copied());
+        let gate = def.zip(node).and_then(|(d, n)| self.gate_uuid(d, n));
+        let target = match error {
+            V::InstanceRecursion { .. } => "A chip contains itself".to_string(),
+            _ => match gate {
+                Some(_) => "A part".to_string(),
+                None => "The design".to_string(),
+            },
+        };
+        BuildIssue {
+            is_loop: false,
+            message: format!("{target} is not valid: {what}."),
+            circuit,
+            nodes: gate
+                .map(|gate| LoopNode {
+                    path: Vec::new(),
+                    gate,
+                })
+                .into_iter()
+                .collect(),
+        }
     }
 
     /// The gate entity of a root gate id.
@@ -2185,11 +2265,13 @@ pub fn collect_engine_events_system(
                 let mut loop_gates = Vec::new();
                 let mut loops = Vec::new();
                 let mut messages = Vec::new();
+                let mut issues = Vec::new();
                 for error in &errors {
                     let nodes = match error {
                         CompileError::CombinationalLoop { nodes } => nodes,
                         CompileError::Invalid(v) => {
                             messages.push(format!("Invalid circuit: {v:?}"));
+                            issues.push(bridge.invalid_issue(v));
                             continue;
                         }
                     };
@@ -2216,7 +2298,14 @@ pub fn collect_engine_events_system(
                         names = vec![format!("{} node(s)", nodes.len())];
                     }
                     names.sort();
-                    messages.push(loop_message(&names));
+                    let message = loop_message(&names);
+                    messages.push(message.clone());
+                    issues.push(BuildIssue {
+                        is_loop: true,
+                        message,
+                        circuit: None,
+                        nodes: resolved.clone(),
+                    });
                     loops.push(resolved);
                 }
                 warn!("Revision {revision} did not compile: {errors:?}");
@@ -2225,6 +2314,7 @@ pub fn collect_engine_events_system(
                     messages,
                     loop_gates,
                     loops,
+                    issues,
                 });
             }
         }

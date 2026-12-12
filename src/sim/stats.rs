@@ -122,6 +122,8 @@ pub struct PathStep {
     pub kind: String,
     /// Levels from the start of the path up to and including this gate.
     pub level: u32,
+    /// The gate in the design (its definition and node), to find it again.
+    pub at: (DefId, NodeId),
 }
 
 impl PathStep {
@@ -291,7 +293,7 @@ fn add_state(state: &mut StateBits, kind: &NodeKind, n: u64) {
 }
 
 /// The labels of the parts of `ws`, by definition and node.
-fn gate_names(ws: &WorkspaceDocument, map: &DesignMap) -> HashMap<(DefId, NodeId), String> {
+pub fn gate_names(ws: &WorkspaceDocument, map: &DesignMap) -> HashMap<(DefId, NodeId), String> {
     let mut names = HashMap::new();
     let docs = std::iter::once(&ws.root).chain(ws.definitions.values().map(|d| &**d));
     for doc in docs {
@@ -562,6 +564,7 @@ pub fn depth_of(design: &Design, names: &HashMap<(DefId, NodeId), String>) -> De
                     .unwrap_or_else(|| kind.clone()),
                 kind,
                 level: level[at as usize],
+                at: (def_id, node_id),
             });
         }
         at = pred[at as usize];

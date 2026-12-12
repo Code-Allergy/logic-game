@@ -8,6 +8,7 @@ mod challenges;
 mod chips;
 mod clipboard;
 mod demos;
+mod diagnostics_panel;
 mod example_loader;
 mod gallery;
 pub mod geometry_tests;

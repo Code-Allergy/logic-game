@@ -136,6 +136,7 @@ fn key_name(key: KeyCode) -> String {
         K::ArrowUp => "Up",
         K::ArrowDown => "Down",
         K::F1 => "F1",
+        K::F8 => "F8",
         K::F11 => "F11",
         other => {
             let debug = format!("{other:?}");
@@ -186,6 +187,8 @@ pub enum Action {
     Fit,
     Pan,
     Theme,
+    NextDiagnostic,
+    PrevDiagnostic,
     Fullscreen,
     Shortcuts,
 }
@@ -435,6 +438,18 @@ pub const SHORTCUTS: &[Shortcut] = &[
         Group::View,
         &[bare(K::KeyT)],
         "The next theme (Display: pick one)",
+    ),
+    keys(
+        Action::NextDiagnostic,
+        Group::View,
+        &[bare(K::F8)],
+        "Jump to the next error or warning",
+    ),
+    keys(
+        Action::PrevDiagnostic,
+        Group::View,
+        &[shift(K::F8)],
+        "Jump to the previous one",
     ),
     Shortcut {
         available: !cfg!(target_arch = "wasm32"),
