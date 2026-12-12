@@ -33,7 +33,7 @@ use crate::camera::{FIT_PADDING, fit_view, scale_for_wpp};
 use crate::sim::diagnostics::{self, Diagnostic, Kind, Report, Severity, Target};
 use crate::sim::{
     ActiveCircuit, CircuitReader, CircuitView, CloseView, GateIdentity, GateType, LoadedRoot,
-    OpenDefinitionView, SelectedGate, SimDiagnostics, WorkspaceRevision,
+    MultiSelection, OpenDefinitionView, SelectedGate, SimDiagnostics, WorkspaceRevision,
 };
 use crate::theme::{Palette, Theme};
 use crate::ui_style::{HudLayout, caption, card, chunky_button, egui_color, heavy};
@@ -265,6 +265,7 @@ pub fn diagnostics_jump_system(
     mut close: MessageWriter<CloseView>,
     gates: Query<(Entity, &GateIdentity, &Transform, &GateType)>,
     mut selected: ResMut<SelectedGate>,
+    mut multi: ResMut<MultiSelection>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut cameras: Query<(&mut Projection, &mut Transform), FocusCamera>,
     settings: Option<Res<crate::settings::Settings>>,
@@ -301,6 +302,9 @@ pub fn diagnostics_jump_system(
         panel.pending = Some(pending);
         return;
     };
+    // The part alone: a group it was in would stay selected (and a Delete
+    // would take it all).
+    multi.clear();
     selected.set_if_neq(SelectedGate(Some(entity)));
     let (Ok((mut projection, mut camera)), Ok(window)) = (cameras.single_mut(), windows.single())
     else {

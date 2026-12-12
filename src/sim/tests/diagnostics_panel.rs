@@ -17,6 +17,7 @@ fn panel_app() -> App {
     app.init_resource::<Time>()
         .init_resource::<DiagnosticsPanel>()
         .init_resource::<SelectedGate>()
+        .init_resource::<crate::sim::MultiSelection>()
         .add_systems(
             Update,
             (diagnostics_compute_system, diagnostics_jump_system).chain(),
@@ -179,10 +180,23 @@ fn a_jump_opens_the_chip_selects_the_part_and_goes_back_to_the_root() {
         .iter()
         .position(|d| d.target.is_some_and(|t| t.gate == Some(uuid(&app, stray))))
         .expect("the stray gate is reported");
+    // The part is in a group of parts: the jump leaves it alone selected.
+    {
+        let mut multi = app.world_mut().resource_mut::<crate::sim::MultiSelection>();
+        multi.insert(stray);
+        multi.insert(chip);
+        multi.insert(y);
+    }
     app.world_mut()
         .resource_mut::<DiagnosticsPanel>()
         .jump_to(root_item);
     analysed(&mut app);
+    assert!(
+        app.world()
+            .resource::<crate::sim::MultiSelection>()
+            .is_empty(),
+        "the group is not selected any more"
+    );
     assert!(app.world().resource::<CircuitView>().is_root());
     let selected = app.world().resource::<SelectedGate>().0.expect("selected");
     assert_eq!(selected, stray);
