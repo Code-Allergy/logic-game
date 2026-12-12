@@ -246,16 +246,24 @@ pub fn arrow_pan_direction(keys: &ButtonInput<KeyCode>) -> Vec2 {
 }
 
 /// Hold the arrow keys to pan the canvas (not while a text field has the
-/// keyboard). `W`/`A`/`S`/`D` are not used: `W` is the wire tool.
+/// keyboard, nor while they nudge the selected parts,
+/// [`crate::editor::shortcuts::arrows_nudge`]). `W`/`A`/`S`/`D` are not
+/// used: `W` is the wire tool.
 pub fn key_pan_camera(
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
     ui_pointer: Option<Res<UiPointerState>>,
+    selected: Option<Res<crate::sim::SelectedGate>>,
+    active: Option<Res<crate::sim::ActiveCircuit>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut cameras: Query<(&Projection, &mut Transform), With<MainCamera>>,
 ) -> Result {
     let direction = arrow_pan_direction(&keys);
-    if direction == Vec2::ZERO || ui_pointer.is_some_and(|p| p.wants_keyboard) {
+    let nudging = crate::editor::shortcuts::arrows_nudge(
+        selected.and_then(|s| s.0),
+        active.is_some_and(|a| a.read_only),
+    );
+    if direction == Vec2::ZERO || nudging || ui_pointer.is_some_and(|p| p.wants_keyboard) {
         return Ok(());
     }
     let window = windows.single()?;

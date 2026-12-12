@@ -532,3 +532,54 @@ fn a_refused_transport_request_changes_nothing() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// `transport` types into a terminal of the visible simulation: the byte
+/// waits in its queue (`rx_ready`) until the circuit takes it.
+#[test]
+fn transport_types_into_a_terminal() {
+    let (mut app, link) = app();
+    let (mut s, dir) = session(link, "app-terminal");
+    let parts = json!({"ops": [
+        {"add": [{"name": "tty", "type": "Terminal"}, {"name": "Take", "type": "Input"},
+                 {"name": "Ready", "type": "Output"}]},
+        {"wire": [["tty.rx_ready", "Ready"], ["Take", "tty.rx_take"]]}
+    ]});
+    drive(&mut app, || s.edit_tool(object(parts), None, false)).unwrap();
+    app.update();
+    app.update();
+    let transport = |s: &mut Session, command: Value| s.transport_tool(object(command));
+    let ready = |app: &mut App, s: &mut Session| -> String {
+        let state = drive(app, || s.app_tool("state")).unwrap();
+        let at = state.find("out Ready=").expect("Ready is a signal") + 10;
+        state[at..at + 1].to_string()
+    };
+    drive(&mut app, || {
+        transport(&mut s, json!({"action": "step", "ticks": 2}))
+    })
+    .unwrap();
+    assert_eq!(ready(&mut app, &mut s), "0");
+    drive(&mut app, || {
+        transport(&mut s, json!({"action": "step", "ticks": 2, "type": "ab"}))
+    })
+    .unwrap();
+    assert_eq!(ready(&mut app, &mut s), "1");
+    // Taken one a tick: two ticks empty it.
+    drive(&mut app, || {
+        transport(
+            &mut s,
+            json!({"action": "step", "ticks": 3, "inputs": {"Take": 1}}),
+        )
+    })
+    .unwrap();
+    assert_eq!(ready(&mut app, &mut s), "0");
+    // A label that is not a terminal is refused, and nothing is typed.
+    let e = drive(&mut app, || {
+        transport(&mut s, json!({"type": "x", "terminal": "Take"}))
+    })
+    .unwrap_err();
+    assert!(
+        e.contains("0 terminals of the root circuit are labelled \"Take\""),
+        "{e}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

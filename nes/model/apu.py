@@ -31,10 +31,15 @@ reaches:
              to 0 after 29830
     5-step:  7457 q,  14913 q+h,  22371 q,  37281 q+h; `fc` wraps after 37282
 
-A write to `$4017` takes effect two cycles after the one that wrote it if
-the write was on an even cycle (counted from power-on) and three after if
-odd, i.e. the sequencer is reset at the end of cycle w + 2 or w + 3; with
-bit 7 set that reset also clocks both units at once. Bit 6 set clears the
+A write to `$4017` takes effect three cycles after the one that wrote it
+if the write was on an even cycle (counted from power-on: a get cycle of the
+DMA unit, `nesrun.py`) and two after if odd (a put cycle), i.e. the
+sequencer is reset at the end of cycle w + 3 or w + 2; with bit 7 set that
+reset also clocks both units at once. Which parity is the longer one is only
+visible against something else that has a parity: blargg's
+`cpu_interrupts_v2/4-irq_and_dma` (a frame IRQ against OAM DMA, whose
+alignment cycle depends on get and put) pins it, and every other APU, DMC
+and DMA test ROM passes either way. Bit 6 set clears the
 frame IRQ flag at once and keeps it clear.
 
 Length counter. A write to `$4003` loads it (if the channel is enabled)
@@ -499,7 +504,7 @@ class Apu:
                 tri_en, noise_en = data >> 2 & 1, data >> 3 & 1
             elif addr == 0x4017:
                 self.pending = data
-                self.delay = 4 if odd else 3
+                self.delay = 3 if odd else 4
                 self.inhibit = data >> 6 & 1
         # The frame sequencer.
         quarter = half = irq_set = 0

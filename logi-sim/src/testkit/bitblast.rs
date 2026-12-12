@@ -47,7 +47,8 @@ pub fn bitblast(src: &Design) -> Design {
             | NodeKind::Ram { .. }
             | NodeKind::Ram2 { .. }
             | NodeKind::Screen { .. }
-            | NodeKind::Speaker { .. } => {
+            | NodeKind::Speaker { .. }
+            | NodeKind::Terminal { .. } => {
                 vec![b.node(node.kind.clone(), &[])]
             }
             NodeKind::Instance(_) => panic!("bitblast: instances are not supported"),
@@ -59,6 +60,7 @@ pub fn bitblast(src: &Design) -> Design {
                 | NodeKind::Ram2 { .. }
                 | NodeKind::Screen { .. }
                 | NodeKind::Speaker { .. }
+                | NodeKind::Terminal { .. }
         ) {
             for (k, &net) in node.outputs.iter().enumerate() {
                 let word = b.out(nodes[0], k as u8);
@@ -155,7 +157,8 @@ pub fn bitblast(src: &Design) -> Design {
             NodeKind::Ram { .. }
             | NodeKind::Ram2 { .. }
             | NodeKind::Screen { .. }
-            | NodeKind::Speaker { .. } => {
+            | NodeKind::Speaker { .. }
+            | NodeKind::Terminal { .. } => {
                 for k in 0..node.inputs.len() {
                     if let Some(src) = pin(k) {
                         let word = b.bus_collect(&src);

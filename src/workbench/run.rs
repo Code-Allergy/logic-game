@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use super::memfile;
-use super::rig::{Memory, Rig, Signal, Snapshot, StateTarget};
+use super::rig::{Memory, Rig, Signal, Snapshot, StateTarget, Terminal};
 use crate::sim::challenges::expr::Expr;
 use crate::sim::source::{parse_int_text, valid_name};
 
@@ -143,7 +143,20 @@ enum Step {
     Snapshot(String),
     Restore(String),
     Reset,
+    /// Bytes into a terminal's receive queue.
+    Type(Terminal, Vec<u8>),
+    /// Run until the terminal shows `text`, looking every
+    /// [`TEXT_CHUNK`] ticks.
+    UntilText {
+        terminal: Terminal,
+        text: String,
+        max: u64,
+    },
+    ExpectText(Terminal, String),
 }
+
+/// Ticks between two looks at a terminal's text in `until_text`.
+const TEXT_CHUNK: u64 = 1024;
 
 fn number(v: &Value) -> Result<u64, String> {
     match v {
@@ -377,12 +390,53 @@ impl Reader<'_> {
         } else if take(&mut map, "reset").is_some() {
             done(&map)?;
             Ok(Step::Reset)
+        } else if let Some(v) = take(&mut map, "type") {
+            let terminal = self.terminal(&mut map)?;
+            done(&map)?;
+            let Value::String(text) = v else {
+                return Err("\"type\" takes the text to type (a string; \\r is Enter)".into());
+            };
+            Ok(Step::Type(terminal, text.into_bytes()))
+        } else if let Some(v) = take(&mut map, "until_text") {
+            let terminal = self.terminal(&mut map)?;
+            let max = match take(&mut map, "max_ticks") {
+                Some(v) => number(&v)?,
+                None => return Err("\"until_text\" needs \"max_ticks\"".into()),
+            };
+            done(&map)?;
+            let Value::String(text) = v else {
+                return Err("\"until_text\" takes the text to wait for (a string)".into());
+            };
+            Ok(Step::UntilText {
+                terminal,
+                text,
+                max,
+            })
+        } else if let Some(v) = take(&mut map, "expect_text") {
+            let terminal = self.terminal(&mut map)?;
+            done(&map)?;
+            let Value::String(text) = v else {
+                return Err("\"expect_text\" takes the text the terminal shows (a string)".into());
+            };
+            Ok(Step::ExpectText(terminal, text))
         } else {
             Err(
                 "unknown step (steps: set, poke, ticks, until, expect, read, load, store, \
-                 record, compare, snapshot, restore, reset)"
+                 record, compare, snapshot, restore, reset, type, until_text, expect_text)"
                     .into(),
             )
+        }
+    }
+
+    /// The step's `"terminal"`, or the only terminal of the circuit.
+    fn terminal(&mut self, map: &mut Map<String, Value>) -> Result<Terminal, String> {
+        match map.shift_remove("terminal") {
+            Some(Value::String(name)) => {
+                let path = self.state.aliases.get(&name).cloned().unwrap_or(name);
+                self.state.rig.terminal(Some(&path))
+            }
+            Some(_) => Err("\"terminal\" takes a part name".into()),
+            None => self.state.rig.terminal(None),
         }
     }
 
@@ -604,6 +658,12 @@ pub(crate) fn expected(spec: &Value, columns: &[Signal]) -> Result<Expected, Str
             if out.is_empty() {
                 return Err("\"rows\" is empty: there is nothing to compare with".into());
             }
+            // Wildcards (null, or a row shorter than the columns) skip a
+            // cell; a comparison of nothing but wildcards checks nothing
+            // and would always match, as a file of no values is refused.
+            if out.iter().flatten().all(Option::is_none) {
+                return Err("\"rows\" gives no values: there is nothing to compare with".into());
+            }
             Ok(Expected {
                 what: "rows".into(),
                 rows: out,
@@ -626,6 +686,10 @@ enum Trace {
         /// takes the tick back: the trace then goes on one time unit
         /// later. Without one, the time is the tick.
         at: Option<(u64, u64)>,
+        /// The last time written (`#t`). [`Trace::finish`] writes the
+        /// time of the last row when it is later, so a viewer shows the
+        /// recording to its end and not to its last change.
+        stamped: Option<u64>,
     },
 }
 
@@ -649,6 +713,49 @@ fn vcd_id(i: usize) -> String {
     }
 }
 
+/// The names a VCD trace declares its signals by: each one's text with
+/// anything but letters, digits and `_` made `_`, and a `_<column>` added
+/// where that leaves two the same (`foo.y` and `foo_y`), so a waveform
+/// viewer can tell them apart by name.
+fn vcd_names<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let plain: Vec<String> = texts
+        .map(|t| {
+            t.chars()
+                .map(|ch| {
+                    if ch.is_ascii_alphanumeric() || ch == '_' {
+                        ch
+                    } else {
+                        '_'
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    for n in &plain {
+        *seen.entry(n.as_str()).or_default() += 1;
+    }
+    let mut taken: std::collections::HashSet<String> = plain
+        .iter()
+        .filter(|n| seen[n.as_str()] == 1)
+        .cloned()
+        .collect();
+    let mut names = Vec::with_capacity(plain.len());
+    for (i, n) in plain.iter().enumerate() {
+        if seen[n.as_str()] == 1 {
+            names.push(n.clone());
+            continue;
+        }
+        let mut name = format!("{n}_{i}");
+        while taken.contains(&name) {
+            name.push('_');
+        }
+        taken.insert(name.clone());
+        names.push(name);
+    }
+    names
+}
+
 impl Trace {
     fn open(path: &Path) -> Result<Trace, String> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -662,6 +769,7 @@ impl Trace {
                 last: Vec::new(),
                 declared: false,
                 at: None,
+                stamped: None,
             }
         } else {
             Trace::Csv(out)
@@ -687,18 +795,8 @@ impl Trace {
                 *declared = true;
                 *last = vec![None; columns.len()];
                 writeln!(out, "$timescale 1 ns $end\n$scope module gatequest $end").map_err(io)?;
-                for (i, c) in columns.iter().enumerate() {
-                    let name: String = c
-                        .text
-                        .chars()
-                        .map(|ch| {
-                            if ch.is_ascii_alphanumeric() || ch == '_' {
-                                ch
-                            } else {
-                                '_'
-                            }
-                        })
-                        .collect();
+                let names = vcd_names(columns.iter().map(|c| c.text.as_str()));
+                for (i, (c, name)) in columns.iter().zip(names).enumerate() {
                     writeln!(out, "$var wire {} {} {name} $end", c.width, vcd_id(i)).map_err(io)?;
                 }
                 writeln!(out, "$upscope $end\n$enddefinitions $end").map_err(io)
@@ -716,22 +814,27 @@ impl Trace {
                 }
                 writeln!(out).map_err(io)
             }
-            Trace::Vcd { out, last, at, .. } => {
+            Trace::Vcd {
+                out,
+                last,
+                at,
+                stamped,
+                ..
+            } => {
                 let time = match *at {
                     None => tick,
                     Some((before, time)) if tick > before => time + (tick - before),
                     Some((_, time)) => time + 1,
                 };
                 *at = Some((tick, time));
-                let mut stamped = false;
                 for (i, (v, c)) in row.iter().zip(columns).enumerate() {
                     if last[i] == Some(*v) {
                         continue;
                     }
                     last[i] = Some(*v);
-                    if !stamped {
+                    if *stamped != Some(time) {
                         writeln!(out, "#{time}").map_err(io)?;
-                        stamped = true;
+                        *stamped = Some(time);
                     }
                     if c.width == 1 {
                         writeln!(out, "{v}{}", vcd_id(i)).map_err(io)?;
@@ -745,9 +848,19 @@ impl Trace {
     }
 
     fn finish(&mut self) -> Result<(), String> {
+        let io = |e: std::io::Error| format!("trace: {e}");
         match self {
-            Trace::Csv(out) | Trace::Vcd { out, .. } => {
-                out.flush().map_err(|e| format!("trace: {e}"))
+            Trace::Csv(out) => out.flush().map_err(io),
+            Trace::Vcd {
+                out, at, stamped, ..
+            } => {
+                if let Some((_, time)) = *at
+                    && *stamped != Some(time)
+                {
+                    writeln!(out, "#{time}").map_err(io)?;
+                    *stamped = Some(time);
+                }
+                out.flush().map_err(io)
             }
         }
     }
@@ -1148,6 +1261,59 @@ impl Runner<'_> {
                 );
             }
             Step::Reset => self.state.rig.reset(),
+            Step::Type(terminal, bytes) => {
+                self.state.rig.type_bytes(&terminal, &bytes);
+                let _ = writeln!(
+                    self.out,
+                    "typed {} byte(s) into {} at tick {}",
+                    bytes.len(),
+                    terminal.text,
+                    self.state.rig.tick_count()
+                );
+            }
+            Step::UntilText {
+                terminal,
+                text,
+                max,
+            } => {
+                let mut ran = 0;
+                loop {
+                    if self.state.rig.terminal_text(&terminal)?.contains(&text) {
+                        let _ = writeln!(
+                            self.out,
+                            "until_text {text:?}: shown at tick {}",
+                            self.state.rig.tick_count()
+                        );
+                        break;
+                    }
+                    if ran >= max {
+                        return Ok(Err(format!(
+                            "until_text {text:?}: not shown in {max} ticks (tick {}); {} shows:\n{}",
+                            self.state.rig.tick_count(),
+                            terminal.text,
+                            self.state.rig.terminal_text(&terminal)?
+                        )));
+                    }
+                    // Looked at every TEXT_CHUNK ticks, and after the last
+                    // ticks the script has left (as `until`, only the
+                    // ticks run count). With none left, the run says so.
+                    let n = TEXT_CHUNK.min(max - ran).min(self.budget.max(1));
+                    if let Err(f) = self.advance(n, None)? {
+                        return Ok(Err(f));
+                    }
+                    ran += n;
+                }
+            }
+            Step::ExpectText(terminal, text) => {
+                let shown = self.state.rig.terminal_text(&terminal)?;
+                if !shown.contains(&text) {
+                    return Ok(Err(format!(
+                        "expect_text at tick {}: {} does not show {text:?}; it shows:\n{shown}",
+                        self.state.rig.tick_count(),
+                        terminal.text
+                    )));
+                }
+            }
         }
         Ok(Ok(()))
     }
@@ -1304,4 +1470,25 @@ pub fn run(state: &mut RunState, script: &Map<String, Value>) -> Result<Outcome,
         failed,
         unfinished,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::vcd_names;
+
+    /// Signals whose names differ only by punctuation, or recorded twice,
+    /// are still declared by different names; the rest keep theirs.
+    #[test]
+    fn a_vcd_trace_declares_each_signal_by_its_own_name() {
+        let names = vcd_names(["foo.y", "foo_y", "Go", "x[0]", "x_0_", "x_0__4", "Go"].into_iter());
+        assert_eq!(
+            names,
+            [
+                "foo_y_0", "foo_y_1", "Go_2", "x_0__3", "x_0__4_", "x_0__4", "Go_6"
+            ]
+        );
+        let unique: std::collections::HashSet<_> = names.iter().collect();
+        assert_eq!(unique.len(), names.len(), "{names:?}");
+        assert_eq!(vcd_names(["a.b", "c"].into_iter()), ["a_b", "c"]);
+    }
 }

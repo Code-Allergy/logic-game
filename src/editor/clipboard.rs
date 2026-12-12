@@ -21,6 +21,7 @@ use bevy::prelude::*;
 use bevy_egui::EguiContexts;
 
 use crate::GameState;
+use crate::sim::systems::CanvasCursor;
 use crate::sim::{Clipboard, ClipboardCommand, MultiSelection, SelectedGate};
 
 /// A clipboard key.
@@ -33,38 +34,35 @@ pub enum ClipboardKey {
 }
 
 /// The clipboard key pressed this frame: `C`, `X`, `V` or `D` with `Ctrl`
-/// or `Cmd`, and neither `Shift` nor `Alt`.
+/// or `Cmd`, and neither `Shift` nor `Alt` (the chords of
+/// [`super::shortcuts::SHORTCUTS`]).
 pub fn shortcut(keys: &ButtonInput<KeyCode>) -> Option<ClipboardKey> {
-    let modifier = keys.any_pressed([
-        KeyCode::ControlLeft,
-        KeyCode::ControlRight,
-        KeyCode::SuperLeft,
-        KeyCode::SuperRight,
-    ]);
-    let other = keys.any_pressed([
-        KeyCode::ShiftLeft,
-        KeyCode::ShiftRight,
-        KeyCode::AltLeft,
-        KeyCode::AltRight,
-    ]);
-    if !modifier || other {
-        return None;
-    }
+    use super::shortcuts::{Action, fired};
     [
-        (KeyCode::KeyC, ClipboardKey::Copy),
-        (KeyCode::KeyX, ClipboardKey::Cut),
-        (KeyCode::KeyV, ClipboardKey::Paste),
-        (KeyCode::KeyD, ClipboardKey::Duplicate),
+        (Action::Copy, ClipboardKey::Copy),
+        (Action::Cut, ClipboardKey::Cut),
+        (Action::Paste, ClipboardKey::Paste),
+        (Action::Duplicate, ClipboardKey::Duplicate),
     ]
     .into_iter()
-    .find(|(key, _)| keys.just_pressed(*key))
-    .map(|(_, action)| action)
+    .find(|(action, _)| fired(keys, *action))
+    .map(|(_, key)| key)
 }
 
-/// The command for `key` on the selection.
+/// Whether `key` may act while a pointer gesture is in progress
+/// ([`super::shortcuts::pointer_busy`]): only a copy, which changes
+/// nothing. A cut, paste or duplicate in the middle of a drag would fight
+/// it (and a paste would land wherever the drag has the pointer).
+pub fn acts_mid_gesture(key: ClipboardKey) -> bool {
+    key == ClipboardKey::Copy
+}
+
+/// The command for `key` on the selection; a paste lands at `at` (the
+/// pointer on the canvas), if it is there.
 pub fn command(
     key: ClipboardKey,
     selection: Vec<Entity>,
+    at: Option<Vec2>,
     system_text: impl FnOnce() -> Option<String>,
 ) -> Option<ClipboardCommand> {
     if key != ClipboardKey::Paste && selection.is_empty() {
@@ -76,6 +74,7 @@ pub fn command(
         ClipboardKey::Duplicate => ClipboardCommand::Duplicate(selection),
         ClipboardKey::Paste => ClipboardCommand::Paste {
             system_text: system_text(),
+            at,
         },
     })
 }
@@ -92,13 +91,19 @@ fn read_system_text(_clipboard: Option<&mut bevy_egui::EguiClipboard>) -> Option
     None
 }
 
-/// The clipboard keys, ignored while a text field has the keyboard.
+/// The clipboard keys, ignored while a text field has the keyboard. A
+/// paste lands at the pointer when it is over the canvas (not over a
+/// panel).
+#[allow(clippy::too_many_arguments)]
 pub fn clipboard_keys_system(
     mut contexts: EguiContexts,
     keys: Res<ButtonInput<KeyCode>>,
     game_state: Res<State<GameState>>,
     selected: Res<SelectedGate>,
     multi: Res<MultiSelection>,
+    cursor: Option<Res<CanvasCursor>>,
+    gesture: super::shortcuts::PointerGesture,
+    pointer: Option<Res<crate::UiPointerState>>,
     mut system: Option<ResMut<bevy_egui::EguiClipboard>>,
     mut commands: MessageWriter<ClipboardCommand>,
 ) -> Result {
@@ -111,8 +116,15 @@ pub fn clipboard_keys_system(
     let Some(key) = shortcut(&keys) else {
         return Ok(());
     };
+    if gesture.busy() && !acts_mid_gesture(key) {
+        return Ok(());
+    }
     let selection = multi.all(selected.0);
-    if let Some(command) = command(key, selection, || read_system_text(system.as_deref_mut())) {
+    let over_panel = pointer.is_some_and(|p| p.over_egui);
+    let at = cursor.and_then(|c| c.world).filter(|_| !over_panel);
+    if let Some(command) = command(key, selection, at, || {
+        read_system_text(system.as_deref_mut())
+    }) {
         commands.write(command);
     }
     Ok(())
@@ -165,18 +177,47 @@ mod tests {
         assert_eq!(shortcut(&keys(&[ControlLeft], KeyZ)), None);
     }
 
+    /// Mid-drag only a copy acts; Delete waits too (the inspector and the
+    /// selection card check the same [`super::super::shortcuts::PointerGesture`]).
+    #[test]
+    fn only_copy_acts_during_a_pointer_gesture() {
+        assert!(acts_mid_gesture(ClipboardKey::Copy));
+        for key in [
+            ClipboardKey::Cut,
+            ClipboardKey::Paste,
+            ClipboardKey::Duplicate,
+        ] {
+            assert!(!acts_mid_gesture(key), "{key:?}");
+        }
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<MouseButton>>();
+        let busy = |app: &mut App| {
+            use bevy::ecs::system::RunSystemOnce;
+            app.world_mut()
+                .run_system_once(|g: super::super::shortcuts::PointerGesture| g.busy())
+                .unwrap()
+        };
+        assert!(!busy(&mut app));
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        assert!(busy(&mut app), "a right drag (the group) is a gesture");
+    }
+
     #[test]
     fn copy_needs_a_selection_and_paste_reads_the_system_clipboard() {
         let e = Entity::from_raw_u32(7).unwrap();
-        assert_eq!(command(ClipboardKey::Copy, vec![], || None), None);
+        assert_eq!(command(ClipboardKey::Copy, vec![], None, || None), None);
         assert_eq!(
-            command(ClipboardKey::Copy, vec![e], || panic!("not read")),
+            command(ClipboardKey::Copy, vec![e], None, || panic!("not read")),
             Some(ClipboardCommand::Copy(vec![e]))
         );
+        let at = Some(Vec2::new(40.0, -20.0));
         assert_eq!(
-            command(ClipboardKey::Paste, vec![], || Some("text".into())),
+            command(ClipboardKey::Paste, vec![], at, || Some("text".into())),
             Some(ClipboardCommand::Paste {
-                system_text: Some("text".into())
+                system_text: Some("text".into()),
+                at,
             })
         );
     }

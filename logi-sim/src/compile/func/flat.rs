@@ -142,7 +142,8 @@ pub(crate) fn build(
                 | NodeKind::Ram { .. }
                 | NodeKind::Ram2 { .. }
                 | NodeKind::Screen { .. }
-                | NodeKind::Speaker { .. } => return Err(NoFlat::Unsupported),
+                | NodeKind::Speaker { .. }
+                | NodeKind::Terminal { .. } => return Err(NoFlat::Unsupported),
                 NodeKind::Input { .. } | NodeKind::Output { .. } => {}
                 _ => prims += 1,
             }

@@ -70,8 +70,8 @@ not an unsaved change: it is written with the next save. Older builds
 ignore the field (version 5 files allow unknown top-level fields), so
 the version stays 5.
 
-The built-in showcase workspaces set theirs: `riscv` runs at 1 MHz (one
-instruction a tick; its games time themselves for that), `nes` at the
+The built-in showcase workspaces set theirs: `riscv` and `riscv-os` run
+at 1 MHz (one instruction a tick; their programs time themselves for that), `nes` at the
 console's real time (5,369,318 ticks a second, one PPU dot a tick) and
 `gb` at 4,194,304 (one dot a tick). A machine that cannot keep up runs
 as fast as it can.

@@ -129,6 +129,7 @@ fn unsupported(kind: &NodeKind) -> bool {
             | NodeKind::Ram2 { .. }
             | NodeKind::Screen { .. }
             | NodeKind::Speaker { .. }
+            | NodeKind::Terminal { .. }
     )
 }
 

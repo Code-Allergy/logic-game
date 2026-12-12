@@ -37,6 +37,7 @@ use crate::compile::{CompileError, NodePath, Options, Program, compile_cached};
 use crate::netlist::{Design, NetId, NodeId};
 use crate::sim::{Sim, SimOptions, SpecBuilt, SpecRequest, SpecStats};
 use crate::stream::{SharedRecording, StreamProbe, StreamRing, StreamState};
+use crate::terminal::{TerminalFeeds, TerminalTarget};
 
 /// Tick pacing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,6 +80,11 @@ pub struct ProbeFrame {
     /// reader that caches what it projected from a frame keys the cache on
     /// it too: the same revision and tick can come with other probes.
     pub epoch: u32,
+    /// How many times the simulation started again from power-on (a
+    /// reset, or a program loaded with no state to carry): a reader that
+    /// builds something up from frames (a terminal's text) starts again
+    /// when it changes, whatever the frame's memories say.
+    pub restarts: u64,
     /// One value per registered probe, in registration order. 0 where the
     /// probe does not resolve (see `present`).
     pub values: Vec<u64>,
@@ -163,6 +169,8 @@ pub struct EngineCore {
     mem_copies: Vec<Option<(u64, Arc<[u64]>)>>,
     /// The reader asked for fresh memory copies.
     mem_requested: bool,
+    /// See [`ProbeFrame::restarts`].
+    restarts: u64,
     /// Something observable changed since the last publish.
     dirty: bool,
     /// Function-matching analyses of earlier compiles: an edit re-analyses
@@ -192,6 +200,8 @@ pub struct EngineCore {
     plan_inflight: bool,
     /// The speakers read out after every run (see [`crate::stream`]).
     streams: StreamState,
+    /// Bytes on their way into terminals (see [`crate::terminal`]).
+    terminals: TerminalFeeds,
 }
 
 /// A specialization build to run off the tick loop: `request` was made by
@@ -244,6 +254,7 @@ impl EngineCore {
             mem_index: Vec::new(),
             mem_copies: Vec::new(),
             mem_requested: false,
+            restarts: 0,
             dirty: true,
             match_cache: MatchCache::new(),
             jit_tiered: false,
@@ -253,6 +264,7 @@ impl EngineCore {
             spec_inflight: 0,
             plan_inflight: false,
             streams: StreamState::default(),
+            terminals: TerminalFeeds::default(),
         }
     }
 
@@ -294,6 +306,20 @@ impl EngineCore {
             self.anchor = None;
             self.publish_follow_rate();
         }
+    }
+
+    /// Put `bytes` into the receive queue of the terminal `target` (typed
+    /// keys, a paste): what fits goes in now, the rest after the runs that
+    /// make room, in order. Never merged with other bytes, never lost
+    /// unless more than [`crate::terminal::BACKLOG_LIMIT`] wait. A reset
+    /// drops the bytes still waiting.
+    pub fn push_bytes(&mut self, target: TerminalTarget, bytes: &[u8]) {
+        self.terminals.push(target, bytes, self.sim.as_mut());
+    }
+
+    /// Bytes dropped because a terminal's backlog was full.
+    pub fn terminal_bytes_dropped(&self) -> u64 {
+        self.terminals.dropped
     }
 
     /// Speakers (see [`crate::stream`]) to read out after every run, in
@@ -355,8 +381,10 @@ impl EngineCore {
             self.streams.drain(sim);
             sim.reset();
             self.streams.restart(sim);
+            self.terminals.clear();
             self.waves.clear();
             self.pending_steps = 0;
+            self.restarts += 1;
             self.anchor = None;
             // Memories went back to their initial contents: publish fresh
             // copies (`Sim::reset` moved their versions on).
@@ -512,6 +540,7 @@ impl EngineCore {
             None => {
                 let fresh = sim.export_state();
                 sim.import_state(&fresh);
+                self.restarts += 1;
             }
         }
         let event = EngineEvent::Loaded {
@@ -525,6 +554,7 @@ impl EngineCore {
             self.streams.resolve(Some(sim));
             self.streams.restart(sim);
         }
+        self.terminals.resolve(self.sim.as_ref());
         // Builds in flight were for the old program (their results are
         // dropped by revision, and refused by the `Sim` anyway).
         self.spec_queue.clear();
@@ -750,6 +780,10 @@ impl EngineCore {
             if self.streams.active() {
                 self.streams.drain(sim);
             }
+            // Bytes waiting for room in a terminal's queue.
+            if self.terminals.active() {
+                self.terminals.flush(sim);
+            }
             ran += n;
             let now = clock();
             if n == self.chunk {
@@ -804,6 +838,7 @@ impl EngineCore {
     pub fn publish(&mut self, frame: &mut ProbeFrame) {
         frame.revision = self.revision;
         frame.tick = self.tick_count();
+        frame.restarts = self.restarts;
         frame.values.clear();
         frame.present.clear();
         for slot in &self.probe_slots {
@@ -997,6 +1032,7 @@ mod threaded {
 
     enum Msg {
         SetInput(NodeId, u64),
+        PushBytes(TerminalTarget, Vec<u8>),
         SetRate(Rate),
         Step(u64),
         Reset,
@@ -1230,6 +1266,10 @@ mod threaded {
         pub fn set_input(&self, node: NodeId, value: u64) {
             let _ = self.tx.send(Msg::SetInput(node, value));
         }
+        /// See [`EngineCore::push_bytes`].
+        pub fn push_bytes(&self, target: TerminalTarget, bytes: Vec<u8>) {
+            let _ = self.tx.send(Msg::PushBytes(target, bytes));
+        }
         pub fn set_rate(&self, rate: Rate) {
             let _ = self.tx.send(Msg::SetRate(rate));
         }
@@ -1360,6 +1400,7 @@ mod threaded {
         let handle = |msg: Msg, core: &mut EngineCore, syncs: &mut Vec<Sender<()>>| -> bool {
             match msg {
                 Msg::SetInput(n, v) => core.set_input(n, v),
+                Msg::PushBytes(t, b) => core.push_bytes(t, &b),
                 Msg::SetRate(r) => core.set_rate(r),
                 Msg::Step(n) => core.step(n),
                 Msg::Reset => core.reset(),

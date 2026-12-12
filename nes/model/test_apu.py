@@ -96,6 +96,18 @@ class Frame(unittest.TestCase):
             # first half clock 2 or 3 cycles after the write cycle, the second at 14913
             self.assertTrue(14900 < n < 14930, n)
 
+    def test_write_on_a_dma_get_cycle_takes_the_longer_delay(self):
+        # A write on an even cycle (a get cycle of the DMA unit, `nesrun.py`)
+        # resets the sequencer three cycles after it, one on an odd cycle
+        # two after: the first frame IRQ is set 29828 cycles after that.
+        # blargg's cpu_interrupts_v2/4-irq_and_dma pins which is which (its
+        # last rows, `8 +526` and `9 +527`).
+        for write, after in ((0, 3), (1, 2), (2, 3), (3, 2)):
+            a = Apu()
+            self.assertEqual(a.cycles, 0)
+            seen = run(a, write + 30000, {write: (0x4017, 0)})
+            self.assertEqual(seen[0], write + after + 29828, (write, seen[0]))
+
 
 class Pulse(unittest.TestCase):
     def play(self, regs, cycles):

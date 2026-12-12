@@ -25,6 +25,12 @@ def size(kind):
         up = lambda v: math.ceil(v / 20) * 20  # noqa: E731
         w, h = (kind[k] * cell * max(kind.get("scale", 1), 1) + 2 * BEZEL for k in ("width", "height"))
         return up(w), up(max(h, pins * 20 + 20))
+    if t == "Terminal":
+        up = lambda v: math.ceil(v / 20) * 20  # noqa: E731
+        scale = max(kind.get("scale", 1), 1)
+        w = kind.get("cols", 80) * TEXT_CELL * scale + 2 * BEZEL
+        h = kind.get("rows", 25) * TEXT_CELL * scale + 2 * BEZEL
+        return up(w), up(max(h, 3 * 20 + 20))
     if t == "Display":
         return max(-(-kind["w"] // 4) * 18 + 40, 120), 70
     if t == "Ram2":

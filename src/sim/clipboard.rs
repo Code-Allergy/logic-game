@@ -29,10 +29,14 @@
 //! ## Pasting
 //!
 //! A paste is one edit, one undo step: every part and wire is spawned in
-//! the frame. The copy lands one step ([`PASTE_STEP`]) down and right of
-//! where it was copied, the next paste of the same copy one step further,
-//! so repeated pastes cascade (after a cut, the first paste goes back
-//! where the parts were). The pasted parts become the selection, ready to
+//! the frame. From the keyboard with the pointer over the canvas, the copy
+//! lands at the pointer: the middle of its parts' bounding box goes there,
+//! moved by whole grid steps so parts on the grid stay on it
+//! ([`cursor_offset`]); pasting again at the same place cascades one step
+//! ([`PASTE_STEP`]) down and right each time. Otherwise (the pointer is
+//! off the canvas) the copy lands one step down and right of where it was
+//! copied, the next paste of the same copy one step further (after a cut,
+//! the first paste goes back where the parts were). The pasted parts become the selection, ready to
 //! be dragged as a group. Parts get new ids; ports (inputs, outputs,
 //! readouts) whose label the circuit already has get the next free
 //! `"label n"`, since labels name a chip's pins. A chip this workspace
@@ -89,9 +93,11 @@ pub enum ClipboardCommand {
     /// Paste the parts again one step away, leaving the clipboard alone.
     Duplicate(Vec<Entity>),
     /// Paste the clipboard. `system_text` is what the system clipboard
-    /// held, when the editor could read it.
+    /// held, when the editor could read it; `at` is the pointer on the
+    /// canvas (world coordinates), where the copy lands, if it is there.
     Paste {
         system_text: Option<String>,
+        at: Option<Vec2>,
     },
 }
 
@@ -225,6 +231,22 @@ impl ClipContent {
     }
 }
 
+/// The offset that puts the middle of `content`'s parts at `at`, in
+/// whole grid steps ([`SNAP`](super::layout::SNAP)).
+pub fn cursor_offset(content: &ClipContent, at: Vec2) -> Vec2 {
+    let positions: Vec<Vec2> = content
+        .circuit
+        .nodes
+        .iter()
+        .map(|n| Vec2::new(n.x, n.y))
+        .collect();
+    if positions.is_empty() {
+        return Vec2::ZERO;
+    }
+    let step = super::layout::SNAP;
+    ((at - super::arrange::middle(&positions)) / step).round() * step
+}
+
 /// Whether `text` is meant as a circuit (a Gate Quest workspace), valid or
 /// not: other text on the system clipboard is not for the canvas.
 pub fn looks_like_circuit_text(text: &str) -> bool {
@@ -279,6 +301,9 @@ pub struct Clipboard {
     content: Option<ClipContent>,
     /// Steps of [`PASTE_STEP`] the next paste goes from the copied parts.
     next_paste: u32,
+    /// The last paste at the pointer: its offset before cascading, and
+    /// the pastes made there.
+    at_pointer: Option<(Vec2, u32)>,
     /// Text for the system clipboard, taken by the editor.
     pub outgoing: Option<String>,
     /// The last text the clipboard wrote to the system clipboard or read
@@ -303,6 +328,39 @@ impl Clipboard {
         self.outgoing = text;
         self.content = Some(content);
         self.next_paste = u32::from(!cut);
+        self.at_pointer = None;
+    }
+
+    /// The offset of the next paste of `content` (see the module docs):
+    /// at the pointer `at` when there is one, else from where it was
+    /// copied. Call [`Self::pasted`] with it once the paste is made.
+    fn paste_offset(&self, content: &ClipContent, at: Option<Vec2>) -> Vec2 {
+        match at {
+            Some(at) => {
+                let base = cursor_offset(content, at);
+                let again = match self.at_pointer {
+                    Some((last, n)) if last == base => n,
+                    _ => 0,
+                };
+                base + PASTE_STEP * again as f32
+            }
+            None => PASTE_STEP * self.next_paste as f32,
+        }
+    }
+
+    /// A paste of `content` at the pointer `at` (or not) was made.
+    fn pasted(&mut self, content: &ClipContent, at: Option<Vec2>) {
+        match at {
+            Some(at) => {
+                let base = cursor_offset(content, at);
+                let n = match self.at_pointer {
+                    Some((last, n)) if last == base => n + 1,
+                    _ => 1,
+                };
+                self.at_pointer = Some((base, n));
+            }
+            None => self.next_paste += 1,
+        }
     }
 
     /// What a paste pastes: the system clipboard's circuit when it holds
@@ -320,6 +378,7 @@ impl Clipboard {
         self.known_text = Some(text.to_owned());
         self.content = Some(content);
         self.next_paste = 1;
+        self.at_pointer = None;
         Ok(())
     }
 }
@@ -719,7 +778,7 @@ pub fn apply_clipboard_system(
                     Err(e) => world.feedback.refuse(format!("Cannot duplicate: {e}")),
                 }
             }
-            ClipboardCommand::Paste { system_text } => {
+            ClipboardCommand::Paste { system_text, at } => {
                 if world.active.refuse_edit(&mut world.feedback) {
                     continue;
                 }
@@ -734,10 +793,10 @@ pub fn apply_clipboard_system(
                         Some("Nothing to paste: copy some parts first.".into());
                     continue;
                 };
-                let offset = PASTE_STEP * clipboard.next_paste as f32;
+                let offset = clipboard.paste_offset(&content, *at);
                 match world.paste(&content, offset) {
                     Ok(()) => {
-                        clipboard.next_paste += 1;
+                        clipboard.pasted(&content, *at);
                         sfx.play(crate::audio::SoundId::Paste);
                     }
                     Err(e) => world.feedback.refuse(format!("Cannot paste: {e}")),

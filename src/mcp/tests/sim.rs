@@ -350,6 +350,21 @@ fn recordings_go_to_a_trace_and_compare_with_expected_rows() {
     );
     assert!(e.contains("\"context\" is at most 1000"), "{e}");
 
+    // A comparison of nothing but wildcards checks nothing (it would
+    // always match): refused before anything runs. A wildcard among
+    // values is kept (below).
+    for rows in [json!([[]]), json!([[null], []])] {
+        let e = script_error(
+            &ws,
+            json!({"steps": [
+                {"record": ["Count"]},
+                {"compare": {"rows": rows}},
+                {"ticks": 1}
+            ]}),
+        );
+        assert!(e.contains("\"rows\" gives no values"), "{e}");
+    }
+
     // Inline rows, with nothing expected where null; a log with names.
     let out = script(
         &ws,
@@ -405,6 +420,28 @@ fn recordings_go_to_a_trace_and_compare_with_expected_rows() {
         2,
         "{text}"
     );
+    // It ends at the last row recorded, not at the last change: a signal
+    // that holds still for ten ticks is shown for all ten.
+    let csv = dir.join("still.csv");
+    let still = |trace: &std::path::Path| json!({"trace": trace, "steps": [{"record": ["Go"]}, {"ticks": 10}]});
+    let out = script(&ws, still(&csv));
+    assert!(!out.failed, "{}", out.text);
+    let csv_text = std::fs::read_to_string(&csv).unwrap();
+    let last_tick: u64 = csv_text
+        .lines()
+        .last()
+        .and_then(|l| l.split(',').next()?.parse().ok())
+        .unwrap();
+    let out = script(&ws, still(&vcd));
+    assert!(!out.failed, "{}", out.text);
+    let text = std::fs::read_to_string(&vcd).unwrap();
+    let times: Vec<u64> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix('#')?.parse().ok())
+        .collect();
+    assert!(times.len() == 2 && times[0] < last_tick, "{text}");
+    assert_eq!(times.last(), Some(&last_tick), "{text}");
+    assert!(text.ends_with(&format!("#{last_tick}\n")), "{text}");
     // A reset takes the tick back; the times of the trace still go up.
     let out = script(
         &ws,
@@ -1462,4 +1499,208 @@ fn record_audio_loses_no_events_and_refuses_hours() {
         .unwrap();
     assert!(nested.exists());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An echo: a terminal whose `rx` is wired to its `tx`, sending every byte
+/// that comes in back out while `Take` is 1.
+fn echo_terminal(extra: Value) -> WorkspaceDocument {
+    let mut parts = vec![
+        json!({"name": "tty", "type": "Terminal", "cols": 20, "rows": 4}),
+        json!({"name": "Take", "type": "Input"}),
+        json!({"name": "send", "type": "And"}),
+    ];
+    if let Value::Array(more) = extra {
+        parts.extend(more);
+    }
+    let (ws, report) = edit(
+        &empty(),
+        json!({"edits": [{"ops": [
+            {"add": parts},
+            {"wire": [["tty.rx", "tty.tx"], ["tty.rx_ready", "send.a"], ["Take", "send.b"],
+                      ["send", "tty.tx_write", "tty.rx_take"]]}
+        ]}]}),
+    );
+    assert!(report.build.is_ok(), "{report}");
+    ws
+}
+
+#[test]
+fn a_script_types_into_a_terminal_and_reads_its_text() {
+    let ws = echo_terminal(json!([]));
+    let paste: String = "0123456789".repeat(500);
+    let out = script(
+        &ws,
+        json!({"steps": [
+            {"set": {"Take": 1}},
+            {"type": "hello\r\n$ "},
+            {"until_text": "$", "max_ticks": 5000},
+            {"expect_text": "hello"},
+            {"type": "ls", "terminal": "tty"},
+            {"ticks": 10},
+            {"expect_text": "$ ls"},
+            // More than the queue holds (4096): it all goes through, in order.
+            {"type": paste.clone()},
+            {"type": "END"},
+            {"until_text": "END", "max_ticks": 100000},
+            {"expect_text": "6789END"}
+        ]}),
+    );
+    assert!(!out.failed, "{}", out.text);
+    assert!(
+        out.text.contains("typed 9 byte(s) into tty at tick 0"),
+        "{}",
+        out.text
+    );
+    assert!(
+        out.text.contains("until_text \"$\": shown at tick"),
+        "{}",
+        out.text
+    );
+
+    // A text that is not there fails, and says what is.
+    let out = script(
+        &ws,
+        json!({"steps": [{"set": {"Take": 1}}, {"type": "abc"}, {"ticks": 10},
+                         {"expect_text": "xyz"}]}),
+    );
+    assert!(out.failed);
+    assert!(
+        out.text
+            .contains("expect_text at tick 10: tty does not show \"xyz\"; it shows:\nabc"),
+        "{}",
+        out.text
+    );
+    // Not taken: nothing comes back, and `until_text` gives up.
+    let out = script(
+        &ws,
+        json!({"steps": [{"type": "abc"}, {"until_text": "abc", "max_ticks": 3000}]}),
+    );
+    assert!(out.failed);
+    assert!(
+        out.text
+            .contains("until_text \"abc\": not shown in 3000 ticks"),
+        "{}",
+        out.text
+    );
+
+    // With two terminals, a step says which.
+    let two = echo_terminal(json!([{"name": "other", "type": "Terminal"}]));
+    let e = script_error(&two, json!({"steps": [{"type": "x"}]}));
+    assert!(e.contains("several terminals"), "{e}");
+    let e = script_error(&two, json!({"steps": [{"type": "x", "terminal": "Take"}]}));
+    assert!(e.contains("\"Take\" is not a terminal"), "{e}");
+    let out = script(
+        &two,
+        json!({"steps": [{"set": {"Take": 1}}, {"type": "x", "terminal": "tty"}, {"ticks": 5},
+                         {"expect_text": "x", "terminal": "tty"}]}),
+    );
+    assert!(!out.failed, "{}", out.text);
+}
+
+/// A snapshot keeps the bytes still waiting to go into a terminal: those
+/// typed after it do not leak into the run restored from it.
+#[test]
+fn a_snapshot_keeps_what_waits_to_be_typed() {
+    let ws = echo_terminal(json!([]));
+    let flood = "x".repeat(4097);
+    let out = script(
+        &ws,
+        json!({"steps": [
+            {"set": {"Take": 1}},
+            {"type": "hi"},
+            {"ticks": 10},
+            {"set": {"Take": 0}},
+            {"ticks": 1},
+            {"snapshot": "before"},
+            // The queue (4096) fills, one byte waits outside it.
+            {"type": flood},
+            {"ticks": 10},
+            {"restore": "before"},
+            {"set": {"Take": 1}},
+            {"type": "!"},
+            {"ticks": 50},
+            {"expect_text": "hi!"}
+        ]}),
+    );
+    assert!(!out.failed, "{}", out.text);
+}
+
+/// `until_text` runs within what the script has left: its own maximum
+/// may be more, and the screen is read after the last ticks too.
+#[test]
+fn until_text_runs_within_the_scripts_budget() {
+    let ws = echo_terminal(json!([]));
+    let out = script(
+        &ws,
+        json!({"max_ticks": 100, "steps": [
+            {"set": {"Take": 1}},
+            {"type": "hi"},
+            {"until_text": "hi", "max_ticks": 10000}
+        ]}),
+    );
+    assert!(!out.failed, "{}", out.text);
+    assert!(
+        out.text.contains("until_text \"hi\": shown at tick"),
+        "{}",
+        out.text
+    );
+    // Not shown within the budget: the limit, not a hang.
+    let e = script_error(
+        &ws,
+        json!({"max_ticks": 100, "steps": [
+            {"type": "hi"},
+            {"until_text": "hi", "max_ticks": 10000}
+        ]}),
+    );
+    assert!(e.contains("limit of ticks (0 left)"), "{e}");
+}
+
+/// A reset clears what a terminal shows, even when the circuit sends more
+/// after it than before it by the time the screen is read; bytes the ring
+/// lost between two reads show as `[...]`, so no text matches across them.
+#[test]
+fn a_terminal_restarts_with_a_reset_and_marks_what_it_lost() {
+    let ws = echo_terminal(json!([]));
+    let out = script(
+        &ws,
+        json!({"steps": [
+            {"set": {"Take": 1}},
+            {"type": "hello world"},
+            {"ticks": 50},
+            {"expect_text": "hello world"},
+            {"reset": true},
+            {"type": "0123456789abcdefghij"},
+            {"ticks": 100},
+            {"expect_text": "0123456789abcdefghij"}
+        ]}),
+    );
+    assert!(!out.failed, "{}", out.text);
+    // As many bytes after the reset as before it.
+    let out = script(
+        &ws,
+        json!({"steps": [
+            {"set": {"Take": 1}}, {"type": "abc"}, {"ticks": 10}, {"expect_text": "abc"},
+            {"reset": true}, {"type": "xyz"}, {"ticks": 10}, {"expect_text": "xyz"}
+        ]}),
+    );
+    assert!(!out.failed, "{}", out.text);
+    // More than the ring holds (8 KiB) sent between two reads, almost all
+    // of it sequences that print nothing: what is left of it lands after
+    // the text before the gap, with the marker between them.
+    let flood = format!("{}END", "\x1b[m".repeat(2800));
+    let steps = |want: &str| {
+        json!({"steps": [
+            {"set": {"Take": 1}},
+            {"type": "start"},
+            {"ticks": 20},
+            {"expect_text": "start"},
+            {"type": flood},
+            {"ticks": 9000},
+            {"expect_text": want}
+        ]})
+    };
+    let out = script(&ws, steps("start\n[...]\n"));
+    assert!(!out.failed, "{}", out.text);
+    let out = script(&ws, steps("startEND"));
+    assert!(out.failed, "no text matches across the gap: {}", out.text);
 }

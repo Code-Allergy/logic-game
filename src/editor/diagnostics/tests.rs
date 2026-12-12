@@ -270,3 +270,35 @@ fn the_pill_names_what_is_wrong() {
     );
     assert_eq!(pill_text(&p, None, true, 3, None).1, "Building…");
 }
+
+/// F8 and Shift+F8 are rows of the shortcuts table (so the cheat sheet
+/// lists them) and nothing else fires them.
+#[test]
+fn f8_is_in_the_shortcuts_table() {
+    use crate::editor::shortcuts::{Action, Group, SHORTCUTS, chords, fired, input_label, rows};
+    let press = |shift: bool, cmd: bool| {
+        let mut keys = ButtonInput::<KeyCode>::default();
+        if shift {
+            keys.press(KeyCode::ShiftLeft);
+        }
+        if cmd {
+            keys.press(KeyCode::ControlLeft);
+        }
+        keys.clear();
+        keys.press(KeyCode::F8);
+        keys
+    };
+    assert!(fired(&press(false, false), Action::NextDiagnostic));
+    assert!(!fired(&press(false, false), Action::PrevDiagnostic));
+    assert!(fired(&press(true, false), Action::PrevDiagnostic));
+    assert!(!fired(&press(true, false), Action::NextDiagnostic));
+    assert!(
+        !fired(&press(false, true), Action::NextDiagnostic),
+        "Ctrl+F8 is not F8"
+    );
+    assert_eq!(chords(Action::NextDiagnostic).len(), 1);
+    let listed: Vec<String> = rows(Group::View).map(input_label).collect();
+    assert!(listed.contains(&"F8".to_string()), "{listed:?}");
+    assert!(listed.contains(&"Shift+F8".to_string()), "{listed:?}");
+    assert!(SHORTCUTS.iter().any(|s| s.action == Action::PrevDiagnostic));
+}

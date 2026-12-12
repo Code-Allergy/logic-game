@@ -183,6 +183,7 @@ Beside the headline the JSON keeps every repetition and extras: setup time
 | `nes.json` | 22 | NES console: committed cartridge, nestest, the seeded APU register-script ROM; interpreter, JIT, guards/superstep/fusion off, M3 baseline, 4 threads, editor options, a game starting (Start held), the threaded engine (tiered JIT, adaptive spec), `LocalEngine`; compile (default, editor, unoptimized), JIT compile, first frame |
 | `gb.json` | 9 | Game Boy: Libbet title and playing, blargg `cpu_instrs` 01, interpreter and JIT, threaded engine, compile |
 | `riscv.json` | 8 | RISC-V computer: snake, plasma, tune; interpreter and JIT; compile and JIT compile |
+| `riscv-os.json` | 4 | the RISC-V computer with CSRs, traps and the CLINT (riscv-os): riscv's plasma, interpreter and JIT, to compare with `riscv.plasma.*`; compile and JIT compile |
 | `gallery.json` | 24 | `cpu16` (gates) against `cpu16_rtl` (word primitives), each interpreter / editor options / JIT; fibonacci CPU, screens, tiny sequential circuits (per-tick overhead), combinational circuits driven by random inputs; compile times |
 | `demos.json` | 3 | curriculum ALU, register file, small CPU |
 | `stress.json` | 29 | generated shapes (below), the testkit's random DAGs, compile time against size (1M gates), JIT compile time against size |
@@ -361,6 +362,7 @@ for any reader, so a reader that wants to run the catalog must know them):
 | `reps`, `rep_ms` | repetitions (the result is their median); wall time of a repetition of an engine scene |
 | `gen` | instead of `workspace`: a generated design, `{"kind": "chain", "len": 2000, "w": 32}` |
 | `load` | ROM images into parts: `{"circuit": "cart_nrom", "part": "prg_rom", "file": "../../nes/roms/other/nestest.nes", "skip": 16, "length": 16384, "at": 0}` (the part is the node labelled `part` in the circuit named `circuit`; `file` as in the MCP memory-file format) |
+| `type` | text typed into the root's terminal part at a tick: `[{"tick": 300000, "text": "ls\r"}]` (or `frame`; `"terminal"` names the part when the root has several); it goes in as the circuit takes it, like the app's typing ([terminal.md](terminal.md)) |
 | `preset`, `off`, `pack`, `partitions` | compiler options: `default`, `editor` (`Options::debug`), `unoptimized`; `off` is a list of `Options` fields to turn off |
 | `sim` | `SimOptions` overrides by field name (`guard`, `fuse`, `superstep`, `threads`, `known_bits`, `spec`: `off`/`default`/`interactive`, ...) |
 | `stim` | random root inputs every tick (combinational circuits and the simulator's throughput benchmarks) |
@@ -375,7 +377,12 @@ press after the warm-up gives its tick explicitly. The `local`, `engine`
 and `wave` runtimes set inputs between frames, not at a tick: a held
 press lands at the first frame boundary at or after its tick, and a press
 with a length (`ticks`, `frames`) is refused there (it could start and end
-within one frame); use the `interp` or `jit` runtime for those.
+within one frame); use the `interp` or `jit` runtime for those. Typed text
+goes in at its tick on `interp` and `jit`, at the first frame boundary at
+or after it on `local`, and on `engine` as the run passes it (looked at
+every millisecond, warm-up included; `typed_late_ticks` says by how many
+ticks at most). A scene that types reports `terminal_sent`, the bytes
+its terminals sent, to compare backends.
 
 ### The browser tier
 
@@ -593,6 +600,87 @@ APU stage B:
 | Static code of the superstep | 14 817 to 14 547 (-1.8%) | 31 847 to 31 886 (+0.1%; where the chunks cut guarded ranges moves it by more: 31 400 to 31 886 for chunks of 120 to 136 items) | 1 222, unchanged (its copies all commit phase 0, at the start) |
 | Executed instructions per tick (valgrind) | 5 002 to 4 865 (-2.8%) | 9 633 to 9 544 (-0.9%) | 1 998, unchanged |
 | k ticks/s, interleaved, median (range) | 14 rounds: 6 826 (5 987-7 048) to 7 040 (5 944-7 268), +3.1% | 6 rounds: 2 269 (2 157-2 315) to 2 244 (2 080-2 347), -1.1% | 4 rounds: 19 280 (18 066-21 736) to 20 784 (20 485-22 578), +7.8%, with identical code: the noise |
+
+### Depth-first settles in the superstep
+
+Where a superstep's memory traffic comes from, measured 2026-12-11. This VM
+has no hardware counters, so cache misses come from cachegrind's simulated
+caches (`valgrind --tool=cachegrind --cache-sim=yes`, the difference of
+two run lengths, both programs of nes_bench), and the causes of slot loads
+and stores from a temporary count in the code generator:
+
+| per tick | NES (nestest) | Game Boy (Libbet) | RISC-V (snake) |
+|---|---|---|---|
+| Slots | 2 971 (23 KiB) | 4 871 (38 KiB) | 408 (3 KiB) |
+| Data references / instructions | 51% | 46% | 44% |
+| L1d misses per tick (rate) | about 1 (0.04%) | about 3 (0.07%) | about 0 |
+
+The slots fit the 48 KiB L1d, and memories are read about a hundred times
+per superstep, so the cost is the number of loads and stores, not misses
+or bytes: a slot layout for locality, or packing bits to touch fewer
+bytes, cannot pay. Per superstep, about half of the slot loads and stores
+were a value stored in one chunk function and loaded back in a later one
+(Game Boy: 2 140 of 3 596 stores, 2 922 of 5 670 loads; NES: 1 263 of
+1 820 and 1 505 of 2 664), then values written in a guarded range and
+read after it, and remat reloads. The cause was the order: a body runs
+rank by rank, every item of a rank before any of the next, which puts a
+value far from its readers.
+
+So every body now runs in depth-first order (`jit/order.rs`, in its
+settle chunks and in a superstep alike): from the items nothing in the settle reads, each
+item after the items it reads, and before whatever rewrites a slot it
+reads. A guarded range moves as a whole, after what its conditions read.
+Settle items are pure (memories change only in commits), so the order
+computes the same values; `depth_first_keeps_every_read_after_its_write`
+checks the order of every body, and the JIT-against-interpreter tests run
+with it. `LOGI_JIT_SCHEDULE=0` turns it off.
+
+| | NES | Game Boy | RISC-V |
+|---|---|---|---|
+| Slot loads / stores per superstep (static) | 2 664 / 1 820 to 2 103 / 1 382 | 5 670 / 3 596 to 4 196 / 2 788 | 212 / 114 to 172 / 92 |
+| Executed instructions per tick (valgrind, both programs) | 5 543 to 4 723 (-14.8%) | 9 545 to 8 236 (-13.7%) | 1 997 to 1 817 (-9.0%) |
+| `scenes ab`, 4 interleaved rounds of 3, M ticks/s median (range) | nestest 6.36 (5.24-6.60) to 7.21 (5.85-7.49), +13%; apu_script 6.24 (4.71-6.51) to 7.27 (7.20-7.45), +17% | Libbet 2.35 (2.14-2.46) to 3.31 (3.19-3.40), +41%; blargg 2.43 (2.39-2.52) to 3.43 (3.32-3.50), +41% | snake 22.6 (19.7-23.3) to 24.9 (22.7-25.5), +10%; plasma 23.3 (22.2-23.9) to 25.3 (25.1-26.1), +9% |
+| Browser (wasm JIT, `web_sim_bench`, 4 interleaved rounds), k ticks/s | 5 459 (5 344-5 614) to 6 357 (6 196-6 501), +16% | 1 962 (1 924-1 974) to 3 016 (2 932-3 096), +54% | 17 737 (17 600-18 073) to 19 228 (18 687-19 456), +8% |
+
+No scene of the A/B (27 JIT scenes: consoles, gallery, stress, JIT
+compile) was slower beyond noise; `stress.bus` +79%,
+`stress.regs2k.jit-noguard` +56%, `gallery.cpu16.jit` +21%. That first
+step reordered only the superstep's settles; scenes without a superstep
+were unchanged. The same order in every body's settle chunks then gave,
+against it (4 interleaved rounds of 3, M ticks/s): `nes.engine.jit-spec`
+(the threaded engine with specialized bodies, what the game runs) 10.39
+(9.85-10.54) to 11.62 (11.03-11.83), +12%; `nes.nestest.jit-nosuper` 5.20
+(4.83-5.28) to 5.74 (5.71-5.79), +10%; the other 26 scenes within noise.
+
+### Tried after the reorder
+
+Measured 2026-12-11 on the depth-first order, nothing kept. Per GB
+superstep (static), 1 220 of 2 788 stores are values written inside a
+guarded range and read after it (NES: 338 of 1 382). Carrying them to
+their readers through block parameters at the range's end, instead of
+storing and loading them, would save their store only when the range
+runs, and most do not (the Game Boy's skip 70-90% of ticks): about 2-3%
+of executed instructions on the Game Boy, less on the NES, below what an
+A/B on these hosts resolves, for phi merges in both backends and a
+change to the store plan's rule for a previous value that lives on. Not
+built; nor fewer commit copies (under 3%: copies are about 3% of items,
+and most find `next` in a register).
+
+Native superstep chunks and `REMAT`, executed instructions per tick
+(valgrind, both programs of nes_bench):
+
+| | NES | Game Boy | RISC-V |
+|---|---|---|---|
+| chunk 128, remat 16 (default) | 4 725 | 8 235 | 1 817 |
+| chunk 256 | 4 631 (-2.0%) | 7 999 (-2.9%) | 1 845 (+1.5%) |
+| chunk 512 | 4 617 | 7 976 | 1 835 |
+| remat 0 | 4 902 | 8 620 | 1 895 |
+| remat 32 | 4 761 | 8 406 | 1 825 |
+
+Chunks of 256 against 128, `scenes ab`, 6 interleaved rounds of 3: no
+scene beyond noise (medians: NES +4 to +5%, Game Boy +2 to +3%, RISC-V
+-0.4 to +0.1%, `stress.bus` -4.8%), so the default stays 128, and
+`REMAT` stays 16.
 
 ### 32-bit stores: not safe
 

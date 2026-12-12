@@ -6,7 +6,7 @@
 # - assets/audio: the sound files, the only assets the game reads at run
 #   time (fonts, demos and the gallery are compiled in). They are in Git
 #   LFS: the checkout must have them (`lfs: true`), which is checked here.
-# - assets/workspaces: the built-in console workspaces (nes, gb and riscv; the
+# - assets/workspaces: the built-in console workspaces (nes, gb, riscv and riscv-os; the
 #   list is NATIVE_BUILTINS in src/editor/workspace.rs), which the game
 #   lists read-only beside the player's (builtin_workspaces_dir).
 # - licenses/: THIRD-PARTY.txt (what ships and under which licence) and
@@ -26,7 +26,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 
 mkdir -p "$dest/assets/workspaces" "$dest/licenses"
 cp -R "$root/assets/audio" "$dest/assets/"
-for name in nes gb riscv; do
+for name in nes gb riscv riscv-os; do
     manifest="$root/$name/workspace/manifest.json"
     # A Git LFS pointer, or anything that is not a workspace, never ships.
     start="$(head -c 200 "$manifest")"

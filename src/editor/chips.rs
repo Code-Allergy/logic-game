@@ -67,12 +67,7 @@ pub fn default_chip_name(library: &CircuitLibrary) -> String {
 
 /// Whether `Ctrl+G` (`Cmd+G`) was pressed this frame.
 pub fn make_chip_shortcut(keys: &ButtonInput<KeyCode>) -> bool {
-    keys.any_pressed([
-        KeyCode::ControlLeft,
-        KeyCode::ControlRight,
-        KeyCode::SuperLeft,
-        KeyCode::SuperRight,
-    ]) && keys.just_pressed(KeyCode::KeyG)
+    super::shortcuts::fired(keys, super::shortcuts::Action::MakeChip)
 }
 
 /// What the selection card reads and writes.
@@ -86,6 +81,8 @@ pub struct SelectionCard<'w, 's> {
     dialog: ResMut<'w, MakeChipDialog>,
     delete: MessageWriter<'w, DeleteGate>,
     make: MessageWriter<'w, MakeChip>,
+    /// `Delete` waits for a drag to end.
+    gesture: super::shortcuts::PointerGesture<'w>,
 }
 
 /// The selection card, the Make chip dialog and their keys (`Ctrl+G`,
@@ -129,7 +126,8 @@ pub fn selection_card_system(
             s.dialog.open(ids, &s.library);
         }
         if s.multi.len() >= 2
-            && (keys.just_pressed(KeyCode::Delete) || keys.just_pressed(KeyCode::Backspace))
+            && super::shortcuts::fired(&keys, super::shortcuts::Action::Delete)
+            && !s.gesture.busy()
         {
             delete_all(s, &selection);
         }

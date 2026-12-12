@@ -11,7 +11,15 @@
 
 use std::collections::HashMap;
 
-use logi_sim::netlist::{DefId, Design, NetId, NodeId, NodeKind, ScreenMode, mask};
+use logi_sim::netlist::{DefId, Design, NetId, NodeId, NodeKind, ScreenMode, SpeakerMode, mask};
+
+/// Address bits of a speaker's event ring, as the game builds it
+/// (`speaker::RING_BITS` in the game crate).
+pub const SPEAKER_RING_BITS: u8 = 14;
+/// Address bits of a terminal's transmit and receive rings, as the game
+/// builds them (`TERMINAL_TX_BITS`, `TERMINAL_RX_BITS` in the game crate).
+pub const TERMINAL_TX_BITS: u8 = 13;
+pub const TERMINAL_RX_BITS: u8 = 12;
 
 /// A JSON value.
 #[derive(Debug, Clone)]
@@ -262,8 +270,10 @@ fn words(k: &Json, key: &str) -> Vec<u64> {
         .unwrap_or_default()
 }
 
-/// The simulator kind of a node kind (`None`: a subcircuit or Display).
-fn kind_of(k: &Json) -> Result<Option<NodeKind>, String> {
+/// The simulator kind of a node kind (`None`: a subcircuit). The game's
+/// `GateKind::to_netlist` is the reference; a test in the game crate
+/// (`sim::netlist`) checks the two agree on every part kind.
+pub fn kind_of(k: &Json) -> Result<Option<NodeKind>, String> {
     let ty = k.get("type").and_then(Json::str).ok_or("node kind")?;
     let w = || u8_of(k, "w");
     Ok(Some(match ty {
@@ -357,6 +367,26 @@ fn kind_of(k: &Json) -> Result<Option<NodeKind>, String> {
                 w: if mode == "Text" { 8 } else { bits },
             }
         }
+        // A loudspeaker: `mode` "Level" (the default) or "Strobe", `w`
+        // 1 by default. Its volume, pan, clock and signedness are the
+        // game's, not the simulator's.
+        "Speaker" => NodeKind::Speaker {
+            mode: match k.get("mode").and_then(Json::str) {
+                None | Some("Level") => SpeakerMode::Level,
+                Some("Strobe") => SpeakerMode::Strobe,
+                Some(other) => return Err(format!("unknown speaker mode {other}")),
+            },
+            w: match k.get("w") {
+                Some(_) => w()?,
+                None => 1,
+            },
+            ring_bits: SPEAKER_RING_BITS,
+        },
+        // A teletype: its size and scale are the game's.
+        "Terminal" => NodeKind::Terminal {
+            tx_bits: TERMINAL_TX_BITS,
+            rx_bits: TERMINAL_RX_BITS,
+        },
         "SubCircuit" => return Ok(None),
         other => return Err(format!("unknown node kind {other}")),
     }))

@@ -38,8 +38,9 @@ Wherever a command takes `<workspace>` it accepts:
 
 ```sh
 gatequest run <workspace> [--circuit c] [--rom file] [--ticks N | --frames N]
-              [--set input=value ...] [--off pass,..] [--screen out.png]
-              [--audio out.wav] [--jit | --interp]
+              [--set input=value ...] [--load part=file ...]
+              [--type TICK:TEXT ...] [--off pass,..] [--screen out.png]
+              [--text] [--terminal out.png] [--audio out.wav] [--jit | --interp]
 ```
 
 Compile the circuit (the root, or `--circuit`), hold the `--set` inputs,
@@ -50,6 +51,13 @@ its slot as the editor does when a ROM is dropped on the window. Without
 `--ticks` or `--frames` a console runs 60 frames, anything else a million
 ticks. `--off` compiles without passes (`func_match`, `lift`, `words`).
 `--screen` writes the first screen part as it shows at the end, as a PNG.
+`--load` fills a memory part from a file before the run, as a script's
+`load` step (raw little-endian words, or hex for a `.hex` or `.txt` file). `--type` types text into
+the terminal part when the run reaches the tick; the backslash escapes
+`\r`, `\n`, `\t`, `\e` and `\xHH` give control bytes. `--text` prints the
+terminal's text at the end, and `--terminal` writes its screen as a PNG
+(see [terminal.md](terminal.md)).
+`--type` and `--audio` do not go together (a recording runs in one piece).
 `--audio` records the circuit's speakers over the run, as the MCP
 `record_audio` tool does (the timing then includes the recording).
 `--jit` needs a build with `--features jit`.
@@ -63,6 +71,11 @@ screen screen written to shot.png
 ```
 
 (Numbers are illustrative.)
+
+```
+$ gatequest run riscv-os/workspace --load program/rom=riscv-os/sw/build/echo.bin \
+      --ticks 120000 --type '30000:hello\r' --text
+```
 
 ### `test`
 

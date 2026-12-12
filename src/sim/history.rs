@@ -18,8 +18,9 @@
 //!
 //! While a mouse button is held (dragging a part, a width slider) or the
 //! editor says an edit is in progress ([`UndoHistory::hold`], set while a
-//! text field such as a label has the keyboard), nothing is committed: the
-//! whole gesture becomes one step when it ends. A delete is one message
+//! text field such as a label has the keyboard) or an arrow key is held to
+//! nudge the selection ([`UndoHistory::key_hold`]), nothing is committed:
+//! the whole gesture becomes one step when it ends. A delete is one message
 //! that removes a part with its wires, so it is one step too.
 //!
 //! ## Restoring
@@ -132,6 +133,10 @@ pub struct UndoHistory {
     /// An edit is in progress (a text field has the keyboard): hold the
     /// step until it ends. Set by the editor every frame.
     pub hold: bool,
+    /// A key gesture is in progress (an arrow key held to nudge the
+    /// selection, repeating): hold the step until the key is let go, so
+    /// one hold is one step. Set by the editor's arrange keys.
+    pub key_hold: bool,
 }
 
 impl UndoHistory {
@@ -487,7 +492,8 @@ pub fn edit_history_system(
         .baseline
         .as_ref()
         .is_some_and(|b| b.revision != revision.current);
-    let gesture = history.hold || mouse.is_some_and(|m| m.get_pressed().next().is_some());
+    let gesture =
+        history.hold || history.key_hold || mouse.is_some_and(|m| m.get_pressed().next().is_some());
     // An undo first ends the edit in progress, so that edit is what it
     // undoes.
     if pending && (!gesture || !requested.is_empty()) {

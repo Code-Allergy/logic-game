@@ -19,6 +19,8 @@
 //! - `LOGI_JIT_REMAT`: native code loads a slot's value again once it went
 //!   unused for more than this many items (`0`: never), see
 //!   [`super::REMAT`].
+//! - `LOGI_JIT_SCHEDULE`: `0` keeps each settle of a superstep in its
+//!   body's order, `1` orders it depth first ([`super::SCHEDULE`]).
 //! - `LOGI_JIT_RUN_STATS`: `1` prints, for every superstep compiled
 //!   natively, how its instructions group into runs of one op that could
 //!   be vector operations (`superstep::run_stats`).
@@ -51,6 +53,7 @@ pub struct Tune {
     pub remat: u32,
     #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
     pub run_stats: bool,
+    pub schedule: bool,
     #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
     pub clif: Option<&'static str>,
 }
@@ -77,6 +80,7 @@ pub fn get() -> &'static Tune {
         narrow: env::<u8>("LOGI_JIT_NARROW").is_none_or(|v| v != 0),
         remat: env("LOGI_JIT_REMAT").unwrap_or(super::REMAT),
         run_stats: env::<u8>("LOGI_JIT_RUN_STATS").is_some_and(|v| v != 0),
+        schedule: env::<u8>("LOGI_JIT_SCHEDULE").map_or(super::SCHEDULE, |v| v != 0),
         clif: std::env::var("LOGI_JIT_CLIF")
             .ok()
             .map(|s| &*Box::leak(s.into_boxed_str())),

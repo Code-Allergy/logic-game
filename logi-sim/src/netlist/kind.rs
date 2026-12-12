@@ -245,6 +245,78 @@ pub enum NodeKind {
         w: u8,
         ring_bits: u8,
     },
+    /// A serial terminal: bytes the circuit writes go out to a host (which
+    /// shows them as text), and bytes a host puts in (typed keys) come in
+    /// through a queue. Pins: `tx(8), tx_write(1), rx_take(1) → rx(8),
+    /// rx_ready(1)`.
+    ///
+    /// On every tick `tx_write` is 1, `tx` is written to the transmit ring.
+    /// `rx_ready` is 1 while the receive queue holds a byte, and `rx` is
+    /// that byte (0 while it is empty); on a tick `rx_take` is 1 and a byte
+    /// is there, it leaves the queue (the next one shows from the next
+    /// tick). The outputs come from state only, so no wire through a
+    /// terminal makes a loop. The memory and the state word are laid out
+    /// as [`TerminalLayout`] says; the host reads the ring and writes the
+    /// queue between ticks (`crate::terminal`).
+    Terminal {
+        tx_bits: u8,
+        rx_bits: u8,
+    },
+}
+
+/// Address bits of a [`NodeKind::Terminal`]'s transmit ring: at least 32
+/// bytes, at most 64 Ki.
+pub const MIN_TERMINAL_TX_BITS: u8 = 5;
+pub const MAX_TERMINAL_TX_BITS: u8 = 16;
+/// Address bits of its receive queue: at least 16 bytes, at most half its
+/// transmit ring.
+pub const MIN_TERMINAL_RX_BITS: u8 = 4;
+
+/// Where things are in a [`NodeKind::Terminal`]'s one memory of
+/// `2^(tx_bits + 1)` words of 32 bits. With `H = 2^tx_bits` and `R =
+/// 2^rx_bits` (`2R <= H`):
+///
+/// | Words | |
+/// |---|---|
+/// | `0 .. H` | the transmit ring: byte number `n` written is at word `n mod H` |
+/// | `H` | the count of bytes written, modulo 2^32 |
+/// | `H + 1` | the receive queue's tail: the count of bytes put in it, modulo 2^32 (the host writes it) |
+/// | `H + R .. H + 2R` | the receive queue: byte number `n` put in is at word `H + R + n mod R` |
+///
+/// The node's one state word is the receive queue's head: the count of
+/// bytes taken, modulo 2^32. The queue holds `tail - head` bytes, at most
+/// `R`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalLayout {
+    pub tx_bits: u8,
+    pub rx_bits: u8,
+}
+
+impl TerminalLayout {
+    /// The memory's address width.
+    pub fn addr_bits(self) -> u8 {
+        self.tx_bits + 1
+    }
+    /// Bytes the transmit ring holds.
+    pub fn tx_len(self) -> usize {
+        1 << self.tx_bits
+    }
+    /// Bytes the receive queue holds.
+    pub fn rx_len(self) -> usize {
+        1 << self.rx_bits
+    }
+    /// The word that counts the bytes written.
+    pub fn tx_count(self) -> usize {
+        self.tx_len()
+    }
+    /// The word that counts the bytes put in the receive queue.
+    pub fn rx_tail(self) -> usize {
+        self.tx_len() + 1
+    }
+    /// The first word of the receive queue.
+    pub fn rx_base(self) -> usize {
+        self.tx_len() + self.rx_len()
+    }
 }
 
 /// Which pins of a node form combinational (same-tick) dependencies.
@@ -276,6 +348,7 @@ impl NodeKind {
                 | NodeKind::Ram2 { .. }
                 | NodeKind::Screen { .. }
                 | NodeKind::Speaker { .. }
+                | NodeKind::Terminal { .. }
         )
     }
 
@@ -286,7 +359,8 @@ impl NodeKind {
             | NodeKind::Register { .. }
             | NodeKind::SrLatch
             | NodeKind::Screen { .. }
-            | NodeKind::Speaker { .. } => CombDeps::None,
+            | NodeKind::Speaker { .. }
+            | NodeKind::Terminal { .. } => CombDeps::None,
             NodeKind::Ram { .. } => CombDeps::Pins(&[0]),
             NodeKind::Ram2 { .. } => CombDeps::Diagonal { first: 3 },
             NodeKind::Instance(def) => CombDeps::Instance(*def),
@@ -353,6 +427,7 @@ impl NodeKind {
                 SpeakerMode::Level => p(&[*w], &[]),
                 SpeakerMode::Strobe => p(&[*w, 1], &[]),
             },
+            Terminal { .. } => p(&[8, 1, 1], &[8, 1]),
         }
     }
 
@@ -476,6 +551,16 @@ impl NodeKind {
                 need(
                     (MIN_RING_BITS..=MAX_RING_BITS).contains(ring_bits),
                     "speaker ring must be 4..=19 address bits",
+                )
+            }
+            Terminal { tx_bits, rx_bits } => {
+                need(
+                    (MIN_TERMINAL_TX_BITS..=MAX_TERMINAL_TX_BITS).contains(tx_bits),
+                    "terminal transmit ring must be 5..=16 address bits",
+                )?;
+                need(
+                    *rx_bits >= MIN_TERMINAL_RX_BITS && *rx_bits < *tx_bits,
+                    "terminal receive queue must be 4 address bits or more, fewer than the ring's",
                 )
             }
             SrLatch | Instance(_) => Ok(()),

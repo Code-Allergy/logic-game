@@ -321,21 +321,36 @@ pub fn diagnostics_jump_system(
     panel.pending = None;
 }
 
-/// `F8` jumps to the next diagnostic, `Shift+F8` to the previous one.
+/// `F8` jumps to the next diagnostic, `Shift+F8` to the previous one (the
+/// shortcuts table, [`super::shortcuts`]). Ignored while a text field or a
+/// terminal has the keyboard, while a pointer gesture is in progress and
+/// while the cheat sheet is open.
+#[allow(clippy::too_many_arguments)]
 pub fn diagnostics_keys_system(
     mut contexts: EguiContexts,
     keys: Res<ButtonInput<KeyCode>>,
     mut panel: ResMut<DiagnosticsPanel>,
     game_state: Res<State<GameState>>,
+    capture: Option<Res<crate::sim::terminal_input::KeyboardCapture>>,
+    pointer: super::shortcuts::PointerGesture,
+    editor: Option<Res<super::EditorState>>,
 ) -> Result {
-    if game_state.get() != &GameState::Simulating {
+    use super::shortcuts::{Action, fired};
+    if game_state.get() != &GameState::Simulating
+        || capture.is_some_and(|c| c.active())
+        || pointer.busy()
+        || editor.is_some_and(|e| e.shortcuts_open)
+    {
         return Ok(());
     }
     let ctx = contexts.ctx_mut()?;
-    if ctx.egui_wants_keyboard_input() || !keys.just_pressed(KeyCode::F8) {
+    if ctx.egui_wants_keyboard_input() {
         return Ok(());
     }
-    let back = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    let back = fired(&keys, Action::PrevDiagnostic);
+    if !back && !fired(&keys, Action::NextDiagnostic) {
+        return Ok(());
+    }
     if let Some(i) = panel.next_index(back) {
         panel.jump_to(i);
     }

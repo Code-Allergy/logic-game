@@ -301,7 +301,9 @@ module apu_frame (input clk, input ce, input evt, input res, input phase, input 
       inhibit <= inhibit_n;
       pend <= (wr17 & d[7]) | (~wr17 & pend);
       mode <= (apply & pend) | (~apply & mode);
-      delay <= res ? 3'd0 : wr17 ? (phase ? 3'd3 : 3'd2) : (delay == 3'd0) ? 3'd0 : delay - 3'd1;
+      // a write on a get cycle (`phase` 0) takes effect a cycle later than one
+      // on a put cycle (nes/model/apu.py, cpu_interrupts_v2/4-irq_and_dma)
+      delay <= res ? 3'd0 : wr17 ? (phase ? 3'd2 : 3'd3) : (delay == 3'd0) ? 3'd0 : delay - 3'd1;
     end
   end
 endmodule

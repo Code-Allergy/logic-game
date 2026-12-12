@@ -16,7 +16,8 @@ use super::simplify::simplify;
 use super::words;
 use super::{FastMap, Options};
 use crate::netlist::{
-    NetId, NodeId, NodeKind, SPEAKER_TICK_BITS, SPEAKER_TICK_SHIFT, ScreenMode, SpeakerMode, mask,
+    NetId, NodeId, NodeKind, SPEAKER_TICK_BITS, SPEAKER_TICK_SHIFT, ScreenMode, SpeakerMode,
+    TerminalLayout, mask,
 };
 
 const UNASSIGNED: u32 = u32::MAX;
@@ -1294,7 +1295,92 @@ fn lower(
             w,
         } => lower_screen(em, *mode, *x_bits, *y_bits, *w, i, key),
         K::Speaker { mode, w, ring_bits } => lower_speaker(em, *mode, *w, *ring_bits, i, key),
+        K::Terminal { tx_bits, rx_bits } => lower_terminal(
+            em,
+            TerminalLayout {
+                tx_bits: *tx_bits,
+                rx_bits: *rx_bits,
+            },
+            i,
+            o,
+            key,
+        ),
     }
+}
+
+/// A terminal: one memory and one state word laid out as
+/// [`TerminalLayout`] says, built from ordinary instructions, two
+/// `RamWrite` commits (the transmitted byte and the count) and a `Copy`
+/// (the receive queue's head). The outputs read only the state and the
+/// memory, as committed.
+fn lower_terminal(
+    em: &mut Emitter,
+    lay: TerminalLayout,
+    i: &dyn Fn(usize) -> u32,
+    o: &dyn Fn(usize) -> u32,
+    key: impl Fn(StateLoc, u8) -> StateKey,
+) {
+    let z = ZERO_SLOT;
+    let ab = lay.addr_bits();
+    let m = em.mem(ab, 32, &[], true);
+    let konst = |em: &mut Emitter, width: u8, value: u64| {
+        let s = em.temp(width);
+        em.consts.push((s, value));
+        s
+    };
+    let count_at = konst(em, ab, lay.tx_count() as u64);
+    let tail_at = konst(em, ab, lay.rx_tail() as u64);
+    let rx_base = konst(em, ab, lay.rx_base() as u64);
+    // Transmit: on `tx_write`, the byte goes to word `count mod H`, and the
+    // count goes up.
+    let count = em.temp(32);
+    em.push(Op::MemRead, count, count_at, m, z, 0);
+    let we = em.temp(1);
+    em.push(Op::Copy, we, i(1), z, z, 0);
+    let byte_out = em.temp(8);
+    em.push(Op::Copy, byte_out, i(0), z, z, 0);
+    let slot = em.temp(ab);
+    em.push(Op::Shr, slot, count, 0, z, mask(lay.tx_bits));
+    let count_next = em.temp(32);
+    em.push(Op::AddSum, count_next, count, z, we, mask(32));
+    em.commits.push(Commit::RamWrite {
+        mem: m,
+        we,
+        addr: slot,
+        data: byte_out,
+    });
+    em.commits.push(Commit::RamWrite {
+        mem: m,
+        we,
+        addr: count_at,
+        data: count_next,
+    });
+    // Receive: the byte at the head, while the head is not the tail.
+    let head = em.temp(32);
+    let tail = em.temp(32);
+    em.push(Op::MemRead, tail, tail_at, m, z, 0);
+    let empty = em.temp(1);
+    em.push(Op::Eq, empty, head, tail, z, 0);
+    em.push(Op::Not, o(1), empty, z, z, 1);
+    let index = em.temp(lay.rx_bits);
+    em.push(Op::Shr, index, head, 0, z, mask(lay.rx_bits));
+    let at = em.temp(ab);
+    em.push(Op::AddSum, at, index, rx_base, z, mask(ab));
+    let word = em.temp(32);
+    em.push(Op::MemRead, word, at, m, z, 0);
+    let byte_in = em.temp(8);
+    em.push(Op::Shr, byte_in, word, 0, z, mask(8));
+    em.push(Op::Switch, o(0), o(1), byte_in, z, 0);
+    let take = em.temp(1);
+    em.push(Op::And, take, i(2), o(1), z, 0);
+    let head_next = em.temp(32);
+    em.push(Op::AddSum, head_next, head, z, take, mask(32));
+    em.commits.push(Commit::Copy {
+        state: head,
+        next: head_next,
+    });
+    em.state_keys.push(key(StateLoc::Slot(head), 32));
+    em.state_keys.push(key(StateLoc::Mem(m), 32));
 }
 
 /// A speaker: a ring of `(tick, value)` events and a count of them in one

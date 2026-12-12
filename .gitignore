@@ -31,4 +31,11 @@ riscv/sw/build/
 riscv/tests/build/
 riscv/tests/riscv-tests/
 riscv/tests/*.report/
+
+# riscv-os (riscv-os/): the same.
+riscv-os/build/
+riscv-os/sw/build/
+riscv-os/tests/build/
+riscv-os/tests/riscv-tests/
+riscv-os/tests/*.report/
 sound_report/

@@ -147,6 +147,92 @@ pub struct ScreenPicture {
     pub image: Option<Handle<Image>>,
     /// The memory copy last drawn (compared by pointer).
     pub shown: Option<Arc<[u64]>>,
+    /// For a terminal: what it shows, built from every byte it sent.
+    pub tty: Option<TerminalView>,
+}
+
+/// What a terminal's picture keeps between frames: a memory copy holds
+/// only the bytes sent lately, so the text is built up from them.
+#[derive(Debug, Clone)]
+pub struct TerminalView {
+    pub tty: super::teletype::Teletype,
+    pub cursor: logi_sim::terminal::TxCursor,
+    /// Bytes the ring lost because more were sent between two copies than
+    /// it holds.
+    pub lost: u64,
+    /// The cursor is drawn: the terminal has the keyboard.
+    pub cursor_drawn: bool,
+    /// The engine's restart count the text belongs to
+    /// ([`logi_sim::engine::ProbeFrame::restarts`]).
+    pub restarts: u64,
+}
+
+impl TerminalView {
+    pub fn new(kind: &GateKind) -> Option<Self> {
+        let GateKind::Terminal { cols, rows, .. } = kind else {
+            return None;
+        };
+        Some(Self {
+            tty: super::teletype::Teletype::new(*cols, *rows),
+            cursor: logi_sim::terminal::TxCursor::new(super::kind::TERMINAL_TX_BITS),
+            lost: 0,
+            cursor_drawn: false,
+            restarts: 0,
+        })
+    }
+
+    /// The view for a terminal part of `kind` that was this one's (its
+    /// tile rebuilt: a new scale, or a new size): the text, the cursor
+    /// into the ring and the restart count carry over, so nothing the
+    /// terminal showed is lost. `None` if `kind` is not a terminal.
+    pub fn carried(self, kind: &GateKind) -> Option<Self> {
+        let GateKind::Terminal { cols, rows, .. } = kind else {
+            return None;
+        };
+        let tty = if (self.tty.cols(), self.tty.rows()) == (*cols, *rows) {
+            self.tty
+        } else {
+            self.tty.resized(*cols, *rows)
+        };
+        Some(Self { tty, ..self })
+    }
+
+    /// Take in what the terminal sent since the last copy: `mem` is a new
+    /// copy of its memory (or none: it no longer exists, or not yet), from
+    /// a frame of the engine's `restarts`.
+    pub fn update(&mut self, mem: Option<&[u64]>, restarts: u64) {
+        if restarts != self.restarts {
+            // A reset, or a program loaded afresh: the text so far is of
+            // the run before, however much the circuit sent since.
+            self.restarts = restarts;
+            self.restart();
+        }
+        let Some(mem) = mem else {
+            return;
+        };
+        if self.cursor.went_back(mem) {
+            // The count went back without a restart (the terminal's state
+            // was replaced, not reset): what it showed stays, and what it
+            // sends from now on follows.
+            self.cursor = logi_sim::terminal::TxCursor::new(super::kind::TERMINAL_TX_BITS);
+        }
+        let mut bytes = Vec::new();
+        let got = self.cursor.drain(mem, &mut bytes);
+        if got.lost > 0 {
+            self.lost += u64::from(got.lost);
+            // What was being read (an escape sequence, a title) lost its
+            // end with the rest: it must not swallow the marker.
+            self.tty.cancel();
+            self.tty.feed(b"\r\n[...]\r\n");
+        }
+        self.tty.feed(&bytes);
+    }
+
+    fn restart(&mut self) {
+        self.tty.clear();
+        self.cursor = logi_sim::terminal::TxCursor::new(super::kind::TERMINAL_TX_BITS);
+        self.lost = 0;
+    }
 }
 
 /// The name of a port, written under its tile.
@@ -333,6 +419,8 @@ fn build_tile(
     spec: &TileSpec,
     label: Option<&GateLabel>,
     values: Option<&GateValues>,
+    // A terminal's view from the tile this one replaces.
+    tty: Option<TerminalView>,
 ) {
     let size = kind.size();
     let fam = family(kind);
@@ -498,7 +586,7 @@ fn build_tile(
             );
             commands.spawn((bulb, ValueArt::Lamp, TileArt, ChildOf(entity)));
         }
-        GateKind::Screen { .. } => {
+        GateKind::Screen { .. } | GateKind::Terminal { .. } => {
             let face = kind.screen_face().unwrap_or_default();
             let inset = art.piece(
                 meshes,
@@ -512,6 +600,10 @@ fn build_tile(
                     kind: kind.clone(),
                     image: None,
                     shown: None,
+                    tty: match tty {
+                        Some(view) => view.carried(kind),
+                        None => TerminalView::new(kind),
+                    },
                 },
                 Transform::from_xyz(0.0, 0.0, 0.1),
                 Visibility::default(),
@@ -592,7 +684,7 @@ pub fn attach_gate_visuals_system(
         Option<&GateValues>,
         Option<&Children>,
     )>,
-    pieces: Query<(), With<TileArt>>,
+    mut pieces: Query<Option<&mut ScreenPicture>, With<TileArt>>,
     work: Option<Res<EntityWorkCounter>>,
 ) {
     let mut dirty: Vec<(Entity, TileSpec)> = Vec::new();
@@ -619,8 +711,13 @@ pub fn attach_gate_visuals_system(
             continue;
         };
         EntityWorkCounter::add(&work, 1);
+        let mut tty = None;
         for child in children.into_iter().flat_map(|c| c.iter()) {
-            if pieces.contains(child) {
+            if let Ok(picture) = pieces.get_mut(child) {
+                // A terminal keeps what it shows across a new tile.
+                if let Some(mut picture) = picture {
+                    tty = tty.or(picture.tty.take());
+                }
                 commands.entity(child).despawn();
             }
         }
@@ -633,6 +730,7 @@ pub fn attach_gate_visuals_system(
             &spec,
             label,
             values,
+            tty,
         );
     }
 }
@@ -688,6 +786,7 @@ pub fn update_screen_pictures_system(
     probes: Query<&super::GateProbes>,
     mut images: ResMut<Assets<Image>>,
     work: Option<Res<EntityWorkCounter>>,
+    capture: Option<Res<super::terminal_input::KeyboardCapture>>,
 ) {
     if pictures.is_empty() {
         return;
@@ -707,13 +806,36 @@ pub fn update_screen_pictures_system(
                 (None, None) => true,
                 _ => false,
             };
-            if same {
+            // A terminal shows its cursor while it has the keyboard.
+            let captured = capture
+                .as_ref()
+                .and_then(|c| c.terminal)
+                .is_some_and(|t| t == parent.parent());
+            let cursor_same = picture
+                .tty
+                .as_ref()
+                .is_none_or(|v| v.cursor_drawn == captured && v.restarts == frame.restarts);
+            if same && cursor_same {
                 continue;
             }
             EntityWorkCounter::add(&work, 1);
+            let picture = &mut *picture;
+            if let Some(view) = &mut picture.tty {
+                if !same || view.restarts != frame.restarts {
+                    view.update(mem.as_deref(), frame.restarts);
+                }
+                view.cursor_drawn = captured;
+            }
             if let Some(mut image) = images.get_mut(&handle) {
                 let texels = image.data.get_or_insert_with(Vec::new);
-                super::screen::rasterize(&picture.kind, mem.as_deref().unwrap_or(&[]), texels);
+                match &picture.tty {
+                    Some(view) => view.tty.rasterize(view.cursor_drawn, texels),
+                    None => super::screen::rasterize(
+                        &picture.kind,
+                        mem.as_deref().unwrap_or(&[]),
+                        texels,
+                    ),
+                }
             }
             picture.shown = mem;
         }

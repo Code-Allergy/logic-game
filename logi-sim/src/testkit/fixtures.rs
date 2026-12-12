@@ -637,3 +637,23 @@ pub fn dac(ring_bits: u8) -> (Design, crate::netlist::NodeId) {
     );
     (d, spk)
 }
+
+/// A terminal that echoes: every byte that comes in goes straight back
+/// out, one a tick, while the root input `take` is 1. Root outputs `rx` and
+/// `ready` are the terminal's. Returns the design and the terminal.
+pub fn terminal_echo(tx_bits: u8, rx_bits: u8) -> (Design, crate::netlist::NodeId) {
+    let mut d = Design::new("echo");
+    let r = d.root;
+    let mut b = d.builder(r);
+    let take = b.input("take", 1);
+    let (term, _) = b.state_placeholder(crate::netlist::NodeKind::Terminal { tx_bits, rx_bits });
+    let rx = b.out(term, 0);
+    let ready = b.out(term, 1);
+    let send = b.and(ready, take);
+    b.connect(rx, (term, 0));
+    b.connect(send, (term, 1));
+    b.connect(send, (term, 2));
+    b.output("rx", rx);
+    b.output("ready", ready);
+    (d, term)
+}

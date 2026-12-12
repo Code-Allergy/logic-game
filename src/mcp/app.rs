@@ -622,14 +622,26 @@ fn transport(
             Some(_) => Err(format!("\"{key}\" must be a number")),
         }
     };
-    if let Some(k) = command
-        .keys()
-        .find(|k| !matches!(k.as_str(), "action" | "ticks" | "hz" | "inputs"))
-    {
+    if let Some(k) = command.keys().find(|k| {
+        !matches!(
+            k.as_str(),
+            "action" | "ticks" | "hz" | "inputs" | "type" | "terminal"
+        )
+    }) {
         return Err(format!(
-            "unknown field \"{k}\" (transport has action, ticks, hz, inputs)"
+            "unknown field \"{k}\" (transport has action, ticks, hz, inputs, type, terminal)"
         ));
     }
+    let typed: Option<Vec<u8>> = match command.get("type") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone().into_bytes()),
+        Some(_) => return Err("\"type\" takes the text to type (a string)".into()),
+    };
+    let terminal: Option<String> = match command.get("terminal") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => return Err("\"terminal\" takes a part label".into()),
+    };
     let action = command
         .get("action")
         .and_then(Value::as_str)
@@ -708,12 +720,44 @@ fn transport(
                     }
                     writes.push((*entity, *value));
                 }
+                // The terminal to type into: the one labelled so, or the
+                // only one of the root circuit.
+                let typing = match &typed {
+                    None => None,
+                    Some(bytes) => {
+                        let found: Vec<Entity> = gates
+                            .iter()
+                            .filter(|(_, l, t)| {
+                                matches!(t.kind, GateKind::Terminal { .. })
+                                    && terminal.as_ref().is_none_or(|want| l.value == *want)
+                            })
+                            .map(|(e, _, _)| e)
+                            .collect();
+                        let [entity] = found.as_slice() else {
+                            return Err(match &terminal {
+                                Some(t) => format!(
+                                    "{} terminals of the root circuit are labelled \"{t}\"",
+                                    found.len()
+                                ),
+                                None => format!(
+                                    "the root circuit has {} terminals: say which (\"terminal\")",
+                                    found.len()
+                                ),
+                            });
+                        };
+                        Some((*entity, bytes.clone()))
+                    }
+                };
                 // Inputs first, so a step in the same call sees them.
                 for (entity, value) in writes {
                     set.write(SetInputValue { entity, value });
                     // The simulation gets it now; the message keeps the
                     // part's own record in step.
                     bridge.set_input(entity, value);
+                }
+                // Typed bytes too: a step in the same call sees them.
+                if let Some((entity, bytes)) = &typing {
+                    bridge.push_bytes(*entity, bytes);
                 }
                 let mut target = None;
                 if let Some(rate) = hz {

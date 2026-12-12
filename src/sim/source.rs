@@ -45,6 +45,7 @@ const NO_WIDTH_KINDS: &[&str] = &[
     "Clock",
     "SrLatch",
     "Screen",
+    "Terminal",
     "SubCircuit",
 ];
 

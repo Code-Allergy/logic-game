@@ -14,6 +14,7 @@
 //!              "muted": [], "reduce_sound": false, "clock_ticks": true },
 //!   "video": { "fullscreen": false, "vsync": true },
 //!   "recent": ["Adder", "CPU (copy)"],
+//!   "pinned_parts": ["kind:AND", "demo:adder"], "recent_parts": ["kind:NOT"],
 //!   "signal_colours": "standard", "reduce_motion": false }
 //! ```
 //!
@@ -27,7 +28,11 @@
 //! without it (written before the game had sound), or with only some of
 //! its values, takes the defaults for what is missing. `recent` lists the
 //! workspaces opened or saved most recently, newest first (left out when
-//! empty). `signal_colours` is `"standard"` or `"colour-blind"`
+//! empty). `pinned_parts` are the parts the player pinned to the parts
+//! bar's Pinned shelf, in the order pinned, and `recent_parts` the parts
+//! placed most recently, newest first (at most [`MAX_RECENT_PARTS`]), both
+//! by their palette key (`crate::editor::palette`; left out when empty).
+//! `signal_colours` is `"standard"` or `"colour-blind"`
 //! ([`SignalColors`]); `reduce_motion` turns off UI animations and slows
 //! the canvas's signal changes to [`REDUCED_MOTION_HZ`].
 //! `video` is the window ([`VideoSettings`]: native builds only; the web
@@ -166,6 +171,39 @@ pub const REDUCED_MOTION_HZ: f64 = 3.0;
 /// The most recent workspaces remembered.
 pub const MAX_RECENT: usize = 8;
 
+/// The most recently placed parts remembered (a shelf of the parts bar:
+/// one per number key).
+pub const MAX_RECENT_PARTS: usize = 9;
+
+/// The most parts kept pinned.
+pub const MAX_PINNED_PARTS: usize = 64;
+
+/// A list of part keys as read from a file: strings only, no blanks, no
+/// repeats, at most `max`.
+fn clean_parts(value: &serde_json::Value, max: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for key in value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+    {
+        if !key.trim().is_empty() && !out.iter().any(|k| k == key) {
+            out.push(key.to_owned());
+        }
+    }
+    out.truncate(max);
+    out
+}
+
+fn parts_value(keys: &[String]) -> serde_json::Value {
+    if keys.is_empty() {
+        serde_json::Value::Null
+    } else {
+        keys.to_vec().into()
+    }
+}
+
 /// The recent list as read from a file: names only, no blank names, no
 /// repeats, at most [`MAX_RECENT`] (anything else is left out).
 fn clean_recent(value: &serde_json::Value) -> Vec<String> {
@@ -252,6 +290,10 @@ struct SettingsFile {
     audio: serde_json::Value,
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     recent: serde_json::Value,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pinned_parts: serde_json::Value,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    recent_parts: serde_json::Value,
     #[serde(default)]
     signal_colours: Option<String>,
     #[serde(default)]
@@ -333,6 +375,11 @@ pub struct Settings {
     /// The player's workspaces opened or saved most recently, newest
     /// first (at most [`MAX_RECENT`]).
     pub recent: Vec<String>,
+    /// The parts pinned to the parts bar, by palette key, in the order
+    /// pinned.
+    pub pinned_parts: Vec<String>,
+    /// The parts placed most recently, by palette key, newest first.
+    pub recent_parts: Vec<String>,
     /// The colours of signal values ([`SignalColors`]).
     pub signals: SignalColors,
     /// "Reduce motion": no UI animations, and the canvas shows signal
@@ -420,6 +467,8 @@ impl Settings {
                 .unwrap_or_default(),
             audio: audio_from_value(&file.audio),
             recent: clean_recent(&file.recent),
+            pinned_parts: clean_parts(&file.pinned_parts, MAX_PINNED_PARTS),
+            recent_parts: clean_parts(&file.recent_parts, MAX_RECENT_PARTS),
             signals: match file.signal_colours.as_deref() {
                 Some("colour-blind") => SignalColors::ColourBlindSafe,
                 _ => SignalColors::Standard,
@@ -444,6 +493,8 @@ impl Settings {
             } else {
                 self.recent.clone().into()
             },
+            pinned_parts: parts_value(&self.pinned_parts),
+            recent_parts: parts_value(&self.recent_parts),
             signal_colours: Some(
                 match self.signals {
                     SignalColors::Standard => "standard",
@@ -469,6 +520,31 @@ impl Settings {
         self.recent.retain(|n| name_key(n) != key);
         self.recent.insert(0, name.to_string());
         self.recent.truncate(MAX_RECENT);
+    }
+
+    /// Pin the part `key` to the parts bar, or unpin it; returns whether
+    /// it is pinned now.
+    pub fn toggle_pinned_part(&mut self, key: &str) -> bool {
+        if let Some(i) = self.pinned_parts.iter().position(|k| k == key) {
+            self.pinned_parts.remove(i);
+            return false;
+        }
+        if self.pinned_parts.len() >= MAX_PINNED_PARTS {
+            return false;
+        }
+        self.pinned_parts.push(key.to_owned());
+        true
+    }
+
+    /// The part `key` was placed: first in the recent parts (once).
+    /// Changes nothing when it is first already.
+    pub fn note_part_used(&mut self, key: &str) {
+        if self.recent_parts.first().is_some_and(|k| k == key) {
+            return;
+        }
+        self.recent_parts.retain(|k| k != key);
+        self.recent_parts.insert(0, key.to_owned());
+        self.recent_parts.truncate(MAX_RECENT_PARTS);
     }
 
     /// Take `name` out of the recent workspaces (it was deleted).
@@ -576,10 +652,15 @@ pub fn fullscreen_key_system(keys: Res<ButtonInput<KeyCode>>, mut settings: ResM
     if cfg!(target_arch = "wasm32") {
         return;
     }
-    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
-    if keys.just_pressed(KeyCode::F11) || (alt && keys.just_pressed(KeyCode::Enter)) {
+    if fullscreen_shortcut(&keys) {
         settings.video.fullscreen = !settings.video.fullscreen;
     }
+}
+
+/// Whether `F11` or `Alt+Enter` was pressed this frame.
+pub fn fullscreen_shortcut(keys: &ButtonInput<KeyCode>) -> bool {
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    keys.just_pressed(KeyCode::F11) || (alt && keys.just_pressed(KeyCode::Enter))
 }
 
 /// Loads the player's settings (unless a [`Settings`] resource is already
@@ -619,6 +700,8 @@ mod tests {
                     theme,
                     audio: AudioSettings::default(),
                     recent: vec!["Adder".into(), "CPU (copy)".into()],
+                    pinned_parts: vec!["kind:AND".into()],
+                    recent_parts: vec!["kind:NOT".into(), "demo:adder".into()],
                     signals: SignalColors::ColourBlindSafe,
                     reduce_motion: true,
                     video: VideoSettings::default(),
@@ -770,6 +853,48 @@ mod tests {
             app.world().resource::<Theme>().signals,
             SignalColors::Standard
         );
+    }
+
+    #[test]
+    fn pinned_and_recent_parts_round_trip() {
+        let mut s = Settings::in_memory();
+        assert!(s.toggle_pinned_part("kind:AND"));
+        assert!(s.toggle_pinned_part("demo:adder"));
+        assert!(s.toggle_pinned_part("kind:NOT"));
+        assert!(!s.toggle_pinned_part("demo:adder"), "unpinned");
+        assert_eq!(s.pinned_parts, ["kind:AND", "kind:NOT"]);
+        for key in ["kind:OR", "kind:AND", "kind:OR"] {
+            s.note_part_used(key);
+        }
+        assert_eq!(
+            s.recent_parts,
+            ["kind:OR", "kind:AND"],
+            "once, newest first"
+        );
+        for i in 0..20 {
+            s.note_part_used(&format!("kind:K{i}"));
+        }
+        assert_eq!(s.recent_parts.len(), MAX_RECENT_PARTS);
+        assert_eq!(s.recent_parts[0], "kind:K19");
+
+        let dir = std::env::temp_dir().join(format!("gq-settings-{}", uuid::Uuid::new_v4()));
+        let mut saved = Settings::load_in(&dir);
+        saved.pinned_parts = s.pinned_parts.clone();
+        saved.recent_parts = s.recent_parts.clone();
+        saved.save().unwrap();
+        let back = Settings::load_in(&dir);
+        assert_eq!(back.pinned_parts, s.pinned_parts);
+        assert_eq!(back.recent_parts, s.recent_parts);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // Odd lists are cleaned up; none are left out of the file.
+        let text = r#"{"format":"gatequest-settings","version":1,
+            "pinned_parts":["kind:AND","kind:AND"," ",3,"kind:OR"],"recent_parts":"x"}"#;
+        let s = Settings::from_json(text).unwrap();
+        assert_eq!(s.pinned_parts, ["kind:AND", "kind:OR"]);
+        assert!(s.recent_parts.is_empty());
+        let json = Settings::default().to_json();
+        assert!(!json.contains("pinned_parts") && !json.contains("recent_parts"));
     }
 
     #[test]

@@ -1144,27 +1144,11 @@ pub fn editor_ui_system(
 
             egui::CollapsingHeader::new(egui::RichText::new("Keys and mouse").font(heavy(15.0)))
                 .show(ui, |ui| {
-            for tip in [
-                "1–9: pick a part from the open tab; click or drag it onto the canvas",
-                "Left-click: select a part and flip a 1-bit input (inspector: edit, \
-                 delete, set wider inputs); empty canvas: deselect",
-                "Shift+click: add a part to the selection or take it out · \
-                 Shift+drag on empty canvas: select the parts in a box",
-                "Left- or right-drag: move a part (right-drag: the selected group) · \
-                 Middle-drag or arrow keys: pan · Wheel: zoom",
-                "Space: run or pause",
-                "Delete: delete the selected part(s)",
-                "Ctrl+G: make a chip of the selected parts",
-                "Ctrl+S: save · Ctrl+O: browse workspaces",
-                "Ctrl+C / Ctrl+X: copy / cut the selected parts · Ctrl+V: paste · \
-                 Ctrl+D: duplicate",
-                "W: wire tool (click source, then sink, choose pins)",
-                "F: fit the circuit · R: reset to tick 0",
-                "Esc: drop the armed part or wire tool, else deselect",
-                "T: the next theme (Display: pick one)",
-                "F11 or Alt+Enter: fullscreen (desktop)",
-            ] {
-                ui.label(egui::RichText::new(tip).size(13.0));
+            // From the one table the keys themselves use.
+            ui.label(egui::RichText::new("? or F1: these shortcuts over the canvas").size(13.0));
+            for group in super::shortcuts::Group::ALL {
+                ui.label(egui::RichText::new(group.title()).size(13.0).strong());
+                super::shortcuts::shortcut_rows(ui, group, 12.5);
             }
                 });
 

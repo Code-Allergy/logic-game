@@ -409,10 +409,19 @@ model against console, and against `nes/tests/screen/*.txt`).
 | `dma_2007_read`, `double_2007_read` | the ROMs only print a CRC (`5E3DF9C4`, `D84F6815`); model and console agree, not checked against hardware |
 | whole NES suite | 33 of 36 configs pass; failing: `cpu_interrupts_v2` 2, 3, 4 |
 
-`cpu_interrupts_v2` 4-irq_and_dma still fails (the table ends `8 +525, 9 +526,
-9 +527` where `8 +525, 8 +526, 9 +527` is expected). The OAM DMA alignment is
-now modelled, so the cause is the CPU's interrupt poll, which advances only on
-committed cycles and not on DMA stall cycles. Not fixed here.
+`cpu_interrupts_v2` 4-irq_and_dma still failed after stage C (the table
+ended `8 +525, 9 +526, 9 +527` where `8 +525, 8 +526, 9 +527` is expected).
+It was not the CPU's interrupt poll: the frame counter's `$4017` delay had
+its two parities the wrong way round. A write on an even cycle (a get cycle
+of the DMA unit) takes effect three cycles after the write cycle, one on an
+odd cycle (a put cycle) two after; the model and `apu_ref.v` had it the other
+way. Only a test with something else that has a parity can tell: here OAM
+DMA, whose alignment cycle depends on get and put, so its length (513 or
+514 cycles) alternates with the test's delay, and with the parities swapped
+the length at `+526` was 513 instead of 514. Every other APU, DMC and DMA
+ROM gives the same result either way; swapping the DMA's get and put instead
+fixes this test but breaks four of the DMA screen ROMs. Fixed (issue #191):
+36 configs, 34 pass; `cpu_interrupts_v2` 2 and 3 still fail (NMI timing).
 
 Not modelled: the sample-duplication glitches of one-byte samples, OAM DMA
 reads from page `$40`.

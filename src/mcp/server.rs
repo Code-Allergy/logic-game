@@ -106,6 +106,14 @@ pub struct TransportArgs {
     /// Root inputs to drive, by label: {"En": 1} (with any action; they
     /// are set before a step).
     pub inputs: Option<Map<String, Value>>,
+    /// Text to type into a terminal part (with any action; typed before a
+    /// step): bytes in its receive queue, as keys typed while it has the
+    /// keyboard. "\r" is Enter.
+    #[serde(rename = "type")]
+    pub type_text: Option<String>,
+    /// Which terminal (its label), when the root circuit has more than
+    /// one.
+    pub terminal: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -276,8 +284,8 @@ impl Server {
 
     #[tool(
         description = "Drive the simulation the game's editor shows (only when the server runs \
-                       in the game): run, pause, step, reset, set the tick rate, drive inputs. \
-                       For tests and experiments use `run`, which has its own simulation."
+                       in the game): run, pause, step, reset, set the tick rate, drive inputs, \
+                       type into a terminal. For tests and experiments use `run`, which has its own simulation."
     )]
     fn transport(&self, Parameters(args): Parameters<TransportArgs>) -> Result<String, String> {
         let mut command = Map::new();
@@ -292,6 +300,12 @@ impl Server {
         }
         if let Some(inputs) = args.inputs {
             command.insert("inputs".into(), Value::Object(inputs));
+        }
+        if let Some(text) = args.type_text {
+            command.insert("type".into(), text.into());
+        }
+        if let Some(terminal) = args.terminal {
+            command.insert("terminal".into(), terminal.into());
         }
         self.session().transport_tool(command)
     }
