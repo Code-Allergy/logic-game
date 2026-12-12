@@ -61,6 +61,11 @@ jobs:
       - name: Check the sound files are audio
         # Trunk copies assets/ into dist/: never publish an LFS pointer.
         run: scripts/check-audio-assets.sh dist/assets/audio
+      - name: Add the licences
+        # The page embeds the built-in workspaces, NuttX in riscv-os's ROM
+        # among them: their notices at /licenses/ (the crates' licences
+        # are generated for releases only).
+        run: scripts/copy-licenses.sh dist/licenses
       - name: Build the sound audition page
         # dist/sounds/: every sound with its picture, measurements and a
         # player (docs/audio.md, "Auditioning and reviewing sounds").

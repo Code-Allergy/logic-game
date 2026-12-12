@@ -1,7 +1,8 @@
 GateQuest: third-party content shipped with the game
 =====================================================
 
-This file ships with every desktop release (licenses/THIRD-PARTY.txt).
+This file ships with every desktop release, the web release and the web
+site (licenses/THIRD-PARTY.txt), with the licence files it names.
 
 
 Fonts (compiled into the executable)
