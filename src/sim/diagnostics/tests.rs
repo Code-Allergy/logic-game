@@ -545,3 +545,52 @@ fn the_shipped_workspaces_have_no_part_that_reaches_nothing() {
         assert_eq!(report.errors(), 0, "{name}: {:?}", report.items);
     }
 }
+
+/// A readout inside a chip is not simulated there (`sim::netlist`): it
+/// makes nothing live, in the chip or for the instance.
+#[test]
+fn a_readout_inside_a_chip_is_not_an_effect() {
+    let mut def = CircuitDocument::new("meter");
+    let i = node(&mut def, GateKind::Input { w: 1 }, "i");
+    let inner = node(&mut def, GateKind::Not { w: 1 }, "");
+    let shown = node(&mut def, GateKind::Display { w: 1 }, "");
+    wire(&mut def, i, 0, inner, 0);
+    wire(&mut def, inner, 0, shown, 0);
+    let def_id = def.id;
+    let mut root = CircuitDocument::new("top");
+    let a = node(&mut root, GateKind::Input { w: 1 }, "A");
+    let n = node(&mut root, GateKind::Not { w: 1 }, "feeder");
+    let chip = node(&mut root, GateKind::SubCircuit { definition: def_id }, "");
+    wire(&mut root, a, 0, n, 0);
+    wire(&mut root, n, 0, chip, 0);
+    let root_id = root.id;
+    let mut w = ws(root);
+    w.define(def);
+    let report = analyze(&w, &[]);
+    let dead: Vec<Target> = report
+        .items
+        .iter()
+        .filter(|d| d.kind == Kind::NoEffect)
+        .filter_map(|d| d.target)
+        .collect();
+    // The feeder and the chip in the root, the NOT inside the chip.
+    for (circuit, gate) in [(root_id, n), (root_id, chip), (def_id, inner)] {
+        assert!(
+            dead.iter()
+                .any(|t| t.circuit == circuit && t.gate == Some(gate)),
+            "{gate} in {circuit} is not reported: {:?}",
+            report.items
+        );
+    }
+    // The readout itself is not listed.
+    assert!(dead.iter().all(|t| t.gate != Some(shown)));
+
+    // In the root the same readout is an effect.
+    let mut c = CircuitDocument::new("top");
+    let a = node(&mut c, GateKind::Input { w: 1 }, "A");
+    let n = node(&mut c, GateKind::Not { w: 1 }, "");
+    let d = node(&mut c, GateKind::Display { w: 1 }, "");
+    wire(&mut c, a, 0, n, 0);
+    wire(&mut c, n, 0, d, 0);
+    assert_eq!(analyze(&ws(c), &[]).of_kind(Kind::NoEffect), 0);
+}

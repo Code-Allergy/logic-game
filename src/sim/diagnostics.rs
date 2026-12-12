@@ -297,19 +297,22 @@ fn circuit_prefix(doc: &CircuitDocument, is_root: bool) -> String {
 
 /// A sink the rest of the world sees: what keeps the parts that feed it
 /// from being useless.
-fn is_effect(kind: &GateKind) -> bool {
-    matches!(kind, GateKind::Output { .. }) || has_own_effect(kind)
+fn is_effect(kind: &GateKind, is_root: bool) -> bool {
+    matches!(kind, GateKind::Output { .. }) || has_own_effect(kind, is_root)
 }
 
-/// A part that shows or plays what it is given (a readout, a screen, a
-/// speaker, a terminal), or keeps contents that can be looked at and
+/// A part that shows or plays what it is given (a readout of the root, a
+/// screen, a speaker, a terminal), or keeps contents that can be looked at and
 /// loaded (a RAM or ROM: the inspector and the test benches read them
 /// through no pin): it matters wherever it is, in a chip too.
-fn has_own_effect(kind: &GateKind) -> bool {
+fn has_own_effect(kind: &GateKind, is_root: bool) -> bool {
+    // A readout inside a chip is not simulated there (`sim::netlist`).
+    if matches!(kind, GateKind::Display { .. }) {
+        return is_root;
+    }
     matches!(
         kind,
-        GateKind::Display { .. }
-            | GateKind::Screen { .. }
+        GateKind::Screen { .. }
             | GateKind::Speaker { .. }
             | GateKind::Terminal { .. }
             | GateKind::Ram { .. }
@@ -343,7 +346,7 @@ fn has_effect(
     };
     stack.push(id);
     let found = doc.nodes.iter().any(|n| match &n.kind {
-        k if has_own_effect(k) => true,
+        k if has_own_effect(k, id == ws.root.id) => true,
         GateKind::SubCircuit { definition } => has_effect(ws, *definition, memo, stack),
         _ => false,
     });
@@ -494,7 +497,7 @@ fn check_parts(
         let chip_effect = matches!(&n.kind, GateKind::SubCircuit { definition }
             if effect.get(definition).copied().unwrap_or(false));
         let seen = watched.is_some_and(|w| w.contains(&n.id));
-        if (is_effect(&n.kind) || chip_effect || seen) && live.insert(n.id) {
+        if (is_effect(&n.kind, is_root) || chip_effect || seen) && live.insert(n.id) {
             stack.push(n.id);
         }
     }
@@ -579,7 +582,17 @@ fn check_parts(
             });
         }
         let dead = !live.contains(&n.id);
-        if dead && !outs.is_empty() {
+        let chip = matches!(n.kind, GateKind::SubCircuit { .. });
+        if dead && outs.is_empty() && chip {
+            // A chip with no outputs, in which nothing shows or plays.
+            out.push(Diagnostic {
+                kind: Kind::NoEffect,
+                message: format!(
+                    "{prefix}{what} has no effect: it has no outputs and nothing inside it shows or plays anything."
+                ),
+                target: at(n),
+            });
+        } else if dead && !outs.is_empty() {
             out.push(Diagnostic {
                 kind: Kind::NoEffect,
                 message: if unused.len() == outs.len() {
