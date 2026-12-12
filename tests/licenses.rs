@@ -53,9 +53,10 @@ fn every_release_path_copies_them_with_the_script() {
             ".github/workflows/release.yml",
             "scripts/copy-licenses.sh dist/licenses CRATE-LICENSES.txt",
         ),
+        // The site gets the crates' licences too.
         (
             ".github/workflows/deploy-page.yaml",
-            "scripts/copy-licenses.sh dist/licenses",
+            "scripts/copy-licenses.sh dist/licenses CRATE-LICENSES.txt",
         ),
     ] {
         let text = std::fs::read_to_string(root().join(file)).unwrap();
