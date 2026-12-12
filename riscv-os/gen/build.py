@@ -191,12 +191,13 @@ def main():
              # The third line is longer than echo's ring (64): it waits in the
              # UART's queue, and comes in as the ring empties.
              program_test("echo", typed=[(20000, "hello world\r"), (60000, "abc\x7fd\r"),
-                                         (90000, "0123456789" * 7 + "\r")], ticks=160000),
-             # NuttX as the workspace ships it: to the prompt, and three
-             # commands.
-             program_test("nuttx", data=nuttx_image(), ticks=1300000,
-                          typed=[(150000, "echo hi\r"), (400000, "ls /\r"), (800000, "free\r")],
-                          texts=NSH_TEXTS)]
+                                         (90000, "0123456789" * 7 + "\r")], ticks=160000)]
+    if rom == "nuttx":
+        # NuttX as the workspace ships it, in the ROM (not loaded again): to
+        # the prompt, and three commands. Only with NuttX in the ROM.
+        tests.append(program_test("nuttx", data=nuttx_image(), ticks=1300000,
+                                  typed=[(150000, "echo hi\r"), (400000, "ls /\r"), (800000, "free\r")],
+                                  texts=NSH_TEXTS))
     with open(os.path.join(BUILD, "tests.json"), "w") as f:
         json.dump({"edits": [{"circuit": "main", "ops": [{"tests": tests}]}]}, f)
 
