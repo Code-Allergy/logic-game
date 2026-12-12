@@ -240,9 +240,11 @@ pub fn analyze(ws: &WorkspaceDocument, build: &[BuildIssue]) -> Report {
     for doc in &circuits {
         has_effect(ws, doc.id, &mut effect, &mut Vec::new());
     }
+    let watched = watched_parts(ws);
     for doc in &circuits {
         check_wires(doc, &lib, &mut items);
-        check_parts(doc, doc.id == ws.root.id, &lib, &effect, &mut items);
+        let seeds = watched.get(&doc.id);
+        check_parts(doc, doc.id == ws.root.id, &lib, &effect, seeds, &mut items);
     }
     long_path(ws, &mut items);
     // Errors first, then by kind, stably (circuits and parts are walked in
@@ -296,12 +298,23 @@ fn circuit_prefix(doc: &CircuitDocument, is_root: bool) -> String {
 /// A sink the rest of the world sees: what keeps the parts that feed it
 /// from being useless.
 fn is_effect(kind: &GateKind) -> bool {
+    matches!(kind, GateKind::Output { .. }) || has_own_effect(kind)
+}
+
+/// A part that shows or plays what it is given (a readout, a screen, a
+/// speaker, a terminal), or keeps contents that can be looked at and
+/// loaded (a RAM or ROM: the inspector and the test benches read them
+/// through no pin): it matters wherever it is, in a chip too.
+fn has_own_effect(kind: &GateKind) -> bool {
     matches!(
         kind,
-        GateKind::Output { .. }
-            | GateKind::Display { .. }
+        GateKind::Display { .. }
             | GateKind::Screen { .. }
             | GateKind::Speaker { .. }
+            | GateKind::Terminal { .. }
+            | GateKind::Ram { .. }
+            | GateKind::Ram2 { .. }
+            | GateKind::Rom { .. }
     )
 }
 
@@ -330,7 +343,7 @@ fn has_effect(
     };
     stack.push(id);
     let found = doc.nodes.iter().any(|n| match &n.kind {
-        GateKind::Screen { .. } | GateKind::Speaker { .. } | GateKind::Display { .. } => true,
+        k if has_own_effect(k) => true,
         GateKind::SubCircuit { definition } => has_effect(ws, *definition, memo, stack),
         _ => false,
     });
@@ -413,12 +426,46 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
+/// The parts the waveform viewer watches, by circuit: a watched part is
+/// observed, so what feeds it matters, and so does each chip instance
+/// on the way down to it.
+fn watched_parts(ws: &WorkspaceDocument) -> HashMap<Uuid, HashSet<Uuid>> {
+    let mut out: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
+    for w in &ws.watches {
+        let mut doc = &ws.root;
+        let mut ok = true;
+        for gate in &w.path {
+            out.entry(doc.id).or_default().insert(*gate);
+            let next = doc
+                .nodes
+                .iter()
+                .find(|n| n.id == *gate)
+                .and_then(|n| match n.kind {
+                    GateKind::SubCircuit { definition } => ws.definitions.get(&definition),
+                    _ => None,
+                });
+            match next {
+                Some(d) => doc = d,
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            out.entry(doc.id).or_default().insert(w.gate);
+        }
+    }
+    out
+}
+
 /// The warnings of one circuit's parts.
 fn check_parts(
     doc: &CircuitDocument,
     is_root: bool,
     lib: &CircuitLibrary,
     effect: &HashMap<Uuid, bool>,
+    watched: Option<&HashSet<Uuid>>,
     out: &mut Vec<Diagnostic>,
 ) {
     let prefix = circuit_prefix(doc, is_root);
@@ -446,7 +493,8 @@ fn check_parts(
     for n in &doc.nodes {
         let chip_effect = matches!(&n.kind, GateKind::SubCircuit { definition }
             if effect.get(definition).copied().unwrap_or(false));
-        if (is_effect(&n.kind) || chip_effect) && live.insert(n.id) {
+        let seen = watched.is_some_and(|w| w.contains(&n.id));
+        if (is_effect(&n.kind) || chip_effect || seen) && live.insert(n.id) {
             stack.push(n.id);
         }
     }

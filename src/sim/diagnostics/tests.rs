@@ -400,6 +400,10 @@ fn analysis_cost() {
             "riscv",
             include_str!("../../../riscv/workspace/manifest.json"),
         ),
+        (
+            "riscv-os",
+            include_str!("../../../riscv-os/workspace/manifest.json"),
+        ),
     ] {
         let ws = parse_workspace_text(name, text).unwrap();
         let start = std::time::Instant::now();
@@ -421,5 +425,123 @@ fn analysis_cost() {
                 eprintln!("    {:?}: {}", kind, report.of_kind(kind));
             }
         }
+        for d in report.items.iter().filter(|d| d.kind == Kind::NoEffect) {
+            eprintln!("      no effect: {}", d.message);
+        }
+    }
+}
+
+fn terminal() -> GateKind {
+    GateKind::Terminal {
+        cols: 80,
+        rows: 24,
+        scale: 1,
+    }
+}
+
+#[test]
+fn a_terminal_is_an_effect_so_what_feeds_it_is_not_dead() {
+    // Root: the terminal is the only sink.
+    let mut c = CircuitDocument::new("top");
+    let a = node(&mut c, GateKind::Input { w: 8 }, "A");
+    let n = node(&mut c, GateKind::Not { w: 8 }, "");
+    let t = node(&mut c, terminal(), "tty");
+    wire(&mut c, a, 0, n, 0);
+    wire(&mut c, n, 0, t, 0);
+    let report = analyze(&ws(c), &[]);
+    assert_eq!(report.of_kind(Kind::NoEffect), 0, "{:?}", report.items);
+
+    // The terminal inside a chip, which has no output: an instance of it
+    // still matters.
+    let mut def = CircuitDocument::new("console");
+    let i = node(&mut def, GateKind::Input { w: 8 }, "i");
+    let inner = node(&mut def, GateKind::Not { w: 8 }, "");
+    let t = node(&mut def, terminal(), "");
+    wire(&mut def, i, 0, inner, 0);
+    wire(&mut def, inner, 0, t, 0);
+    let def_id = def.id;
+    let mut root = CircuitDocument::new("top");
+    let a = node(&mut root, GateKind::Input { w: 8 }, "A");
+    let chip = node(&mut root, GateKind::SubCircuit { definition: def_id }, "");
+    wire(&mut root, a, 0, chip, 0);
+    let mut w = ws(root);
+    w.define(def);
+    let report = analyze(&w, &[]);
+    assert_eq!(report.of_kind(Kind::NoEffect), 0, "{:?}", report.items);
+}
+
+#[test]
+fn memories_and_watched_parts_are_observed_so_what_feeds_them_is_not_dead() {
+    use crate::sim::waves::WatchedSignal;
+    // A RAM nothing reads still holds contents the inspector shows.
+    let mut c = CircuitDocument::new("top");
+    let a = node(&mut c, GateKind::Input { w: 4 }, "A");
+    let n = node(&mut c, GateKind::Not { w: 4 }, "");
+    let ram = node(&mut c, GateKind::Ram { addr_bits: 4, w: 4 }, "ram");
+    wire(&mut c, a, 0, n, 0);
+    wire(&mut c, n, 0, ram, 0);
+    let report = analyze(&ws(c), &[]);
+    assert_eq!(report.of_kind(Kind::NoEffect), 0, "{:?}", report.items);
+
+    // A watched gate is observed, and so is the chip on the way to it.
+    let mut def = CircuitDocument::new("chip");
+    let i = node(&mut def, GateKind::Input { w: 1 }, "i");
+    let inner = node(&mut def, GateKind::Not { w: 1 }, "probe");
+    wire(&mut def, i, 0, inner, 0);
+    let def_id = def.id;
+    let mut root = CircuitDocument::new("top");
+    let a = node(&mut root, GateKind::Input { w: 1 }, "A");
+    let chip = node(&mut root, GateKind::SubCircuit { definition: def_id }, "");
+    wire(&mut root, a, 0, chip, 0);
+    let mut w = ws(root);
+    w.define(def.clone());
+    let before = analyze(&w, &[]);
+    assert!(before.of_kind(Kind::NoEffect) >= 1, "{:?}", before.items);
+    w.watches.push(WatchedSignal {
+        path: vec![chip],
+        gate: inner,
+        pin: 0,
+        port: None,
+        input: false,
+        label: "probe".into(),
+        width: 1,
+    });
+    let after = analyze(&w, &[]);
+    assert_eq!(after.of_kind(Kind::NoEffect), 0, "{:?}", after.items);
+}
+
+/// The committed workspaces' real logic is not reported as having no
+/// effect: a part is only reported where it really drives nothing (the
+/// NES console has one NOT gate with its output left open), never
+/// because a sink kind was not known to the analysis.
+#[test]
+fn the_shipped_workspaces_have_no_part_that_reaches_nothing() {
+    use crate::editor::workspace::parse_workspace_text;
+    for (name, text) in [
+        ("nes", include_str!("../../../nes/workspace/manifest.json")),
+        ("gb", include_str!("../../../gb/workspace/manifest.json")),
+        (
+            "riscv",
+            include_str!("../../../riscv/workspace/manifest.json"),
+        ),
+        (
+            "riscv-os",
+            include_str!("../../../riscv-os/workspace/manifest.json"),
+        ),
+    ] {
+        let ws = parse_workspace_text(name, text).unwrap();
+        let report = analyze(&ws, &[]);
+        let dead: Vec<&str> = report
+            .items
+            .iter()
+            .filter(|d| d.kind == Kind::NoEffect)
+            .map(|d| d.message.as_str())
+            .collect();
+        assert!(
+            dead.iter().all(|m| m.contains("its output drives nothing")),
+            "{name}: a cone reported dead: {dead:?}"
+        );
+        assert!(dead.len() <= 2, "{name}: {dead:?}");
+        assert_eq!(report.errors(), 0, "{name}: {:?}", report.items);
     }
 }
