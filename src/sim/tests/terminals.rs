@@ -807,12 +807,12 @@ fn the_keyboard_comes_back_on_a_click_elsewhere_a_pause_or_focus_lost() {
     assert_eq!(captured(&app), None);
 }
 
-/// The riscv-os computer as it ships (`riscv-os/workspace`, echo in its
-/// ROM), in the app: a click on its terminal takes the keyboard, typed
-/// keys go through the UART's interrupt to the program, and the terminal
-/// shows its answer.
+/// The riscv-os computer as it ships (`riscv-os/workspace`, NuttX in its
+/// ROM), in the app: it boots to NSH's prompt, a click on its terminal
+/// takes the keyboard, typed keys go through the UART's interrupt to the
+/// shell (a Backspace too), and the terminal shows its answer.
 #[test]
-fn typing_into_the_riscv_os_echo_program() {
+fn typing_into_nsh_on_riscv_os() {
     let text = include_str!("../../../riscv-os/workspace/manifest.json");
     let ws = crate::editor::workspace::parse_workspace_text("riscv-os", text).unwrap();
     let mut app = app();
@@ -851,14 +851,15 @@ fn typing_into_the_riscv_os_echo_program() {
             assert!(Instant::now() < deadline, "shows {got:?}, not {want:?}");
         }
     };
-    wait_for(&mut app, "riscv-os echo\n>");
+    wait_for(&mut app, "NuttShell (NSH)");
+    wait_for(&mut app, "nsh>");
     click(&mut app, Some(tty));
     assert_eq!(captured(&app), Some(tty));
-    type_text(&mut app, "hello");
+    type_text(&mut app, "echo hellox");
     press(&mut app, KeyCode::Backspace, Key::Backspace, None);
-    type_text(&mut app, "p");
+    type_text(&mut app, "!");
     press(&mut app, KeyCode::Enter, Key::Enter, Some("\r"));
     app.update();
-    let got = wait_for(&mut app, "you typed: hellp (5 chars");
-    assert!(got.ends_with('>'), "{got}");
+    let got = wait_for(&mut app, "nsh> echo hello!\nhello!\nnsh>");
+    assert!(got.ends_with("nsh>"), "{got}");
 }

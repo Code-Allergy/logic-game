@@ -35,6 +35,7 @@ riscv/tests/*.report/
 # riscv-os (riscv-os/): the same.
 riscv-os/build/
 riscv-os/sw/build/
+riscv-os/nuttx/build/
 riscv-os/tests/build/
 riscv-os/tests/riscv-tests/
 riscv-os/tests/*.report/

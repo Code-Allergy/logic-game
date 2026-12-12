@@ -441,7 +441,7 @@ on save.
 | `snapshot`, `restore` | Save or restore the whole simulator state under a name: registers, memories, the tick, and the inputs as they were set. |
 | `reset` | Back to power-on. Bytes still waiting to be typed are dropped. |
 | `type` | Text into a `Terminal` part's receive queue: `{"type": "ls\r"}` (`\r` is Enter). The circuit takes the bytes one a tick; what does not fit its queue (4 KiB) waits and goes in as it makes room. `"terminal"` names the part (a path, as for signals) when the circuit has more than one. |
-| `until_text` | Run until the terminal shows a text (anywhere on its screen, rows joined by newlines), at most `max_ticks`, looking every 1024 ticks; not shown fails the run and prints the screen. Takes `"terminal"` too. |
+| `until_text` | Run until the terminal shows a text (anywhere on its screen, rows joined by newlines, each without the spaces at its end: `"nsh> "` never matches, `"nsh>"` does), at most `max_ticks`, looking every 1024 ticks; not shown fails the run and prints the screen. Takes `"terminal"` too. |
 | `expect_text` | The terminal shows this text now; otherwise the run fails and prints the screen. Takes `"terminal"` too. |
 
 **Signals** are paths of labels from the circuit down: `core/alu/sum.y`

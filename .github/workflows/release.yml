@@ -290,9 +290,9 @@ jobs:
         with:
           name: crate-licenses
       - name: Add the licences
-        run: |
-          mkdir -p dist/licenses
-          cp CRATE-LICENSES.txt THIRD-PARTY.txt assets/fonts/OFL-*.txt dist/licenses/
+        # The same set as the desktop packages (the web build embeds the
+        # riscv-os workspace and its NuttX ROM too).
+        run: scripts/copy-licenses.sh dist/licenses CRATE-LICENSES.txt
       - name: Zip release
         # index.html at the top of the zip.
         run: cd dist && zip -r ../${{ env.GAME_EXECUTABLE_NAME }}_web.zip .

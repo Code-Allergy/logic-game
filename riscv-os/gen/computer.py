@@ -35,14 +35,15 @@ from lib import chip, const, formula, inp, out, part, place, sequence, table, un
 spec = importlib.util.spec_from_file_location("riscv_computer", os.path.join(RV_GEN, "computer.py"))
 rv = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rv)
-# Ours replace these two.
-lib.EDITS[:] = [e for e in lib.EDITS if e["circuit"] not in ("address_decoder", "main")]
+# Ours replace these two, and the ROM is larger (2^16 words, 256 KiB).
+lib.EDITS[:] = [e for e in lib.EDITS if e["circuit"] not in ("address_decoder", "main", "rom_port")]
+rv.rom_port(m.ROM_BITS)
 
 M32 = m.M32
 M64 = m.M64
 DEVICES = ["rom", "ram", "screen", "terminal", "io", "clint", "uart"]
 BUTTONS, KEYS = rv.BUTTONS, rv.KEYS
-assert m.ROM_BITS == rv.ROM_BITS and m.RAM_BITS == rv.RAM_BITS
+assert m.RAM_BITS == rv.RAM_BITS
 
 # ── address_decoder: the top hex digit ───────────────────────────────────
 parts = [(0, 2, inp("addr", 32))]
