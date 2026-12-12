@@ -1704,3 +1704,45 @@ fn a_terminal_restarts_with_a_reset_and_marks_what_it_lost() {
     let out = script(&ws, steps("startEND"));
     assert!(out.failed, "no text matches across the gap: {}", out.text);
 }
+
+/// NuttX as the riscv-os workspace ships it, through a script: it boots
+/// to its prompt and answers; a reset boots it again with nothing of
+/// the run before on the screen; a snapshot taken at the prompt and
+/// restored after a command gives the prompt back, and the shell answers
+/// from there.
+#[test]
+fn nuttx_on_riscv_os_boots_again_after_a_reset_and_a_restore() {
+    let text = include_str!("../../../riscv-os/workspace/manifest.json");
+    let ws = crate::editor::workspace::parse_workspace_text("riscv-os", text).unwrap();
+    let out = script(
+        &ws,
+        json!({"max_ticks": 5_000_000, "steps": [
+            {"until_text": "nsh>", "max_ticks": 300000},
+            {"type": "echo one\r"},
+            {"until_text": "one\nnsh>", "max_ticks": 300000},
+            {"reset": true},
+            {"until_text": "NuttShell", "max_ticks": 300000},
+            {"until_text": "nsh>", "max_ticks": 300000},
+            {"snapshot": "prompt"},
+            {"type": "echo two\r"},
+            {"until_text": "two\nnsh>", "max_ticks": 300000},
+            {"restore": "prompt"},
+            {"type": "echo three\r"},
+            {"until_text": "three\nnsh>", "max_ticks": 300000}
+        ]}),
+    );
+    assert!(!out.failed, "{}", out.text);
+    // Nothing of the run before the reset shows after it.
+    let e = script(
+        &ws,
+        json!({"max_ticks": 2_000_000, "steps": [
+            {"until_text": "nsh>", "max_ticks": 300000},
+            {"type": "echo one\r"},
+            {"until_text": "one\nnsh>", "max_ticks": 300000},
+            {"reset": true},
+            {"until_text": "nsh>", "max_ticks": 300000},
+            {"expect_text": "one"}
+        ]}),
+    );
+    assert!(e.failed, "{}", e.text);
+}

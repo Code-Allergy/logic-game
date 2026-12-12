@@ -21,7 +21,7 @@ CROSS=riscv64-unknown-elf-
 TOOLCHAIN="13.2.0"  # riscv64-unknown-elf-gcc (Ubuntu 24.04's gcc-riscv64-unknown-elf)
 
 missing=""
-for tool in git make "${CROSS}gcc" "${CROSS}objcopy" kconfig-conf genromfs xxd; do
+for tool in git make "${CROSS}gcc" "${CROSS}objcopy" "${CROSS}objdump" "${CROSS}size" kconfig-conf genromfs xxd; do
   command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
 done
 if [ -n "$missing" ]; then
@@ -29,6 +29,10 @@ if [ -n "$missing" ]; then
   echo "  on Ubuntu: apt-get install gcc-riscv64-unknown-elf kconfig-frontends genromfs xxd make git" >&2
   exit 1
 fi
+# (macOS has neither sha256sum nor nproc, and its sed -i takes an argument.)
+if command -v sha256sum >/dev/null 2>&1; then sha256() { sha256sum "$1" | cut -d' ' -f1; }
+else sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }; fi
+jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)"
 version="$("${CROSS}gcc" -dumpversion)"
 [ "$version" = "$TOOLCHAIN" ] || \
   echo "build.sh: ${CROSS}gcc is $version, not $TOOLCHAIN: the image will differ from the shipped one" >&2
@@ -43,13 +47,14 @@ cd "$build/nuttx"
 ./tools/configure.sh -a ../apps "$here/board/configs/$config" >/dev/null
 make -s olddefconfig >/dev/null
 # Its name, not where this checkout is (the image keeps it).
-sed -i "s|^CONFIG_BASE_DEFCONFIG=.*|CONFIG_BASE_DEFCONFIG=\"riscv-os:$config\"|" .config
-make -s -j"$(nproc)" >"$build/make.log" 2>&1 || { tail -30 "$build/make.log"; exit 1; }
+sed "s|^CONFIG_BASE_DEFCONFIG=.*|CONFIG_BASE_DEFCONFIG=\"riscv-os:$config\"|" .config >.config.new
+mv .config.new .config
+make -s -j"$jobs" >"$build/make.log" 2>&1 || { tail -30 "$build/make.log"; exit 1; }
 cp nuttx "$build/nuttx.elf"
 "${CROSS}objcopy" -O binary nuttx "$build/nuttx.bin"
 "${CROSS}objdump" -d nuttx >"$build/nuttx.lst"
 "${CROSS}size" nuttx
-sum="$(sha256sum "$build/nuttx.bin" | cut -d' ' -f1)"
+sum="$(sha256 "$build/nuttx.bin")"
 echo "nuttx.bin: $(wc -c <"$build/nuttx.bin") bytes, sha256 $sum"
 # The licence files that ship with the image are the tag's.
 for f in nuttx/LICENSE:NuttX-LICENSE.txt nuttx/NOTICE:NuttX-NOTICE.txt apps/NOTICE:NuttX-apps-NOTICE.txt; do
