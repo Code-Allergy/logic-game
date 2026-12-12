@@ -12,8 +12,35 @@ env:
   BINARYEN_VERSION: version_123
 
 jobs:
+  # The Rust crates' licences for the page's licenses/, as release.yml makes
+  # them (the same cargo-about, about.toml and template): the hosted wasm is
+  # a distributed binary too.
+  crate-licenses:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_ABOUT_VERSION: 0.9.3
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Install rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      # A tool for this job only, not a dependency of the game.
+      - name: Install cargo-about
+        run: cargo install --locked --features cli cargo-about --version "$CARGO_ABOUT_VERSION"
+      - name: Generate the crates' licences
+        # --fail: a crate whose licence cannot be worked out fails too.
+        run: cargo about generate --fail --locked about.hbs -o CRATE-LICENSES.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crate-licenses
+          path: CRATE-LICENSES.txt
+          retention-days: 7
+
   build-web:
     runs-on: ubuntu-latest
+    needs: crate-licenses
     # One writer of gh-pages at a time (perf.yml's perf-history job shares it).
     concurrency:
       group: gh-pages-push
@@ -61,6 +88,15 @@ jobs:
       - name: Check the sound files are audio
         # Trunk copies assets/ into dist/: never publish an LFS pointer.
         run: scripts/check-audio-assets.sh dist/assets/audio
+      - name: Get the crates' licences
+        uses: actions/download-artifact@v4
+        with:
+          name: crate-licenses
+      - name: Add the licences
+        # The same set as the releases, at /licenses/: the crates', the
+        # fonts', and those of the built-in workspaces (NuttX in riscv-os's
+        # ROM).
+        run: scripts/copy-licenses.sh dist/licenses CRATE-LICENSES.txt
       - name: Build the sound audition page
         # dist/sounds/: every sound with its picture, measurements and a
         # player (docs/audio.md, "Auditioning and reviewing sounds").

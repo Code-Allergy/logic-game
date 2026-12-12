@@ -99,9 +99,9 @@ A script's `type` step puts text in the terminal's queue, and
 
 ```json
 {"steps": [
-  {"until_text": "riscv-os echo\n>", "max_ticks": 100000},
-  {"type": "hello\r"},
-  {"until_text": "you typed: hello", "max_ticks": 100000}
+  {"until_text": "nsh>", "max_ticks": 200000},
+  {"type": "echo hello\r"},
+  {"until_text": "hello\nnsh>", "max_ticks": 200000}
 ]}
 ```
 

@@ -37,15 +37,5 @@ for name in nes gb riscv riscv-os; do
     mkdir -p "$dest/assets/workspaces/$name"
     cp "$manifest" "$dest/assets/workspaces/$name/manifest.json"
 done
-cp "$root/THIRD-PARTY.txt" "$dest/licenses/"
-if [ -n "${CRATE_LICENSES:-}" ]; then
-    if [ ! -s "$CRATE_LICENSES" ]; then
-        echo "stage-release: no crate licences at $CRATE_LICENSES" >&2
-        exit 1
-    fi
-    cp "$CRATE_LICENSES" "$dest/licenses/CRATE-LICENSES.txt"
-else
-    echo "stage-release: CRATE_LICENSES not set: the Rust crates' licences are not included" >&2
-fi
-cp "$root"/assets/fonts/OFL-*.txt "$dest/licenses/"
+"$root/scripts/copy-licenses.sh" "$dest/licenses" "${CRATE_LICENSES:-}"
 echo "Staged release files in $dest"
