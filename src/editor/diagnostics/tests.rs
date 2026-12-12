@@ -298,7 +298,7 @@ fn f8_is_in_the_shortcuts_table() {
     );
     assert_eq!(chords(Action::NextDiagnostic).len(), 1);
     let listed: Vec<String> = rows(Group::View).map(input_label).collect();
-    assert!(listed.contains(&"F8".to_string()), "{listed:?}");
-    assert!(listed.contains(&"Shift+F8".to_string()), "{listed:?}");
+    assert!(listed.iter().any(|i| i == "F8"), "{listed:?}");
+    assert!(listed.iter().any(|i| i == "Shift+F8"), "{listed:?}");
     assert!(SHORTCUTS.iter().any(|s| s.action == Action::PrevDiagnostic));
 }
