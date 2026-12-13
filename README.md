@@ -66,9 +66,10 @@ open tab (then click the canvas, or drag a slot onto it), `Esc` drops it
 the selection), `Space` run or pause, `W` wire tool, `F` fit, `R` reset to
 tick 0, arrow keys pan (with parts selected they nudge them one grid
 step, five with `Shift`; held, they repeat, and the whole hold is one
-undo step), `E` and `Shift+E` rotate the arrangement of
-the selected parts a quarter turn, `H` and `V` flip it left to right or
-top to bottom (the parts keep their own orientation; the wires follow),
+undo step), `E` and `Shift+E` turn the selected parts a quarter turn
+(one part in place, several about the middle of the group), `H` and `V`
+flip them left to right or top to bottom (screens, terminals and readouts
+flip but stay upright; the wires follow),
 `Delete` deletes the selected part (or parts),
 `Ctrl+G` makes a chip of the selected parts, `Ctrl+C` copies them,
 `Ctrl+X` cuts them, `Ctrl+V` pastes (at the pointer, or with the

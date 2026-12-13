@@ -127,7 +127,7 @@ pub fn fit_camera_to_circuit_system(
         gates
             .iter()
             .filter(|(_, ty)| !input_only || ty.kind.is_input())
-            .map(|(t, ty)| Rect::from_center_size(t.translation.truncate(), ty.kind.size()))
+            .map(|(t, ty)| Rect::from_center_size(t.translation.truncate(), ty.size()))
             .reduce(|a, b| a.union(b))
     };
     let Some(content) = bounds(false) else {
@@ -189,8 +189,8 @@ fn cursor_world_pos(
     Some((ray.origin + ray.direction * distance).truncate())
 }
 
-fn hit(transform: &Transform, kind: &GateKind, world: Vec2) -> bool {
-    let half = kind.size() * 0.5;
+fn hit(transform: &Transform, size: Vec2, world: Vec2) -> bool {
+    let half = size * 0.5;
     let local = transform
         .to_matrix()
         .inverse()
@@ -418,7 +418,7 @@ pub fn canvas_pointer_system(
         };
         let target = gates
             .iter()
-            .find(|(_, t, ty, ..)| hit(t, &ty.kind, world))
+            .find(|(_, t, ty, ..)| hit(t, ty.size(), world))
             .map(|(entity, t, ..)| (entity, t.translation.truncate() - world));
         // A pin wins over the tile it sits on.
         let pin = (button == MouseButton::Left && !active.read_only && !part_armed)
@@ -2233,7 +2233,7 @@ mod tests {
                     .root
                     .nodes
                     .iter()
-                    .map(|n| Rect::from_center_size(Vec2::new(n.x, n.y), n.kind.size()))
+                    .map(|n| Rect::from_center_size(Vec2::new(n.x, n.y), n.size()))
                     .collect();
                 let Some(content) = rects.iter().copied().reduce(|a, b| a.union(b)) else {
                     continue; // the lesson starts empty

@@ -75,7 +75,7 @@ fn every_demo_and_gallery_circuit_routes_cleanly() {
             let boxes: Vec<(Vec2, Vec2)> = doc
                 .nodes
                 .iter()
-                .map(|n| (Vec2::new(n.x, n.y), n.kind.size()))
+                .map(|n| (Vec2::new(n.x, n.y), n.size()))
                 .collect();
             if overlaps(&boxes).is_some() {
                 overlapping.push(id.clone());
@@ -144,7 +144,7 @@ fn wires_of_different_nets_keep_a_gap_between_them() {
             let boxes: Vec<(Vec2, Vec2)> = doc
                 .nodes
                 .iter()
-                .map(|n| (Vec2::new(n.x, n.y), n.kind.size()))
+                .map(|n| (Vec2::new(n.x, n.y), n.size()))
                 .collect();
             if overlaps(&boxes).is_some() {
                 continue;
@@ -200,7 +200,11 @@ fn the_rubber_band_routes_between_the_pins_of_any_net() {
     for net in &nets.problem.nets {
         for sink in net.sinks.iter().copied().chain([pointer(net.driver)]) {
             let start = Instant::now();
-            let path = band_route(&nets.problem.boxes, net.driver, sink);
+            let path = band_route(
+                &nets.problem.boxes,
+                (net.driver, Vec2::ZERO),
+                (sink, Vec2::ZERO),
+            );
             let took = start.elapsed();
             worst = worst.max(took);
             total += took;
@@ -218,4 +222,135 @@ fn the_rubber_band_routes_between_the_pins_of_any_net() {
         nets.problem.boxes.len(),
         total / bands
     );
+}
+
+/// Whether two pins of different nets face each other closer than two
+/// grid steps (`(pin, side, net)`): their stubs cannot help overlapping.
+fn pins_face_to_face(pins: &[(Vec2, Vec2, usize)]) -> bool {
+    pins.iter().enumerate().any(|(i, &(a, sa, na))| {
+        pins[i + 1..].iter().any(|&(b, sb, nb)| {
+            let d = b - a;
+            na != nb
+                && sa.dot(sb) < -0.5
+                && d.dot(sa) > 0.0
+                && d.length() < 2.0 * crate::sim::routing::GRID
+                && d.perp_dot(sa).abs() < 1e-3
+        })
+    })
+}
+
+/// Every demo and gallery circuit with each of its parts turned (a quarter
+/// turn, a half turn and a mirror in turn, where the part may take it):
+/// pins then face up and down, and the wires still leave and enter them
+/// head on, on the grid, as connected trees, without collinear overlaps.
+/// The layouts were made for unturned parts, so wires may cut through a
+/// tile and a few searches may fall back, and where two tiles end up with
+/// pins of different nets face to face closer than two grid steps (tiles
+/// stacked 10 units apart) only the trees are checked.
+#[test]
+fn turned_parts_route_as_connected_trees_on_the_grid() {
+    use crate::sim::Orient;
+    let turns = [
+        Orient::new(1, false),
+        Orient::new(2, false),
+        Orient::new(3, true),
+        Orient::new(0, true),
+    ];
+    let mut failures = Vec::new();
+    let (mut sinks, mut fallbacks, mut cramped, mut circuits) = (0, 0, 0, 0);
+    for demo in demos().all() {
+        let mut library = CircuitLibrary {
+            definitions: demo.workspace.definitions.clone(),
+        };
+        for (_, doc) in &demo.circuits {
+            library.definitions.insert(doc.id, Arc::clone(doc));
+        }
+        for (name, doc) in &demo.circuits {
+            circuits += 1;
+            let mut doc = (**doc).clone();
+            for (i, node) in doc.nodes.iter_mut().enumerate() {
+                let o = turns[i % turns.len()];
+                node.orient = if o.sideways() && !node.kind.turns_sideways() {
+                    Orient::new(2, o.flipped())
+                } else {
+                    o
+                };
+            }
+            let nets = document_nets(&doc, &library);
+            let routing = route_all(&nets.problem);
+            let id = format!("{}/{name}", demo.id);
+            let pins: Vec<(Vec2, Vec2, usize)> = nets
+                .problem
+                .nets
+                .iter()
+                .enumerate()
+                .flat_map(|(k, n)| {
+                    let driver = if n.driver_side == Vec2::ZERO {
+                        Vec2::X
+                    } else {
+                        n.driver_side
+                    };
+                    std::iter::once((n.driver, driver, k)).chain(
+                        n.sinks
+                            .iter()
+                            .zip(&n.sink_sides)
+                            .map(move |(&p, &side)| (p, side, k)),
+                    )
+                })
+                .collect();
+            let checked = if pins_face_to_face(&pins) {
+                cramped += 1;
+                check_trees(&nets.problem, &routing)
+            } else {
+                check_invariants_but_boxes(&nets.problem, &routing)
+            };
+            if let Err(e) = checked {
+                failures.push(format!("{id}: {e}"));
+            }
+            sinks += nets
+                .problem
+                .nets
+                .iter()
+                .map(|n| n.sinks.len())
+                .sum::<usize>();
+            fallbacks += routing.stats.fallbacks;
+            // Each routed wire leaves its driver the way the pin faces and
+            // comes into its sink from outside the tile.
+            for (spec, net) in nets.problem.nets.iter().zip(&routing.nets) {
+                for (s, path) in net.sinks.iter().enumerate() {
+                    if !path.routed {
+                        continue;
+                    }
+                    let p = &path.points;
+                    if path.parent.is_none() {
+                        let out = (p[1] - p[0]).normalize_or_zero();
+                        let side = if spec.driver_side == Vec2::ZERO {
+                            Vec2::X
+                        } else {
+                            spec.driver_side
+                        };
+                        if out.distance(side) > 1e-3 {
+                            failures.push(format!("{id}: leaves its driver {out}, not {side}"));
+                        }
+                    }
+                    let n = p.len();
+                    let into = (p[n - 1] - p[n - 2]).normalize_or_zero();
+                    let side = spec.sink_sides.get(s).copied().unwrap_or(Vec2::NEG_X);
+                    if into.distance(-side) > 1e-3 {
+                        failures.push(format!("{id}: enters a sink going {into}, not {}", -side));
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "turned: {circuits} circuits ({cramped} with pins face to face), {sinks} sinks, \
+         {fallbacks} fallback(s)"
+    );
+    assert!(cramped * 4 < circuits, "most circuits are checked in full");
+    assert!(
+        fallbacks * 50 <= sinks,
+        "at most one in fifty falls back: {fallbacks} of {sinks}"
+    );
+    assert!(failures.is_empty(), "{failures:#?}");
 }

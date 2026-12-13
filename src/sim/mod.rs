@@ -57,6 +57,7 @@ pub mod kind;
 pub mod layout;
 pub mod multi_select;
 pub mod netlist;
+pub mod orient;
 pub mod routing;
 pub mod rtl;
 pub mod screen;
@@ -87,6 +88,7 @@ pub use document::{
 };
 pub use history::{HISTORY_LIMIT, HistoryCommand, UndoHistory};
 pub use kind::{GateKind, MAX_SCREEN_SCALE, SCREEN_BEZEL, ScreenMode, ScreenPalette, TEXT_CELL};
+pub use orient::Orient;
 pub use plugin::{SimulationPlugin, SimulationRuntimePlugin, SimulationViewPlugin};
 pub use speaker::{SpeakerMode, SpeakerParams, SpeakerSite};
 pub use view::{

@@ -535,6 +535,7 @@ pub fn view_navigation_system(
                 id,
                 GateType {
                     kind: GateKind::SubCircuit { definition },
+                    ..
                 },
             )) => match writer.library.get(*definition) {
                 Some(doc) => target.push(ViewFrame {

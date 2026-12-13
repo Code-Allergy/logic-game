@@ -623,6 +623,7 @@ pub fn apply_picked_files_system(
                             kind: GateKind::SubCircuit {
                                 definition: plan.plug,
                             },
+                            orient: ty.orient,
                         });
                     }
                     if Some(id.uuid) == console.vertical()

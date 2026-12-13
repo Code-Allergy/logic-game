@@ -14,7 +14,7 @@ use logi_sim::netlist::PinWidths;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::GateKind;
+use super::{GateKind, Orient};
 
 /// The geometry type of documents (part positions and sizes), named here
 /// so that code working on documents alone (`crate::workbench`) does not
@@ -51,6 +51,9 @@ pub struct DocNode {
     pub layer_order: i32,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub properties: HashMap<String, String>,
+    /// How the part is turned on the canvas (left out when as drawn).
+    #[serde(default, skip_serializing_if = "Orient::is_identity")]
+    pub orient: Orient,
 }
 
 impl DocNode {
@@ -64,6 +67,7 @@ impl DocNode {
             layer: DEFAULT_LAYER_UUID,
             layer_order: 0,
             properties: HashMap::new(),
+            orient: Orient::IDENTITY,
         }
     }
 
@@ -75,6 +79,11 @@ impl DocNode {
 
     pub fn position(&self) -> Vec2 {
         Vec2::new(self.x, self.y)
+    }
+
+    /// The size of the part's tile on the canvas, as turned.
+    pub fn size(&self) -> Vec2 {
+        self.orient.size(self.kind.size())
     }
 }
 
@@ -201,6 +210,10 @@ impl CircuitDocument {
             h.field(&n.y.to_bits().to_le_bytes());
             h.field(n.layer.as_bytes());
             h.field(&n.layer_order.to_le_bytes());
+            // Only when turned: the hash of an unturned node is as before.
+            if !n.orient.is_identity() {
+                h.field(n.orient.code().as_bytes());
+            }
             let mut props: Vec<(&String, &String)> = n.properties.iter().collect();
             props.sort();
             h.field(&(props.len() as u64).to_le_bytes());

@@ -370,6 +370,9 @@ impl HistoryWorld<'_, '_> {
                 self.commands.entity(entity).despawn();
                 continue;
             };
+            if ty.orient != node.orient {
+                ty.orient = node.orient;
+            }
             if ty.kind != node.kind {
                 ty.kind = node.kind.clone();
                 if node.kind.is_input() && !drive {

@@ -117,6 +117,8 @@ pub struct SourceNode {
     /// The keyboard key bound to an `Input` (`sim::keybind`), stored as the
     /// node property `key`.
     pub key: Option<String>,
+    /// How the part is turned (`"orient"`, as in version 5).
+    pub orient: crate::sim::Orient,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -339,6 +341,10 @@ pub(crate) fn parse_node_entry(
                 ));
             }
         }
+        let orient = match take_string(&mut map, "orient")? {
+            Some(text) => crate::sim::Orient::parse(&text).map_err(SourceError)?,
+            None => crate::sim::Orient::IDENTITY,
+        };
         let (at, placed) = match map.shift_remove("at") {
             Some(v) => (parse_point(v, "at")?, true),
             None if need_at => return err("missing \"at\" (its position, [x, y])"),
@@ -388,6 +394,7 @@ pub(crate) fn parse_node_entry(
                 at,
                 array,
                 key,
+                orient,
             },
             placed,
         ))
@@ -499,6 +506,9 @@ fn node_to_value(node: &SourceNode) -> Value {
         map.insert("key".into(), key.clone().into());
     }
     map.insert("at".into(), point(node.at));
+    if !node.orient.is_identity() {
+        map.insert("orient".into(), node.orient.code().into());
+    }
     if let Some(array) = node.array {
         map.insert("count".into(), array.count.into());
         map.insert("step".into(), point(array.step));
@@ -1184,6 +1194,7 @@ pub(crate) fn add_node(
             layer: DEFAULT_LAYER_UUID,
             layer_order: 0,
             properties,
+            orient: node.orient,
         });
         elements.push(Element {
             id: node_id,
@@ -1344,11 +1355,8 @@ pub(crate) fn emit_wires(
     // column to its left, one box apart (see `ADAPTER_*`).
     let mut splits: HashMap<(Uuid, u8, u8, u8), Uuid> = HashMap::new();
     let mut adapters_at: HashMap<(Uuid, bool), u32> = HashMap::new();
-    let half_width: HashMap<Uuid, f32> = doc
-        .nodes
-        .iter()
-        .map(|n| (n.id, n.kind.size().x / 2.0))
-        .collect();
+    let half_width: HashMap<Uuid, f32> =
+        doc.nodes.iter().map(|n| (n.id, n.size().x / 2.0)).collect();
     let beside = |node: Uuid| {
         let gap = half_width.get(&node).copied().unwrap_or(25.0) + ADAPTER_GAP + 25.0;
         (gap / ADAPTER_GRID).ceil() * ADAPTER_GRID
@@ -1424,6 +1432,7 @@ pub(crate) fn emit_wires(
                         layer: DEFAULT_LAYER_UUID,
                         layer_order: 0,
                         properties: HashMap::new(),
+                        orient: crate::sim::Orient::IDENTITY,
                     });
                     *k += 1;
                     doc.wires
@@ -1454,6 +1463,7 @@ pub(crate) fn emit_wires(
             layer: DEFAULT_LAYER_UUID,
             layer_order: 0,
             properties: HashMap::new(),
+            orient: crate::sim::Orient::IDENTITY,
         });
         *k += 1;
         for (i, (node, pin)) in drivers.iter().enumerate() {
@@ -1499,6 +1509,27 @@ mod tests {
             r#"{{"format": "gatequest-workspace", "version": 6, "root": "c", "circuits": [{circuit}]}}"#
         );
         expand(&parse(&text)?, "test", &Externals::default())
+    }
+
+    /// `"orient"` turns a node as in version 5; it is checked, and a node
+    /// without it is unturned.
+    #[test]
+    fn a_node_may_be_turned() {
+        let ws = expand_text(
+            r#"{"name": "c", "nodes": [
+                {"name": "a", "type": "Not", "w": 1, "at": [0, 0], "orient": "fx r90"},
+                {"name": "b", "type": "Not", "w": 1, "at": [100, 0]}]}"#,
+        )
+        .unwrap()
+        .workspace;
+        let orients: Vec<crate::sim::Orient> = ws.root.nodes.iter().map(|n| n.orient).collect();
+        assert!(orients.contains(&crate::sim::Orient::new(1, true)));
+        assert!(orients.contains(&crate::sim::Orient::IDENTITY));
+        let e = expand_text(
+            r#"{"name": "c", "nodes": [{"name": "a", "type": "Not", "at": [0, 0], "orient": "r45"}]}"#,
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("orient"), "{e}");
     }
 
     #[test]
@@ -1569,7 +1600,7 @@ mod tests {
             .root
             .nodes
             .iter()
-            .map(|n| (bevy::math::Vec2::new(n.x, n.y), n.kind.size()))
+            .map(|n| (bevy::math::Vec2::new(n.x, n.y), n.size()))
             .collect();
         assert_eq!(crate::sim::layout::overlaps(&boxes), None);
         let splits: Vec<(f32, f32)> = ws

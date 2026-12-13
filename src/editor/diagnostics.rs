@@ -311,7 +311,7 @@ pub fn diagnostics_jump_system(
         panel.pending = None;
         return;
     };
-    let size = ty.kind.size();
+    let size = ty.size();
     let centre = transform.translation.truncate();
     let content = Rect::from_center_size(centre, size + Vec2::splat(2.0 * FOCUS_MARGIN));
     let screen = window.size();
