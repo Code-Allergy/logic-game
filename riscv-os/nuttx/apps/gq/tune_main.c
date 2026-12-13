@@ -46,7 +46,7 @@ static void play(const char *note, int len, int ms)
       if (p < note + len && isdigit((unsigned char)*p)) octave = *p++ - '0';
       hz4 = g_semitone[semitone % 12];
       if (semitone >= 12) octave++;
-      hz4 = octave >= 6 ? hz4 << (octave - 6) : hz4 >> (6 - octave);
+      hz4 = octave >= 4 ? hz4 << (octave - 4) : hz4 >> (4 - octave);
       TONE = gq_half_period(hz4 / 4);
     }
   if (p < note + len && *p == '/') eighths = atoi(p + 1);

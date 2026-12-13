@@ -56,6 +56,8 @@ int main(int argc, FAR char *argv[])
   int len = 3;
   int dx = 1;
   int dy = 0;
+  int mx = 1; /* the way it last moved: a turn is checked against this */
+  int my = 0;
   int fx;
   int fy;
   int score = 0;
@@ -92,16 +94,16 @@ int main(int argc, FAR char *argv[])
       while ((c = gq_getc()) >= 0)
         {
           if (c == 'q' || c == 3) goto out;
-          if ((c == 'w' || c == 'k') && dy == 0) { dx = 0; dy = -1; }
-          if ((c == 's' || c == 'j') && dy == 0) { dx = 0; dy = 1; }
-          if ((c == 'a' || c == 'h') && dx == 0) { dx = -1; dy = 0; }
-          if ((c == 'd' || c == 'l') && dx == 0) { dx = 1; dy = 0; }
+          if ((c == 'w' || c == 'k') && my == 0) { dx = 0; dy = -1; }
+          if ((c == 's' || c == 'j') && my == 0) { dx = 0; dy = 1; }
+          if ((c == 'a' || c == 'h') && mx == 0) { dx = -1; dy = 0; }
+          if ((c == 'd' || c == 'l') && mx == 0) { dx = 1; dy = 0; }
         }
       if (keys & KEY_SELECT) break;
-      if ((keys & KEY_UP) && dy == 0) { dx = 0; dy = -1; }
-      if ((keys & KEY_DOWN) && dy == 0) { dx = 0; dy = 1; }
-      if ((keys & KEY_LEFT) && dx == 0) { dx = -1; dy = 0; }
-      if ((keys & KEY_RIGHT) && dx == 0) { dx = 1; dy = 0; }
+      if ((keys & KEY_UP) && my == 0) { dx = 0; dy = -1; }
+      if ((keys & KEY_DOWN) && my == 0) { dx = 0; dy = 1; }
+      if ((keys & KEY_LEFT) && mx == 0) { dx = -1; dy = 0; }
+      if ((keys & KEY_RIGHT) && mx == 0) { dx = 1; dy = 0; }
 
       nx = g_x[0] + dx;
       ny = g_y[0] + dy;
@@ -126,6 +128,8 @@ int main(int argc, FAR char *argv[])
       memmove(g_x + 1, g_x, len - 1);
       memmove(g_y + 1, g_y, len - 1);
       g_x[0] = nx;
+      mx = dx;
+      my = dy;
       g_y[0] = ny;
       cell(nx, ny, HEAD);
       if (grow)
