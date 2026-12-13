@@ -41,6 +41,10 @@ build="$here/build"
 mkdir -p "$build"
 [ -d "$build/nuttx" ] || git clone -q --depth 1 --branch "$NUTTX_TAG" https://github.com/apache/nuttx.git "$build/nuttx"
 [ -d "$build/apps" ] || git clone -q --depth 1 --branch "$NUTTX_TAG" https://github.com/apache/nuttx-apps.git "$build/apps"
+# Our demo programs (nuttx/apps/gq) join the apps' games.
+rm -rf "$build/apps/games/gq"
+cp -R "$here/apps/gq" "$build/apps/games/gq"
+rm -f "$build/apps/games/Kconfig"  # NuttX writes it again with gq in it
 cd "$build/nuttx"
 # The chip and board directories are given relative to this tree.
 [ -f .config ] && make -s distclean >/dev/null 2>&1 || true
