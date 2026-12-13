@@ -1177,8 +1177,10 @@ pub const WEB_WORKSPACES: &[(&str, &str)] = &[];
 /// workspaces, staged by `scripts/stage-release.sh`): `workspaces` in the
 /// game's assets folder, found as Bevy finds that folder (beside the
 /// executable, `BEVY_ASSET_ROOT` or, under `cargo run`, the package's), or
-/// in a macOS bundle's `Contents/Resources/assets`. `None` when there is
-/// no such folder (a development checkout that has not staged them).
+/// in a macOS bundle's `Contents/Resources/assets`. Failing those, a
+/// development build's own copy (`build.rs` puts them in its `OUT_DIR`),
+/// so that `cargo run` lists them without staging. `None` when there is no
+/// such folder.
 pub fn builtin_workspaces_dir() -> Option<PathBuf> {
     let exe_dir = std::env::current_exe()
         .ok()
@@ -1193,7 +1195,17 @@ pub fn builtin_workspaces_dir() -> Option<PathBuf> {
     bundle
         .into_iter()
         .chain(base.map(|b| b.join("assets").join("workspaces")))
+        .chain(dev_builtin_workspaces_dir())
         .find(|dir| dir.is_dir())
+}
+
+/// The copy of the console workspaces a native development build makes
+/// (`build.rs`). Not in unit tests, whose stores stand alone.
+fn dev_builtin_workspaces_dir() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    option_env!("OUT_DIR").map(|out| Path::new(out).join("workspaces"))
 }
 
 /// The console workspaces a native release ships as built-ins (staged

@@ -18,7 +18,7 @@ gate_quest = { path = ".." }
 bevy = { version = "0.20.1", default-features = false, features = ["android-native-activity"] }
 
 [package.metadata.android]
-package = "org.codeallergy.GateQuest"
+package = "com.codeallergy.gatequest"
 apk_name = "GateQuest"
 assets = "../assets"
 strip = "strip"
@@ -30,4 +30,4 @@ target_sdk_version = 33
 
 [package.metadata.android.application]
 icon = "@mipmap/icon"
-label = "Bevy Game"
+label = "GateQuest"
