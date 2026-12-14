@@ -311,6 +311,7 @@ fn probes_read_packed_lanes_and_threads() {
         e.core.set_sim_options(crate::sim::SimOptions {
             threads,
             par_min: 64,
+            pool_guard: false,
             ..Default::default()
         });
         e.load(&d, 1);
