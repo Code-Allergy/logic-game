@@ -1865,6 +1865,8 @@ pub fn ui_for_selected_gate(
                         );
                         if let GateKind::SubCircuit { definition } = ty.kind
                             && view.is_root()
+                            // The slot `find_console` picks is the root gate labelled `cart`.
+                            && label.value == "cart"
                             && library
                                 .get(definition)
                                 .is_some_and(|d| crate::editor::romload::is_cartridge_chip(&d.name))
