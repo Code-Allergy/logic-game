@@ -117,13 +117,20 @@ fn main() {
                 configure_camera_scaling,
             ),
         )
+        .add_plugins(gate_quest::touch::TouchPlugin(GameState::Simulating))
         .add_systems(
             Update,
             (zoom_camera, pan_camera, key_pan_camera).run_if(in_state(GameState::Simulating)),
         );
 
     if !disable_egui {
-        app = app.add_systems(bevy_egui::EguiPrimaryContextPass, update_ui_pointer_state);
+        app = app.add_systems(
+            bevy_egui::EguiPrimaryContextPass,
+            (
+                update_ui_pointer_state,
+                gate_quest::touch::touch_tools_card_system.run_if(in_state(GameState::Simulating)),
+            ),
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
