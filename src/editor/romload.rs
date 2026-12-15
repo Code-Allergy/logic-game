@@ -330,6 +330,12 @@ pub enum Slot {
     Gb(GbConsole),
 }
 
+/// Whether `name` is the name of one of the cartridge chips (NES or Game
+/// Boy), for the inspector's ROM loader.
+pub fn is_cartridge_chip(name: &str) -> bool {
+    cartridge::CARTS.iter().any(|(_, n)| *n == name) || gb_cartridge::CARTS.contains(&name)
+}
+
 /// Whether `bytes` are a cartridge file of either console.
 pub fn is_cartridge(bytes: &[u8]) -> bool {
     cartridge::is_ines(bytes) || gb_cartridge::is_gb(bytes)
