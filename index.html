@@ -76,7 +76,86 @@
                 touch-action: none;
                 outline: none;
             }
+
+            /* Loading screen: plain HTML/CSS so it paints before any wasm
+               is fetched, and removed once the game is running. */
+            #loading {
+                position: fixed;
+                inset: 0;
+                z-index: 10;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                gap: 22px;
+                background: #0a1c3d;
+                color: #dbe6ff;
+                font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+                transition: opacity 0.35s ease;
+            }
+            #loading.done { opacity: 0; pointer-events: none; }
+            #loading .title {
+                font-size: clamp(28px, 8vmin, 56px);
+                font-weight: 700;
+                letter-spacing: 0.12em;
+                text-transform: uppercase;
+            }
+            #loading .bar {
+                width: min(60vw, 280px);
+                height: 4px;
+                border-radius: 2px;
+                background: rgba(219, 230, 255, 0.15);
+                overflow: hidden;
+            }
+            #loading .bar::after {
+                content: "";
+                display: block;
+                width: 40%;
+                height: 100%;
+                border-radius: 2px;
+                background: #5fa8ff;
+                animation: loading-slide 1.2s ease-in-out infinite;
+            }
+            #loading .msg { font-size: 14px; opacity: 0.7; min-height: 1.2em; text-align: center; padding: 0 24px; }
+            #loading.failed .bar { display: none; }
+            #loading.failed .msg { color: #ff8a8a; opacity: 1; }
+            @keyframes loading-slide {
+                from { transform: translateX(-100%); }
+                to { transform: translateX(250%); }
+            }
+            @media (prefers-reduced-motion: reduce) {
+                #loading .bar::after { animation: none; width: 100%; opacity: 0.5; }
+            }
         </style>
+        <script>
+            // Hide the loading screen when the game starts. Trunk fires
+            // TrunkApplicationStarted once the wasm is initialised; as a
+            // fallback, a canvas resized away from the 300x150 default
+            // means the first frame was drawn.
+            (() => {
+                const hide = () => {
+                    const el = document.getElementById("loading");
+                    if (!el || el.classList.contains("done")) return;
+                    el.classList.add("done");
+                    setTimeout(() => el.remove(), 500);
+                };
+                const poll = setInterval(() => {
+                    const c = document.getElementById("gatequest-canvas");
+                    if (c && c.width > 300 && c.height !== 150) { clearInterval(poll); hide(); }
+                }, 250);
+                window.addEventListener("TrunkApplicationStarted", () => { clearInterval(poll); setTimeout(hide, 50); });
+                const fail = () => {
+                    const el = document.getElementById("loading");
+                    if (!el || el.classList.contains("done")) return;
+                    clearInterval(poll);
+                    el.classList.add("failed");
+                    el.querySelector(".msg").textContent = "Failed to load. Please reload the page.";
+                };
+                // Not the "error" event: winit on wasm throws a deliberate
+                // control-flow exception that must not look like a failure.
+                window.addEventListener("unhandledrejection", fail);
+            })();
+        </script>
         <script>
             // iOS Safari ignores user-scalable=no and touch-action for
             // pinch and double-tap zoom; these gesture events are its
@@ -97,8 +176,12 @@
         <!-- <link data-trunk rel="inline" href="build/web/styles.css"/> -->
     </head>
     <body>
+        <div id="loading" role="status" aria-live="polite">
+            <div class="title">GateQuest</div>
+            <div class="bar"></div>
+            <div class="msg">Loading…</div>
+        </div>
         <div class="game-container">
-            <div class="lds-dual-ring"></div>
             <canvas id="gatequest-canvas">
                 Javascript and support for canvas is required
             </canvas>
