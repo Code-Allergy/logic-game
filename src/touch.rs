@@ -480,7 +480,10 @@ pub fn touch_tools_card_system(
     let select = state.select && !wire;
     let mut pick = None;
     egui::Area::new(egui::Id::new("hud_touch_tools"))
-        .fixed_pos(egui::pos2(layout.margin, layout.top_band()))
+        .fixed_pos({
+            let rect = layout.touch_tools_rect();
+            egui::pos2(rect.min.x, rect.min.y)
+        })
         .order(egui::Order::Middle)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
