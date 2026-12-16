@@ -23,6 +23,7 @@ mod rtl_cells;
 mod screens;
 mod speakers;
 mod terminals;
+mod touch_input;
 mod visuals;
 mod waves;
 
