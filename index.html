@@ -29,9 +29,9 @@
              worker. -->
         
 <script type="module">
-import init, * as bindings from './gate_quest-81202b95654504ae.js';
+import init, * as bindings from './gate_quest-7903124efd25f841.js';
 
-const wasm = await init({ module_or_path: './gate_quest-4037d6dd7dae20c0_bg.wasm' });
+const wasm = await init({ module_or_path: './gate_quest-9e3c70bddcc37a63_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -44,6 +44,44 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
         <!-- <link data-trunk rel="copy-dir" href="credits"/>
         <link data-trunk rel="copy-file" href="build/windows/icon.ico"/> -->
         <!-- <link rel="icon" href="icon.ico"> -->
+        <!-- Chrome's device emulation (DevTools phone profiles, and the
+             headless browsers that copy it) reports devicePixelContentBoxSize
+             in CSS pixels: the canvas then gets a backing store of its CSS
+             size, Bevy still sees the real devicePixelRatio, and the window
+             comes out 1/dpr as large as it is (a 412 px wide phone becomes a
+             157 point wide window, every card on top of every other). Where an
+             observer's device-pixel size equals its CSS size on a scaled
+             screen, hand the callback the CSS size times the ratio instead. -->
+        <script>
+            (function () {
+                var Native = window.ResizeObserver;
+                if (!Native) return;
+                window.ResizeObserver = function (callback) {
+                    return new Native(function (entries, observer) {
+                        var dpr = window.devicePixelRatio || 1;
+                        callback(entries.map(function (e) {
+                            var dp = e.devicePixelContentBoxSize, cb = e.contentBoxSize;
+                            if (dpr > 1.01 && dp && dp[0] && cb && cb[0] &&
+                                Math.abs(dp[0].inlineSize - cb[0].inlineSize) < 0.5 &&
+                                cb[0].inlineSize > 0) {
+                                return {
+                                    target: e.target,
+                                    contentRect: e.contentRect,
+                                    contentBoxSize: cb,
+                                    borderBoxSize: e.borderBoxSize,
+                                    devicePixelContentBoxSize: [{
+                                        inlineSize: Math.round(cb[0].inlineSize * dpr),
+                                        blockSize: Math.round(cb[0].blockSize * dpr),
+                                    }],
+                                };
+                            }
+                            return e;
+                        }), observer);
+                    });
+                };
+                window.ResizeObserver.prototype = Native.prototype;
+            })();
+        </script>
         <style>
             html, body {
                 margin: 0;
@@ -184,7 +222,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
             if (window.visualViewport) window.visualViewport.addEventListener("resize", nudge);
         </script>
         <!-- <link data-trunk rel="inline" href="build/web/styles.css"/> -->
-    <link rel="modulepreload" href="./gate_quest-81202b95654504ae.js" crossorigin="anonymous" integrity="sha384-nXYJO0J0ROzxy/XKm4qaOdYyIQ3gtLckPHVaOnIh2+6YtR/maBkXZTYF0Nyeq9gf"><link rel="preload" href="./gate_quest-4037d6dd7dae20c0_bg.wasm" crossorigin="anonymous" integrity="sha384-4qt1j95wS6Rys5Hd8mYSZSYnUupXOKsFxAJ1Bi5YFyDsw64kW7EC4gWJzXawVM7d" as="fetch" type="application/wasm"></head>
+    <link rel="modulepreload" href="./gate_quest-7903124efd25f841.js" crossorigin="anonymous" integrity="sha384-Uuj0LFHqkDjtRlkFptOXrMi8F77w5l7plk2W14ZQk963Bu1yErR8KQ5hNf195+ap"><link rel="preload" href="./gate_quest-9e3c70bddcc37a63_bg.wasm" crossorigin="anonymous" integrity="sha384-xX1/P97hFwTvBaTaqX+AqricUQ6OPu8E4h+r8jD3uqbMIkRsXWPvICBJ/JQlEu2j" as="fetch" type="application/wasm"></head>
     <body>
         <div id="loading" role="status" aria-live="polite">
             <div class="title">GateQuest</div>
