@@ -132,6 +132,9 @@ impl UiScale {
 /// ([`crate::ui_style::HudLayout`]): a scale never shrinks the window's
 /// points below this.
 pub const MIN_UI_POINTS: Vec2 = Vec2::new(1280.0, 720.0);
+/// The smallest canvas, in points, the phone layout
+/// ([`crate::ui_style::HudLayout`] on a phone-sized window) is made for.
+pub const MIN_PHONE_POINTS: Vec2 = Vec2::new(400.0, 360.0);
 /// The size the full (not compact) HUD layout starts at.
 pub const FULL_UI_POINTS: Vec2 = Vec2::new(1600.0, 900.0);
 
@@ -153,7 +156,12 @@ pub fn auto_ui_percent(window: Vec2) -> u16 {
 /// without the HUD's canvas in points falling below [`MIN_UI_POINTS`]
 /// (at least 90%, the smallest preset).
 pub fn max_ui_percent(window: Vec2) -> u16 {
-    let room = (window / MIN_UI_POINTS).min_element();
+    let min_points = if crate::ui_style::is_phone_sized(window) {
+        MIN_PHONE_POINTS
+    } else {
+        MIN_UI_POINTS
+    };
+    let room = (window / min_points).min_element();
     ((room * 100.0 + 0.01).floor() as u16).max(90)
 }
 

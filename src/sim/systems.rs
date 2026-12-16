@@ -690,82 +690,102 @@ pub fn transport_card(
     frame.show(ui, |ui| {
         ui.set_width(inner.x);
         ui.set_height(inner.y);
-        ui.horizontal_centered(|ui| {
-            // The compact card is narrower: closer items, Run as an icon,
-            // a smaller tick.
-            let (gap, chip_gap, tick_size) = if layout.compact {
-                (6.0, 5.0, 14.0)
-            } else {
-                (10.0, 6.0, 16.0)
-            };
-            ui.spacing_mut().item_spacing.x = gap;
-            let running = state.running;
-            let run = if layout.compact {
-                chunky_button(ui, palette, "▶", running).on_hover_text(if running {
-                    "Running (Space pauses)"
+        let mut row = |ui: &mut egui::Ui| {
+            // Never wrap a label: past the card's edge there is no room
+            // left, and a wrapped tick would make the card taller.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            ui.horizontal_centered(|ui| {
+                // The compact card is narrower: closer items, Run as an icon,
+                // a smaller tick.
+                let (gap, chip_gap, tick_size) = if layout.compact {
+                    (6.0, 5.0, 14.0)
                 } else {
-                    "Run (Space)"
-                })
-            } else {
-                chunky_button(
-                    ui,
-                    palette,
-                    if running { "▶ Running" } else { "▶ Run" },
-                    running,
-                )
-                .on_hover_text("Run (Space)")
-            };
-            clicked.run = run.clicked();
-            clicked.pause = chunky_icon_button(ui, palette, HudIcon::Pause, false)
-                .on_hover_text("Pause (Space)")
-                .clicked();
-            clicked.step = chunky_button(ui, palette, "Step", false)
-                .on_hover_text("One tick")
-                .clicked();
-            clicked.reset = chunky_button(ui, palette, "Reset", false)
-                .on_hover_text(
-                    "Back to tick 0: registers and memories to their \
+                    (10.0, 6.0, 16.0)
+                };
+                ui.spacing_mut().item_spacing.x = gap;
+                let running = state.running;
+                let run = if layout.compact {
+                    chunky_button(ui, palette, "▶", running).on_hover_text(if running {
+                        "Running (Space pauses)"
+                    } else {
+                        "Run (Space)"
+                    })
+                } else {
+                    chunky_button(
+                        ui,
+                        palette,
+                        if running { "▶ Running" } else { "▶ Run" },
+                        running,
+                    )
+                    .on_hover_text("Run (Space)")
+                };
+                clicked.run = run.clicked();
+                clicked.pause = chunky_icon_button(ui, palette, HudIcon::Pause, false)
+                    .on_hover_text("Pause (Space)")
+                    .clicked();
+                clicked.step = chunky_button(ui, palette, "Step", false)
+                    .on_hover_text("One tick")
+                    .clicked();
+                clicked.reset = chunky_button(ui, palette, "Reset", false)
+                    .on_hover_text(
+                        "Back to tick 0: registers and memories to their \
                      initial values, inputs kept (R)",
-                )
-                .clicked();
-            rule(ui, palette, 30.0);
-            ui.spacing_mut().item_spacing.x = chip_gap;
-            for (label, hz) in SPEED_CHIPS {
-                let on = !state.unlimited && (state.tick_rate - hz).abs() < 1e-9;
-                if chip(ui, palette, label, on).clicked() {
-                    clicked.speed = Some(Some(hz));
+                    )
+                    .clicked();
+                rule(ui, palette, 30.0);
+                ui.spacing_mut().item_spacing.x = chip_gap;
+                for (label, hz) in SPEED_CHIPS {
+                    let on = !state.unlimited && (state.tick_rate - hz).abs() < 1e-9;
+                    if chip(ui, palette, label, on).clicked() {
+                        clicked.speed = Some(Some(hz));
+                    }
                 }
-            }
-            if chip(ui, palette, "Max", state.unlimited)
-                .on_hover_text("As fast as the machine goes")
-                .clicked()
-            {
-                clicked.speed = Some(None);
-            }
-            let custom = !state.unlimited
-                && !SPEED_CHIPS
-                    .iter()
-                    .any(|(_, hz)| (state.tick_rate - hz).abs() < 1e-9);
-            clicked.more = toggle_chip(ui, palette, "…", custom || state.more_open)
-                .on_hover_text("Exact rate")
-                .clicked();
-            ui.spacing_mut().item_spacing.x = gap;
-            rule(ui, palette, 30.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.add_space(4.0);
-                ui.label(caption(palette, "tick"));
-                ui.label(
-                    egui::RichText::new(tick_label(state.tick))
-                        .monospace()
-                        .size(tick_size),
-                )
-                .on_hover_text(format!(
-                    "{} ticks. Measured rate: {measured_rate}",
-                    format_tick(state.tick)
-                ));
+                if chip(ui, palette, "Max", state.unlimited)
+                    .on_hover_text("As fast as the machine goes")
+                    .clicked()
+                {
+                    clicked.speed = Some(None);
+                }
+                let custom = !state.unlimited
+                    && !SPEED_CHIPS
+                        .iter()
+                        .any(|(_, hz)| (state.tick_rate - hz).abs() < 1e-9);
+                clicked.more = toggle_chip(ui, palette, "…", custom || state.more_open)
+                    .on_hover_text("Exact rate")
+                    .clicked();
+                ui.spacing_mut().item_spacing.x = gap;
+                rule(ui, palette, 30.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.add_space(4.0);
+                    ui.label(caption(palette, "tick"));
+                    ui.label(
+                        egui::RichText::new(tick_label(state.tick))
+                            .monospace()
+                            .size(tick_size),
+                    )
+                    .on_hover_text(format!(
+                        "{} ticks. Measured rate: {measured_rate}",
+                        format_tick(state.tick)
+                    ));
+                });
             });
-        });
+        };
+        if layout.phone {
+            // The controls are wider than a phone: they scroll sideways.
+            ui.allocate_ui(egui::vec2(inner.x, inner.y), |ui| {
+                ui.set_clip_rect(ui.max_rect());
+                egui::ScrollArea::horizontal()
+                    .id_salt("hud_transport_scroll")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .max_height(inner.y)
+                    .min_scrolled_height(inner.y)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| row(ui));
+            });
+        } else {
+            row(ui);
+        }
     });
     clicked
 }

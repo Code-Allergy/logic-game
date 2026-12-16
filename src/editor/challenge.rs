@@ -253,141 +253,157 @@ pub fn challenge_card_system(
         .fixed_pos(egui::pos2(room.min.x, room.min.y))
         .order(Order::Middle)
         .show(ctx, |ui| {
-            card(&palette).show(ui, |ui| {
+            let frame = card(&palette);
+            // The room includes the card's own margin and outline.
+            let inset_y = frame.total_margin().sum().y;
+            frame.show(ui, |ui| {
                 let width = room.width() - 24.0;
                 ui.set_width(width);
-                ui.set_max_height(room.height() - 20.0);
+                ui.set_max_height(room.height() - inset_y);
                 ui.spacing_mut().item_spacing.y = 6.0;
-                ui.horizontal(|ui| {
-                    ui.label(caption(
-                        &palette,
-                        &format!("Challenge · stop {}", current.level),
-                    ));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (label, tip) = if challenge.folded {
-                            ("+", "Show the brief")
-                        } else {
-                            ("–", "Fold the card")
-                        };
-                        if ui.small_button(label).on_hover_text(tip).clicked() {
-                            fold = true;
-                        }
-                        if completed {
-                            done_badge(ui, &palette);
-                        }
-                    });
-                });
-                ui.add(
-                    egui::Label::new(egui::RichText::new(&current.title).font(heavy(17.0))).wrap(),
-                );
-                if !challenge.folded {
-                    ui.label(
-                        egui::RichText::new(&current.brief)
-                            .size(13.0)
-                            .color(egui_color(palette.text_secondary)),
-                    );
-                    if let Some(rule) = current.parts_rule() {
-                        rule_line(ui, &palette, &rule);
-                    }
-                    if !current.guide.is_empty() {
-                        guide_steps(ui, &palette, current, &met);
-                    }
-                    let shown = challenge.hints_shown.min(current.hints.len());
-                    for (i, text) in current.hints[..shown].iter().enumerate() {
-                        hint_line(ui, &palette, i + 1, current.hints.len(), text);
-                    }
-                }
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if chunky_button(ui, &palette, "Check", true)
-                        .on_hover_text("Test your circuit against the challenge")
-                        .clicked()
-                    {
-                        check = true;
-                    }
-                    if !challenge.folded {
-                        let label = if challenge.confirm_restart {
-                            "Sure? Start over"
-                        } else {
-                            "Start over"
-                        };
-                        if chunky_button(ui, &palette, label, false)
-                            .on_hover_text("Throw your circuit away and start from the ports")
-                            .clicked()
-                        {
-                            restart = true;
-                        }
-                        if !completed
-                            && !progress.is_skipped(&current.id)
-                            && chunky_button(
-                                ui,
-                                &palette,
-                                if current.guide.is_empty() {
-                                    "Skip"
-                                } else {
-                                    "Skip the lesson"
-                                },
-                                false,
-                            )
-                            .on_hover_text(
-                                "Leave this one for later and go on to the next; \
-                                     it stays open on the demo map",
-                            )
-                            .clicked()
-                        {
-                            skip = true;
-                        }
-                    }
-                });
-                if !challenge.folded {
+                let mut body = |ui: &mut egui::Ui| {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        if let Some(label) = hint_button_label(challenge.hints_shown, current)
-                            && chunky_button(ui, &palette, label, false)
-                                .on_hover_text("Show one more hint")
-                                .clicked()
-                        {
-                            hint = true;
-                        }
-                        if let Some(demo) = current
-                            .demo
-                            .as_deref()
-                            .and_then(|id| demos::catalog().ok()?.get(id))
-                            && chunky_button(ui, &palette, "See it built", false)
-                                .on_hover_text(format!(
-                                    "Open the demo \"{}\"; a button brings you \
-                                     back to your circuit",
-                                    demo.title
-                                ))
-                                .clicked()
-                        {
-                            see_demo = Some(demo);
-                        }
+                        ui.label(caption(
+                            &palette,
+                            &format!("Challenge · stop {}", current.level),
+                        ));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (label, tip) = if challenge.folded {
+                                ("+", "Show the brief")
+                            } else {
+                                ("–", "Fold the card")
+                            };
+                            if ui.small_button(label).on_hover_text(tip).clicked() {
+                                fold = true;
+                            }
+                            if completed {
+                                done_badge(ui, &palette);
+                            }
+                        });
                     });
-                }
-                if let Some((report, at)) = &challenge.report {
-                    result(ui, &palette, current, report, *at != revision.current);
-                    if report.passed() {
-                        let (label, tip) = match onward {
-                            Onward::Challenge(next) => (
-                                format!("Next: {}", next.title),
-                                format!("Stop {}: {}", next.level, next.brief),
-                            ),
-                            Onward::Map => (
-                                "Back to the demo map".to_string(),
-                                "Every challenge is done or skipped: the road and the \
-                                 gallery have more to take apart"
-                                    .to_string(),
-                            ),
-                        };
-                        if chunky_button(ui, &palette, label, true)
-                            .on_hover_text(tip)
-                            .clicked()
-                        {
-                            go = Some(onward);
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(&current.title).font(heavy(17.0)))
+                            .wrap(),
+                    );
+                    if !challenge.folded {
+                        ui.label(
+                            egui::RichText::new(&current.brief)
+                                .size(13.0)
+                                .color(egui_color(palette.text_secondary)),
+                        );
+                        if let Some(rule) = current.parts_rule() {
+                            rule_line(ui, &palette, &rule);
+                        }
+                        if !current.guide.is_empty() {
+                            guide_steps(ui, &palette, current, &met);
+                        }
+                        let shown = challenge.hints_shown.min(current.hints.len());
+                        for (i, text) in current.hints[..shown].iter().enumerate() {
+                            hint_line(ui, &palette, i + 1, current.hints.len(), text);
                         }
                     }
+                    ui.add_space(2.0);
+                    // Wraps on a phone, where the buttons do not fit in a row.
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
+                        if chunky_button(ui, &palette, "Check", true)
+                            .on_hover_text("Test your circuit against the challenge")
+                            .clicked()
+                        {
+                            check = true;
+                        }
+                        if !challenge.folded {
+                            let label = if challenge.confirm_restart {
+                                "Sure? Start over"
+                            } else {
+                                "Start over"
+                            };
+                            if chunky_button(ui, &palette, label, false)
+                                .on_hover_text("Throw your circuit away and start from the ports")
+                                .clicked()
+                            {
+                                restart = true;
+                            }
+                            if !completed
+                                && !progress.is_skipped(&current.id)
+                                && chunky_button(
+                                    ui,
+                                    &palette,
+                                    if current.guide.is_empty() {
+                                        "Skip"
+                                    } else {
+                                        "Skip the lesson"
+                                    },
+                                    false,
+                                )
+                                .on_hover_text(
+                                    "Leave this one for later and go on to the next; \
+                                     it stays open on the demo map",
+                                )
+                                .clicked()
+                            {
+                                skip = true;
+                            }
+                        }
+                    });
+                    if !challenge.folded {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if let Some(label) = hint_button_label(challenge.hints_shown, current)
+                                && chunky_button(ui, &palette, label, false)
+                                    .on_hover_text("Show one more hint")
+                                    .clicked()
+                            {
+                                hint = true;
+                            }
+                            if let Some(demo) = current
+                                .demo
+                                .as_deref()
+                                .and_then(|id| demos::catalog().ok()?.get(id))
+                                && chunky_button(ui, &palette, "See it built", false)
+                                    .on_hover_text(format!(
+                                        "Open the demo \"{}\"; a button brings you \
+                                     back to your circuit",
+                                        demo.title
+                                    ))
+                                    .clicked()
+                            {
+                                see_demo = Some(demo);
+                            }
+                        });
+                    }
+                    if let Some((report, at)) = &challenge.report {
+                        result(ui, &palette, current, report, *at != revision.current);
+                        if report.passed() {
+                            let (label, tip) = match onward {
+                                Onward::Challenge(next) => (
+                                    format!("Next: {}", next.title),
+                                    format!("Stop {}: {}", next.level, next.brief),
+                                ),
+                                Onward::Map => (
+                                    "Back to the demo map".to_string(),
+                                    "Every challenge is done or skipped: the road and the \
+                                 gallery have more to take apart"
+                                        .to_string(),
+                                ),
+                            };
+                            if chunky_button(ui, &palette, label, true)
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                go = Some(onward);
+                            }
+                        }
+                    }
+                };
+                if layout.phone {
+                    // A short phone screen: the card scrolls.
+                    egui::ScrollArea::vertical()
+                        .id_salt("hud_challenge_scroll")
+                        .max_height(room.height() - inset_y)
+                        .show(ui, |ui| body(ui));
+                } else {
+                    body(ui);
                 }
             });
         });

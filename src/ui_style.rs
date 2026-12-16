@@ -635,6 +635,10 @@ pub const UNDO_CARD: Vec2 = Vec2::new(
     2.0 * ICON_BUTTON_WIDTH + 8.0 + 2.0 * (8.0 + 2.5),
     34.0 + BUTTON_EDGE + 2.0 * (8.0 + 2.5),
 );
+/// The height of the touch tools' row of buttons (Move, Wire, Select).
+pub const TOUCH_TOOLS_HEIGHT: f32 = 44.0;
+/// The width of the touch tools' row of buttons.
+pub const TOUCH_TOOLS_WIDTH: f32 = 224.0;
 /// The exact-rate popover under the transport card.
 pub const TRANSPORT_MORE_SIZE: Vec2 = Vec2::new(280.0, 244.0);
 
@@ -646,6 +650,10 @@ pub const TRANSPORT_MORE_SIZE: Vec2 = Vec2::new(280.0, 244.0);
 pub struct HudLayout {
     pub screen: Vec2,
     pub compact: bool,
+    /// A phone-sized window ([`is_phone_sized`]): the cards are stacked
+    /// full width, the minimap is left out and the panels (library,
+    /// inspector) cover the canvas as sheets instead of sitting in columns.
+    pub phone: bool,
     /// Distance of the cards from the window edges.
     pub margin: f32,
     /// Space between neighbouring cards.
@@ -668,8 +676,89 @@ pub struct HudLayout {
 /// column ([`HudLayout::free_area_beside_left_column`]).
 pub const MIN_FIT_WIDTH: f32 = 320.0;
 
+/// A window narrower or shorter than this (logical points) gets the phone
+/// layout (also tablets held upright): the one-row card layout needs
+/// 1280 x 720 points, and the scale never goes below 90%.
+pub const PHONE_UNDER: Vec2 = Vec2::new(1100.0, 540.0);
+
+/// Whether a window of `size` (logical pixels or points) is phone sized.
+pub fn is_phone_sized(size: Vec2) -> bool {
+    size.x < PHONE_UNDER.x || size.y < PHONE_UNDER.y
+}
+
 impl HudLayout {
+    /// The phone layout: from the top the transport card, the file card,
+    /// the panels (full width, over the canvas); from the bottom the
+    /// parts bar (it scrolls sideways), a row with the zoom buttons and
+    /// the Undo and Redo card, and the signals card.
+    fn phone(screen: Vec2) -> Self {
+        let margin = 6.0;
+        let gap = 6.0;
+        let width = (screen.x - 2.0 * margin).max(200.0);
+        // A wide (landscape) phone: the bottom cards take the left half and
+        // the panels the right half.
+        let stack = if screen.x >= 600.0 && screen.y < 520.0 {
+            // Half the window, but room for the zoom buttons and the touch
+            // tools side by side.
+            (screen.x * 0.5 - margin - gap * 0.5).max(ZOOM_ROW.x + gap + TOUCH_TOOLS_WIDTH)
+        } else {
+            width
+        };
+        // A short (landscape) phone gets smaller slots.
+        let slot = if screen.y < 460.0 { 40.0 } else { 48.0 };
+        // The tab row, the slots with their number and edge, and the
+        // sideways scroll bar.
+        let parts = Vec2::new(stack, slot + 3.0 + CHIP_HEIGHT + 10.0 + 24.0 + 6.0 + 8.0);
+        Self {
+            screen,
+            compact: true,
+            phone: true,
+            margin,
+            gap,
+            inspector_width: width,
+            library_width: width,
+            minimap: Vec2::ZERO,
+            zoom_beside_minimap: true,
+            slot,
+            parts,
+            signals: Vec2::new(stack.min(420.0), 176.0),
+            transport: Vec2::new(width, TOP_CARD_HEIGHT),
+        }
+    }
+
+    /// The row of the zoom buttons and the Undo and Redo card, phone
+    /// layout: just above the parts bar.
+    fn phone_row_top(&self) -> f32 {
+        let height = if self.wide_phone() {
+            // Undo and Redo are in the file card; the touch tools share
+            // the row with the zoom buttons.
+            ZOOM_ROW.y.max(TOUCH_TOOLS_HEIGHT)
+        } else {
+            UNDO_CARD.y.max(ZOOM_ROW.y)
+        };
+        self.parts_rect().min.y - self.gap - height
+    }
+
+    /// A phone held sideways: the bottom cards take the left half of the
+    /// window, the panels and the signals card the right half.
+    pub fn wide_phone(&self) -> bool {
+        self.phone && self.screen.x >= 600.0 && self.screen.y < 520.0
+    }
+
+    /// Where the bottom of a message toast sits (y down): above the
+    /// bottom cards of the phone layout.
+    pub fn phone_toast_bottom(&self) -> f32 {
+        if self.wide_phone() {
+            self.phone_row_top() - self.gap
+        } else {
+            self.signals_rect().max.y - 52.0 - self.gap
+        }
+    }
+
     pub fn new(screen: Vec2) -> Self {
+        if is_phone_sized(screen) {
+            return Self::phone(screen);
+        }
         let compact = screen.x < 1600.0 || screen.y < 900.0;
         let (margin, gap, inspector_width, library_width, minimap, slot, signals_h) = if compact {
             (
@@ -706,6 +795,7 @@ impl HudLayout {
         Self {
             screen,
             compact,
+            phone: false,
             margin,
             gap,
             inspector_width,
@@ -729,6 +819,10 @@ impl HudLayout {
     /// The transport card: centred, unless the file card or the build
     /// status would not get their room beside it.
     pub fn transport_rect(&self) -> Rect {
+        if self.phone {
+            let min = Vec2::splat(self.margin);
+            return Rect::from_corners(min, min + self.transport);
+        }
         let w = self.transport.x;
         let lo = self.margin + FILE_MIN_WIDTH + self.gap;
         let hi = self.screen.x - self.margin - STATUS_WIDTH - self.gap - w;
@@ -739,6 +833,15 @@ impl HudLayout {
     /// The room for the file card, top left: up to the transport card.
     /// The card is as wide as its contents, at most this.
     pub fn file_rect(&self) -> Rect {
+        if self.phone {
+            let y = self.margin + TOP_CARD_HEIGHT + self.gap;
+            return Rect::new(
+                self.margin,
+                y,
+                self.screen.x - self.margin,
+                y + TOP_CARD_HEIGHT,
+            );
+        }
         Rect::new(
             self.margin,
             self.margin,
@@ -750,6 +853,11 @@ impl HudLayout {
     /// The room for the build status card, top right: from the transport
     /// card to the edge.
     pub fn status_rect(&self) -> Rect {
+        if self.phone {
+            // No room beside the transport card: the status is not shown.
+            let p = Vec2::new(self.screen.x - self.margin, self.margin);
+            return Rect::from_corners(p, p);
+        }
         Rect::new(
             self.transport_rect().max.x + self.gap,
             self.margin,
@@ -762,6 +870,14 @@ impl HudLayout {
     /// be open below the status card), clear of the library drawer, down
     /// to the bottom row at most.
     pub fn build_details_rect(&self) -> Rect {
+        if self.phone {
+            return Rect::new(
+                self.margin,
+                self.top_band(),
+                self.screen.x - self.margin,
+                self.bottom_band() - self.gap,
+            );
+        }
         let right = self.inspector_rect().min.x - self.gap;
         let left = (right - self.inspector_width).max(self.margin + self.library_width + self.gap);
         Rect::new(left, self.top_band(), right, self.bottom_band() - self.gap)
@@ -770,6 +886,10 @@ impl HudLayout {
     /// The exact-rate popover: under the transport card, between the
     /// library drawer and the build error details.
     pub fn transport_more_rect(&self) -> Rect {
+        if self.phone {
+            let min = Vec2::new(self.margin, self.margin + TOP_CARD_HEIGHT + self.gap);
+            return Rect::from_corners(min, min + TRANSPORT_MORE_SIZE);
+        }
         let w = TRANSPORT_MORE_SIZE.x;
         let lo = self.margin + self.library_width + self.gap;
         let hi = self.build_details_rect().min.x - self.gap - w;
@@ -780,7 +900,8 @@ impl HudLayout {
 
     /// Below the top row of cards.
     pub fn top_band(&self) -> f32 {
-        self.margin + TOP_CARD_HEIGHT + self.gap
+        let rows = if self.phone { 2.0 } else { 1.0 };
+        self.margin + rows * (TOP_CARD_HEIGHT + self.gap)
     }
 
     pub fn minimap_rect(&self) -> Rect {
@@ -789,6 +910,10 @@ impl HudLayout {
     }
 
     pub fn zoom_rect(&self) -> Rect {
+        if self.phone {
+            let min = Vec2::new(self.margin, self.parts_rect().min.y - self.gap - ZOOM_ROW.y);
+            return Rect::from_corners(min, min + ZOOM_ROW);
+        }
         let map = self.minimap_rect();
         let min = if self.zoom_beside_minimap {
             Vec2::new(
@@ -803,13 +928,30 @@ impl HudLayout {
 
     pub fn parts_rect(&self) -> Rect {
         let min = Vec2::new(
-            (self.screen.x - self.parts.x) * 0.5,
+            if self.phone {
+                self.margin
+            } else {
+                (self.screen.x - self.parts.x) * 0.5
+            },
             self.screen.y - self.margin - self.parts.y,
         );
         Rect::from_corners(min, min + self.parts)
     }
 
     pub fn signals_rect(&self) -> Rect {
+        if self.wide_phone() {
+            let left = self.margin + self.parts.x + self.gap;
+            let max = self.screen - Vec2::splat(self.margin);
+            return Rect::from_corners(Vec2::new(left, max.y - self.signals.y), max);
+        }
+        if self.phone {
+            // Above the touch tools, which are above the zoom row.
+            let max = Vec2::new(
+                self.margin + self.parts.x,
+                self.phone_row_top() - self.gap - TOUCH_TOOLS_HEIGHT - self.gap,
+            );
+            return Rect::from_corners(max - self.signals, max);
+        }
         let min = self.screen - Vec2::splat(self.margin) - self.signals;
         Rect::from_corners(min, min + self.signals)
     }
@@ -818,6 +960,9 @@ impl HudLayout {
     /// just above the signals card (the card is as tall as its content,
     /// up to this).
     pub fn inspector_rect(&self) -> Rect {
+        if self.phone {
+            return self.phone_sheet();
+        }
         let x = self.screen.x - self.margin - self.inspector_width;
         Rect::new(
             x,
@@ -831,12 +976,21 @@ impl HudLayout {
     /// holds them and still [`FILE_MIN_WIDTH`]. Else they get a card of
     /// their own ([`Self::undo_rect`]).
     pub fn undo_in_file_card(&self) -> bool {
-        self.file_rect().width() >= FILE_MIN_WIDTH + UNDO_BUTTONS_WIDTH
+        (!self.phone || self.wide_phone())
+            && self.file_rect().width() >= FILE_MIN_WIDTH + UNDO_BUTTONS_WIDTH
     }
 
     /// The Undo and Redo card: left edge, below the file card (shown
     /// when [`Self::undo_in_file_card`] is false).
     pub fn undo_rect(&self) -> Rect {
+        if self.phone {
+            let zoom = self.zoom_rect();
+            let min = Vec2::new(
+                zoom.max.x + self.gap,
+                self.parts_rect().min.y - self.gap - UNDO_CARD.y,
+            );
+            return Rect::from_corners(min, min + UNDO_CARD);
+        }
         let min = Vec2::new(self.margin, self.top_band());
         Rect::from_corners(min, min + UNDO_CARD)
     }
@@ -846,7 +1000,7 @@ impl HudLayout {
     /// and Redo card when `undo_card` (that card is shown).
     pub fn left_column_rect(&self, undo_card: bool) -> Rect {
         let mut rect = self.library_rect();
-        if undo_card {
+        if undo_card && !self.phone {
             rect.min.y = self.undo_rect().max.y + self.gap;
         }
         rect
@@ -855,6 +1009,9 @@ impl HudLayout {
     /// The library drawer: left edge, below the file card, down to just
     /// above the minimap stack.
     pub fn library_rect(&self) -> Rect {
+        if self.phone {
+            return self.phone_sheet();
+        }
         let bottom = self.minimap_rect().min.y.min(self.zoom_rect().min.y) - self.gap;
         Rect::new(
             self.margin,
@@ -864,13 +1021,66 @@ impl HudLayout {
         )
     }
 
+    /// The panels (library, challenge, inspector), phone layout: full
+    /// width below the top rows, down to just above the bottom cards but
+    /// at most two thirds of the room, so some canvas stays visible.
+    fn phone_sheet(&self) -> Rect {
+        let top = self.top_band();
+        if self.wide_phone() {
+            // Down to the signals card (shut: one bar) at the bottom right.
+            let left = self.margin + self.parts.x + self.gap;
+            let bottom = self.screen.y - self.margin - 52.0 - self.gap;
+            return Rect::new(
+                left,
+                top,
+                self.screen.x - self.margin,
+                bottom.max(top + 80.0),
+            );
+        }
+        // Down to above the signals card (shut: one bar).
+        let bottom = self.signals_rect().max.y - 52.0 - self.gap;
+        let height = ((bottom - top) * 0.66)
+            .max(160.0)
+            .min((bottom - top).max(0.0));
+        Rect::new(self.margin, top, self.screen.x - self.margin, top + height)
+    }
+
+    /// The touch tools' buttons (Move, Wire, Select): at the top of the
+    /// canvas right of the left column on a full-size layout; on a phone
+    /// in the bottom stack, so no panel covers them.
+    pub fn touch_tools_rect(&self) -> Rect {
+        if self.wide_phone() {
+            let zoom = self.zoom_rect();
+            let min = Vec2::new(zoom.max.x + self.gap, zoom.max.y - TOUCH_TOOLS_HEIGHT);
+            return Rect::from_corners(min, Vec2::new(self.margin + self.parts.x, zoom.max.y));
+        }
+        if self.phone {
+            let bottom = self.phone_row_top() - self.gap;
+            let min = Vec2::new(self.margin, bottom - TOUCH_TOOLS_HEIGHT);
+            return Rect::from_corners(min, Vec2::new(self.screen.x - self.margin, bottom));
+        }
+        // Not a card the free area gives room to: the canvas runs under
+        // it, right of the left column (library or challenge card).
+        let min = Vec2::new(self.library_rect().max.x + self.gap, self.top_band());
+        Rect::from_corners(min, min + Vec2::new(0.0, TOUCH_TOOLS_HEIGHT))
+    }
+
     /// Top of the bottom row of cards.
     pub fn bottom_band(&self) -> f32 {
         [
+            if self.phone {
+                self.touch_tools_rect().min.y
+            } else {
+                f32::INFINITY
+            },
             self.minimap_rect().min.y,
             self.zoom_rect().min.y,
             self.parts_rect().min.y,
-            self.signals_rect().min.y,
+            if self.wide_phone() {
+                f32::INFINITY
+            } else {
+                self.signals_rect().min.y
+            },
         ]
         .into_iter()
         .fold(f32::INFINITY, f32::min)
@@ -912,6 +1122,20 @@ impl HudLayout {
     /// The canvas area no card covers: between the top and bottom rows,
     /// left of the inspector column. The camera fits circuits into it.
     pub fn free_area(&self) -> Rect {
+        if self.phone {
+            // Beside the panels' half of a wide phone.
+            let right = if self.wide_phone() {
+                self.margin + self.parts.x
+            } else {
+                self.screen.x - self.margin
+            };
+            return Rect::new(
+                self.margin,
+                self.top_band(),
+                right,
+                self.bottom_band() - self.gap,
+            );
+        }
         Rect::new(
             self.margin,
             self.top_band(),
@@ -1378,6 +1602,77 @@ mod tests {
             l.file_rect().width() >= FILE_MIN_WIDTH + UNDO_BUTTONS_WIDTH
         );
         assert_eq!(l.compact, w < 1600.0 || h < 900.0);
+    }
+
+    /// The phone layout: from a small phone to a tablet held upright, and
+    /// sideways, nothing sticks out of the window, the cards that are
+    /// shown together do not overlap, and some canvas is left.
+    #[test]
+    fn phone_cards_fit_and_do_not_overlap() {
+        let sizes = [
+            (360.0, 640.0),
+            (400.0, 711.0),
+            (412.0, 915.0),
+            (430.0, 932.0),
+            (600.0, 1024.0),
+            (820.0, 1180.0),
+            (1000.0, 700.0),
+            (640.0, 360.0),
+            (740.0, 360.0),
+            (915.0, 412.0),
+            (1000.0, 500.0),
+        ];
+        for (w, h) in sizes {
+            let l = HudLayout::new(Vec2::new(w, h));
+            assert!(l.phone, "{w}x{h} is a phone layout");
+            let window = Rect::from_corners(Vec2::ZERO, l.screen);
+            // Cards that are always shown, the two panels that open over
+            // the canvas (library or challenge, and the inspector) apart.
+            let mut shown = vec![
+                ("transport", l.transport_rect()),
+                ("file", l.file_rect()),
+                ("zoom", l.zoom_rect()),
+                ("parts", l.parts_rect()),
+                ("touch tools", l.touch_tools_rect()),
+                ("library", l.library_rect()),
+            ];
+            if !l.undo_in_file_card() {
+                shown.push(("undo", l.undo_rect()));
+            }
+            // The signals card, shut (one bar at its bottom edge).
+            let mut signals = l.signals_rect();
+            signals.min.y = signals.max.y - 52.0;
+            shown.push(("signals", signals));
+            for (name, r) in &shown {
+                assert!(
+                    window.contains(r.min) && window.contains(r.max),
+                    "{name} inside {w}x{h}: {r:?}"
+                );
+            }
+            for (i, (a, ra)) in shown.iter().enumerate() {
+                for (b, rb) in &shown[i + 1..] {
+                    assert!(!overlaps(*ra, *rb), "{a} overlaps {b} at {w}x{h}");
+                }
+            }
+            let free = l.free_area();
+            assert!(
+                free.width() > 0.4 * w && free.height() >= 40.0,
+                "canvas room at {w}x{h}: {free:?}"
+            );
+            assert!(free.max.y < l.bottom_band() || l.bottom_band() > free.max.y - 1.0);
+        }
+        // The scale a phone gets keeps the points at or above the
+        // phone minimum.
+        for (w, h) in sizes {
+            let window = Vec2::new(w, h);
+            let scale = crate::settings::effective_ui_scale(crate::settings::UiScale::Auto, window);
+            let points = window / scale;
+            assert!(
+                points.x >= 355.0 && points.y >= 355.0,
+                "{w}x{h} at {scale}: {points}"
+            );
+            assert!(HudLayout::scaled(window, scale).phone);
+        }
     }
 
     /// The non-ASCII characters in the string literals of the app's
