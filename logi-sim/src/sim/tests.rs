@@ -747,6 +747,7 @@ fn perf_variants() -> Vec<(String, Options, SimOptions)> {
                 SimOptions {
                     threads,
                     par_min: 1,
+                    pool_guard: false,
                     ..SimOptions::baseline()
                 },
             );
@@ -757,6 +758,7 @@ fn perf_variants() -> Vec<(String, Options, SimOptions)> {
             SimOptions {
                 threads: 3,
                 par_min: 1,
+                pool_guard: false,
                 ..SimOptions::baseline()
             },
         );
@@ -772,6 +774,7 @@ fn perf_variants() -> Vec<(String, Options, SimOptions)> {
             SimOptions {
                 threads: 4,
                 par_min: 1,
+                pool_guard: false,
                 ..SimOptions::default()
             },
         );
@@ -785,6 +788,7 @@ fn perf_variants() -> Vec<(String, Options, SimOptions)> {
             SimOptions {
                 threads: 3,
                 par_min: 1,
+                pool_guard: false,
                 ..SimOptions::default()
             },
         );
@@ -901,6 +905,7 @@ fn thread_pool_lifecycle() {
         SimOptions {
             threads: 4,
             par_min: 64,
+            pool_guard: false,
             ..SimOptions::default()
         },
     );
@@ -945,6 +950,7 @@ fn racy_programs_run_single_threaded() {
         SimOptions {
             threads: 4,
             par_min: 1,
+            pool_guard: false,
             ..SimOptions::default()
         },
     );
@@ -970,6 +976,7 @@ fn one_thread_spawns_nothing_and_matches_threads() {
         let force = |threads| SimOptions {
             threads,
             par_min: 1,
+            pool_guard: false,
             ..SimOptions::default()
         };
         assert_eq!(SimOptions::default().threads, 1);
@@ -1662,4 +1669,48 @@ fn shl_with_a_shift_past_the_word_is_rejected() {
         assert!(Sim::try_new(p).is_err(), "b {b} c {c}");
     }
     assert!(Sim::try_new(shift_program(Op::Shl, 63, 63, 1)).is_ok());
+}
+
+/// The pool guard caps threads at the available cores, and whichever mode
+/// its probes pick (threaded or single-threaded, including across a
+/// re-probe) gives the same results as a plain single-threaded `Sim`.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pool_guard_caps_threads_and_keeps_results() {
+    use crate::testkit::{GenConfig, generate};
+    let d = generate(&GenConfig::gates(3, 40_000, 1)).design;
+    let p = Arc::new(compile(&d, &Options::debug()).unwrap());
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let opts = |guard| SimOptions {
+        threads: cores + 8,
+        par_min: 64,
+        pool_guard: guard,
+        ..SimOptions::default()
+    };
+    let guarded = Sim::with_options(Arc::clone(&p), opts(true));
+    assert!(guarded.threads() <= cores);
+    let forced = Sim::with_options(Arc::clone(&p), opts(false));
+    assert_eq!(forced.threads(), cores + 8);
+    drop(forced);
+    if guarded.threads() < 2 {
+        return;
+    }
+    let mut one = Sim::new(Arc::clone(&p));
+    let mut g = guarded;
+    // Past the first probe window and into the second.
+    for t in 0..(pool::REPROBE + 100) {
+        for port in 0..p.ports.inputs.len() {
+            let v = t.wrapping_mul(0x9E37_79B9) >> port & 1;
+            one.set_input(port, v);
+            g.set_input(port, v);
+        }
+        one.tick();
+        g.tick();
+        if t % 997 == 0 || t < 40 {
+            for port in 0..p.ports.outputs.len() {
+                assert_eq!(one.output(port), g.output(port), "tick {t}");
+            }
+        }
+    }
+    let _ = g.threading_paused();
 }

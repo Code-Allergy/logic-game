@@ -172,6 +172,7 @@ fn runtime_options_match_the_interpreter() {
     let p = program(&big, &options);
     let o = SimOptions {
         par_min: 64,
+        pool_guard: false,
         ..SimOptions::threaded(2)
     };
     let s = Sim::with_options(

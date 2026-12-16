@@ -364,20 +364,22 @@ fn perf_steps(quick: bool, runs: usize, budget: Duration) {
         ..order.clone()
     };
     let single = SimOptions::default();
+    // The scaling rows measure the threads asked for, not the pool guard's
+    // choice (which would turn a slow row into a single-threaded one).
+    let threaded = |n| SimOptions {
+        pool_guard: false,
+        ..SimOptions::threaded(n)
+    };
     // (label, compile options, runtime options)
     let steps: Vec<(&str, Options, SimOptions)> = vec![
         ("M3", m3.clone(), SimOptions::baseline()),
         ("+order", order.clone(), SimOptions::baseline()),
         ("+stream", order.clone(), single.clone()),
         ("+pack", pack.clone(), single.clone()),
-        ("2T", pack.clone(), SimOptions::threaded(2)),
-        ("3T", pack.clone(), SimOptions::threaded(3)),
-        ("4T", pack.clone(), SimOptions::threaded(4)),
-        (
-            "4T part",
-            pack.clone().for_threads(4),
-            SimOptions::threaded(4),
-        ),
+        ("2T", pack.clone(), threaded(2)),
+        ("3T", pack.clone(), threaded(3)),
+        ("4T", pack.clone(), threaded(4)),
+        ("4T part", pack.clone().for_threads(4), threaded(4)),
         ("pack=All", pack_all.clone(), single.clone()),
     ];
     println!(
