@@ -1455,6 +1455,58 @@ fn memory_file_ui(
     });
 }
 
+/// The inspector of the console's cartridge chip (NES or Game Boy): load
+/// a ROM file into it, as the Library drawer's "Insert cartridge" does
+/// (the file picks the chip for its mapper or type; see [`romload`]).
+fn cartridge_chip_ui(
+    ui: &mut egui::Ui,
+    palette: &crate::theme::Palette,
+    editable: bool,
+    editor: Option<&mut crate::editor::EditorState>,
+) {
+    use crate::editor::romload::{self, FileTarget};
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.label(caption(palette, "ROM"));
+        let Some(editor) = editor.filter(|_| editable) else {
+            ui.label("Copy the workspace to change its ROM.");
+            return;
+        };
+        let hint = "A .nes (mapper 0 or 4) or .gb file. It fills this chip's ROM, plugs in the \
+                    chip for the game's mapper or type, and resets the console.";
+        #[cfg(target_arch = "wasm32")]
+        if chunky_button(ui, palette, "Load ROM…", false)
+            .on_hover_text(hint)
+            .clicked()
+        {
+            romload::pick(FileTarget::Cartridge);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        ui.horizontal(|ui| {
+            let path = editor.cartridge_path.trim().to_string();
+            if ui
+                .add_enabled(!path.is_empty(), egui::Button::new("Load ROM"))
+                .on_hover_text(hint)
+                .clicked()
+            {
+                romload::read_path(FileTarget::Cartridge, std::path::Path::new(&path));
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut editor.cartridge_path)
+                    .hint_text("path/to/game.nes")
+                    .desired_width(f32::INFINITY),
+            );
+        });
+        #[cfg(target_arch = "wasm32")]
+        let _ = editor;
+        ui.label(
+            egui::RichText::new("Or drop a ROM file on the window.")
+                .size(13.0)
+                .color(egui_color(palette.text_secondary)),
+        );
+    });
+}
+
 /// Kinds whose only parameter is their width (the inspector's width
 /// chips); every other kind also gets [`edit_kind_params`].
 fn width_only(kind: &GateKind) -> bool {
@@ -1811,6 +1863,16 @@ pub fn ui_for_selected_gate(
                             &ty.kind,
                             editor.as_deref_mut(),
                         );
+                        if let GateKind::SubCircuit { definition } = ty.kind
+                            && view.is_root()
+                            // The slot `find_console` picks is the root gate labelled `cart`.
+                            && label.value == "cart"
+                            && library
+                                .get(definition)
+                                .is_some_and(|d| crate::editor::romload::is_cartridge_chip(&d.name))
+                        {
+                            cartridge_chip_ui(ui, &palette, editable, editor.as_deref_mut());
+                        }
 
                         // Input drive.
                         if in_view && ty.kind.is_input() {
