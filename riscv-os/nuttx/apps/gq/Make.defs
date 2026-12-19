@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+ifneq ($(CONFIG_GQ_DEMOS),)
+CONFIGURED_APPS += $(APPDIR)/games/gq
+endif

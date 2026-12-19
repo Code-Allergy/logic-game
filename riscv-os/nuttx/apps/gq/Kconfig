@@ -1,0 +1,22 @@
+#
+# The demo programs of the riscv-os computer (riscv-os/nuttx/README.md).
+#
+
+config GQ_DEMOS
+	bool "Gatequest demos: leds, beep, tune, plasma, snake, life"
+	default n
+	---help---
+		Small programs that use the computer's own devices (the screen,
+		the buttons, the LEDs and the loudspeaker) from the shell.
+
+if GQ_DEMOS
+
+config GQ_DEMOS_PRIORITY
+	int "Demo task priority"
+	default 100
+
+config GQ_DEMOS_STACKSIZE
+	int "Demo stack size"
+	default 2048
+
+endif
