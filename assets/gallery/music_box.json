@@ -1,0 +1,75 @@
+{
+  "format": "gatequest-workspace",
+  "version": 6,
+  "root": "music_box",
+  "circuits": [
+    {
+      "name": "music_box",
+      "title": "Music box",
+      "nodes": [
+        {
+          "name": "tempo",
+          "type": "Clock",
+          "period": 100000,
+          "duty": 1,
+          "phase": 1,
+          "label": "Tempo",
+          "at": [0, 0]
+        },
+        {"name": "one4", "type": "Const", "w": 4, "value": 1, "at": [0, 160]},
+        {"name": "inc", "type": "Add", "w": 4, "label": "note + 1", "at": [180, 160]},
+        {"name": "step", "type": "Register", "w": 4, "label": "note number", "at": [360, 0]},
+        {"name": "show", "type": "Display", "w": 4, "label": "Note", "at": [360, -160]},
+        {
+          "name": "notes",
+          "type": "Rom",
+          "addr_bits": 4,
+          "w": 10,
+          "contents": [
+            606, 606, 572, 509, 509, 572, 606, 680, 763, 763, 680, 606, 606, 680, 680, 0
+          ],
+          "label": "half periods",
+          "at": [540, 0]
+        },
+        {"name": "rest", "type": "ReduceOr", "w": 10, "label": "is it a note?", "at": [540, -160]},
+        {"name": "ones", "type": "Const", "w": 10, "value": 1023, "at": [540, 160]},
+        {"name": "dec", "type": "Add", "w": 10, "label": "count - 1", "at": [720, 160]},
+        {"name": "mux", "type": "Mux", "w": 10, "label": "reload at 0", "at": [720, 0]},
+        {"name": "zero10", "type": "Const", "w": 10, "value": 0, "at": [720, -160]},
+        {"name": "iszero", "type": "Eq", "w": 10, "label": "at 0?", "at": [900, -160]},
+        {"name": "on", "type": "Const", "value": 1, "at": [900, 160]},
+        {"name": "cnt", "type": "Register", "w": 10, "label": "down-counter", "at": [900, 0]},
+        {"name": "fire", "type": "And", "label": "toggle now", "at": [1080, -160]},
+        {"name": "inv", "type": "Not", "at": [1080, 160]},
+        {"name": "pin", "type": "Register", "label": "speaker pin", "at": [1260, 0]},
+        {
+          "name": "spk",
+          "type": "Speaker",
+          "w": 1,
+          "mode": "Level",
+          "clock": 400000,
+          "label": "Speaker",
+          "at": [1440, 0]
+        }
+      ],
+      "wires": [
+        ["tempo", "step.en"],
+        ["one4", "inc.b"],
+        ["step", "inc.a", "notes", "show"],
+        ["inc.sum", "step.d"],
+        ["notes", "mux.b", "rest.a"],
+        ["ones", "dec.b"],
+        ["cnt", "dec.a", "iszero.a"],
+        ["dec.sum", "mux.a"],
+        ["zero10", "iszero.b"],
+        ["iszero", "mux.sel", "fire.a"],
+        ["rest", "fire.b"],
+        ["mux", "cnt.d"],
+        ["on", "cnt.en"],
+        ["fire", "pin.en"],
+        ["pin", "inv", "spk.value"],
+        ["inv", "pin.d"]
+      ]
+    }
+  ]
+}

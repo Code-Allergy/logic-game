@@ -1,0 +1,56 @@
+{
+  "_comment": "SingleStepTests sm83 (v1) on cpu_tb: every M-cycle's address, data and direction, then registers and RAM. One tick is one M-cycle (ce 1). `ie` (no interrupt flags are given, so none is pending) and `ei` (EI's delayed enable, present only where it is 1) are not registers of the bench.",
+  "kind": "harte",
+  "circuit": "cpu_tb",
+  "cases": "../roms/sm83/v1",
+  "chunk": 250,
+  "registers": {
+    "pc": "cpu/pc_reg",
+    "sp": "cpu/sp_reg",
+    "a": "cpu/a_reg",
+    "b": "cpu/b_reg",
+    "c": "cpu/c_reg",
+    "d": "cpu/d_reg",
+    "e": "cpu/e_reg",
+    "f": "cpu/f_reg",
+    "h": "cpu/h_reg",
+    "l": "cpu/l_reg",
+    "ime": "cpu/ime_reg"
+  },
+  "fixed": {
+    "cpu/m_reg": 0,
+    "cpu/cb_reg": 0,
+    "cpu/ei_reg": 0,
+    "cpu/halted_reg": 0,
+    "cpu/isr_reg": 0,
+    "cpu/hbug_reg": 0
+  },
+  "ignore": ["ie", "ei"],
+  "memory": {
+    "part": "ram"
+  },
+  "bus": {
+    "addr": "cpu.addr",
+    "read_data": "ram",
+    "write_data": "cpu.dout",
+    "rw": "cpu.wr",
+    "read_value": 0
+  },
+  "inputs": {
+    "ce": 1,
+    "res": 0,
+    "irq": 0
+  },
+  "timing": {
+    "ticks_per_cycle": 1,
+    "sample": 0,
+    "before": 0,
+    "after": 0
+  },
+  "_start": "One tick before any case, so the inputs reach the design (as nes/tests/harte.json does); with ce still 0 nothing commits.",
+  "start": [
+    {
+      "ticks": 1
+    }
+  ]
+}

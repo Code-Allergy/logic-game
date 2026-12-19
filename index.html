@@ -2,40 +2,224 @@
 <html lang="en">
     <head>
         <meta charset="utf-8"/>
-        <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
-        <title>Bevy game</title> <!-- ToDo -->
+        <!-- viewport-fit=cover lets the page reach under notches; the container
+             below pads itself back inside the safe area. -->
+        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+        <meta name="theme-color" content="#0a1c3d">
+        <meta name="color-scheme" content="dark">
+        <meta name="mobile-web-app-capable" content="yes">
+        <meta name="apple-mobile-web-app-capable" content="yes">
+        <meta name="apple-mobile-web-app-title" content="GateQuest">
+        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+        <link rel="manifest" href="manifest.webmanifest">
+        <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+        <link rel="apple-touch-icon" href="apple-touch-icon.png">
+        <title>GateQuest</title>
         <link data-trunk rel="copy-dir" href="assets"/>
+        <!-- Home-screen install: regenerate icons with scripts/make-web-icons.py -->
+        <link data-trunk rel="copy-file" href="web/manifest.webmanifest"/>
+        <link data-trunk rel="copy-file" href="web/icon-192.png"/>
+        <link data-trunk rel="copy-file" href="web/icon-512.png"/>
+        <link data-trunk rel="copy-file" href="web/icon-maskable-512.png"/>
+        <link data-trunk rel="copy-file" href="web/apple-touch-icon.png"/>
+        <!-- The game, and the simulator's worker (docs/web-worker-plan.md).
+             Neither is optimized by trunk (its wasm-opt rejects what rustc
+             emits without a feature list): the deploy workflow runs
+             wasm-opt over dist/ itself, -Os for the game and -O3 for the
+             worker. -->
+        <link data-trunk rel="rust" data-bin="gate_quest" data-type="main" data-wasm-opt="0"/>
+        <link data-trunk rel="rust" href="sim-worker/Cargo.toml" data-bin="sim-worker"
+              data-type="worker" data-bindgen-target="web"
+              data-wasm-opt="0"/>
         <!-- <link data-trunk rel="copy-dir" href="credits"/>
         <link data-trunk rel="copy-file" href="build/windows/icon.ico"/> -->
         <!-- <link rel="icon" href="icon.ico"> -->
+        <!-- Chrome's device emulation (DevTools phone profiles, and the
+             headless browsers that copy it) reports devicePixelContentBoxSize
+             in CSS pixels: the canvas then gets a backing store of its CSS
+             size, Bevy still sees the real devicePixelRatio, and the window
+             comes out 1/dpr as large as it is (a 412 px wide phone becomes a
+             157 point wide window, every card on top of every other). Where an
+             observer's device-pixel size equals its CSS size on a scaled
+             screen, hand the callback the CSS size times the ratio instead. -->
+        <script>
+            (function () {
+                var Native = window.ResizeObserver;
+                if (!Native) return;
+                window.ResizeObserver = function (callback) {
+                    return new Native(function (entries, observer) {
+                        var dpr = window.devicePixelRatio || 1;
+                        callback(entries.map(function (e) {
+                            var dp = e.devicePixelContentBoxSize, cb = e.contentBoxSize;
+                            if (dpr > 1.01 && dp && dp[0] && cb && cb[0] &&
+                                Math.abs(dp[0].inlineSize - cb[0].inlineSize) < 0.5 &&
+                                cb[0].inlineSize > 0) {
+                                return {
+                                    target: e.target,
+                                    contentRect: e.contentRect,
+                                    contentBoxSize: cb,
+                                    borderBoxSize: e.borderBoxSize,
+                                    devicePixelContentBoxSize: [{
+                                        inlineSize: Math.round(cb[0].inlineSize * dpr),
+                                        blockSize: Math.round(cb[0].blockSize * dpr),
+                                    }],
+                                };
+                            }
+                            return e;
+                        }), observer);
+                    });
+                };
+                window.ResizeObserver.prototype = Native.prototype;
+            })();
+        </script>
         <style>
-            html, body, .game-container, #gatequest-canvas {
+            html, body {
                 margin: 0;
                 padding: 0;
                 width: 100%;
                 height: 100%;
-            }
-
-            html, body {
                 background: #0a1c3d;
                 overflow: hidden;
+                /* The page itself never scrolls, rubber-bands or
+                   pull-to-refreshes, and the browser never zooms it:
+                   every touch belongs to the game. */
+                overscroll-behavior: none;
+                touch-action: none;
+                -webkit-user-select: none;
+                user-select: none;
+                -webkit-touch-callout: none;
+                -webkit-tap-highlight-color: transparent;
             }
 
+            /* Pinned to the viewport (not the document), so the mobile
+               URL bar and on-screen keyboard cannot push it around, and
+               padded inside the notch / home-indicator safe area. 100dvh
+               follows the URL bar; browsers without it use 100%. */
             .game-container {
-                position: relative;
-                display: block;
+                position: fixed;
+                inset: 0;
+                box-sizing: border-box;
+                height: 100%;
+                height: 100dvh;
+                padding: env(safe-area-inset-top) env(safe-area-inset-right)
+                         env(safe-area-inset-bottom) env(safe-area-inset-left);
+                touch-action: none;
             }
 
             #gatequest-canvas {
                 display: block;
+                width: 100%;
+                height: 100%;
                 background: #0a1c3d;
+                touch-action: none;
+                outline: none;
+            }
+
+            /* Loading screen: plain HTML/CSS so it paints before any wasm
+               is fetched, and removed once the game is running. */
+            #loading {
+                position: fixed;
+                inset: 0;
+                z-index: 10;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                gap: 22px;
+                background: #0a1c3d;
+                color: #dbe6ff;
+                font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+                transition: opacity 0.35s ease;
+            }
+            #loading.done { opacity: 0; pointer-events: none; }
+            #loading .title {
+                font-size: clamp(28px, 8vmin, 56px);
+                font-weight: 700;
+                letter-spacing: 0.12em;
+                text-transform: uppercase;
+            }
+            #loading .bar {
+                width: min(60vw, 280px);
+                height: 4px;
+                border-radius: 2px;
+                background: rgba(219, 230, 255, 0.15);
+                overflow: hidden;
+            }
+            #loading .bar::after {
+                content: "";
+                display: block;
+                width: 40%;
+                height: 100%;
+                border-radius: 2px;
+                background: #5fa8ff;
+                animation: loading-slide 1.2s ease-in-out infinite;
+            }
+            #loading .msg { font-size: 14px; opacity: 0.7; min-height: 1.2em; text-align: center; padding: 0 24px; }
+            #loading.failed .bar { display: none; }
+            #loading.failed .msg { color: #ff8a8a; opacity: 1; }
+            @keyframes loading-slide {
+                from { transform: translateX(-100%); }
+                to { transform: translateX(250%); }
+            }
+            @media (prefers-reduced-motion: reduce) {
+                #loading .bar::after { animation: none; width: 100%; opacity: 0.5; }
             }
         </style>
+        <script>
+            // Hide the loading screen when the game starts. Trunk fires
+            // TrunkApplicationStarted once the wasm is initialised; as a
+            // fallback, a canvas resized away from the 300x150 default
+            // means the first frame was drawn.
+            (() => {
+                const hide = () => {
+                    const el = document.getElementById("loading");
+                    if (!el || el.classList.contains("done")) return;
+                    el.classList.add("done");
+                    setTimeout(() => el.remove(), 500);
+                };
+                const poll = setInterval(() => {
+                    const c = document.getElementById("gatequest-canvas");
+                    if (c && c.width > 300 && c.height !== 150) { clearInterval(poll); hide(); }
+                }, 250);
+                window.addEventListener("TrunkApplicationStarted", () => { clearInterval(poll); setTimeout(hide, 50); });
+                const fail = () => {
+                    const el = document.getElementById("loading");
+                    if (!el || el.classList.contains("done")) return;
+                    clearInterval(poll);
+                    el.classList.add("failed");
+                    el.querySelector(".msg").textContent = "Failed to load. Please reload the page.";
+                };
+                // Not the "error" event: winit on wasm throws a deliberate
+                // control-flow exception that must not look like a failure.
+                window.addEventListener("unhandledrejection", fail);
+            })();
+        </script>
+        <script>
+            // iOS Safari ignores user-scalable=no and touch-action for
+            // pinch and double-tap zoom; these gesture events are its
+            // zoom, so cancel them. The game reads raw touches itself.
+            for (const t of ["gesturestart", "gesturechange", "gestureend"]) {
+                document.addEventListener(t, e => e.preventDefault(), { passive: false });
+            }
+            // No browser context menu on long press (the game maps a
+            // long press to right-click).
+            document.addEventListener("contextmenu", e => e.preventDefault());
+            // The canvas follows its parent through a ResizeObserver;
+            // rotation and the visual viewport (URL bar, keyboard) can
+            // settle after that fires, so nudge a resize when they do.
+            const nudge = () => requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+            window.addEventListener("orientationchange", () => setTimeout(nudge, 200));
+            if (window.visualViewport) window.visualViewport.addEventListener("resize", nudge);
+        </script>
         <!-- <link data-trunk rel="inline" href="build/web/styles.css"/> -->
     </head>
     <body>
+        <div id="loading" role="status" aria-live="polite">
+            <div class="title">GateQuest</div>
+            <div class="bar"></div>
+            <div class="msg">Loading…</div>
+        </div>
         <div class="game-container">
-            <div class="lds-dual-ring"></div>
             <canvas id="gatequest-canvas">
                 Javascript and support for canvas is required
             </canvas>

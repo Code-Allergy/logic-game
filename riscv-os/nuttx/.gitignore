@@ -1,0 +1,5 @@
+# What NuttX's build leaves in the chip and board folders.
+*.o
+*.a
+.depend
+Make.dep

@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gate Quest performance history</title>
+<style>
+  :root { --bg:#fff; --fg:#1b1f24; --muted:#6b7280; --line:#2563eb; --band:#2563eb33; --grid:#e5e7eb; --mark:#d97706; --card:#f8fafc; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1318; --fg:#e5e7eb; --muted:#9ca3af; --line:#60a5fa; --band:#60a5fa33; --grid:#2a313b; --mark:#fbbf24; --card:#161b22; } }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui, sans-serif; }
+  h1 { font-size:18px; margin:0 0 4px; }
+  p.note { color:var(--muted); margin:4px 0 12px; max-width:70ch; }
+  .bar { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; margin-bottom:12px; }
+  select, input[type=search], input[type=file] { background:var(--card); color:var(--fg); border:1px solid var(--grid); border-radius:6px; padding:4px 8px; font:inherit; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--grid); border-radius:8px; padding:8px; }
+  .card h2 { font-size:13px; margin:0 0 2px; word-break:break-all; }
+  .card .sub { color:var(--muted); font-size:12px; }
+  svg { width:100%; height:auto; display:block; }
+  .legend span { margin-right:12px; color:var(--muted); font-size:12px; }
+  .legend i { display:inline-block; width:10px; height:10px; margin-right:4px; vertical-align:-1px; }
+</style>
+</head>
+<body>
+<h1>Gate Quest performance history</h1>
+<p class="note">Each chart is one scene over commits (oldest left): the line is the median of a run, the band its min to max (the noise of that run), a dashed vertical line marks a change of runner. Numbers come from shared CI runners: read them as a trend, not as exact values. See docs/performance.md, "Perf history".</p>
+<div class="bar">
+  <label>Group <select id="group"></select></label>
+  <label>Scene <input id="q" type="search" placeholder="filter by name"></label>
+  <label>Last <select id="last"><option value="0">all runs</option><option value="30">30</option><option value="100">100</option></select></label>
+  <label>Data <input id="file" type="file" accept=".jsonl,.json,.txt"></label>
+  <span id="status" class="sub"></span>
+</div>
+<div class="legend"><span><i style="background:var(--line)"></i>median</span><span><i style="background:var(--band)"></i>min..max of the run</span><span><i style="background:var(--mark)"></i>runner changed</span></div>
+<div id="grid" class="grid"></div>
+<script>
+'use strict';
+let runs = [];
+const $ = (id) => document.getElementById(id);
+
+function parse(text) {
+  const out = [];
+  for (const line of text.split('\n')) {
+    const t = line.trim();
+    if (!t) continue;
+    try { const r = JSON.parse(t); if (r && r.scenes) out.push(r); } catch (e) { /* skip a bad line */ }
+  }
+  out.sort((a, b) => (a.time || 0) - (b.time || 0));
+  return out;
+}
+
+function runnerKey(r) { const x = r.runner || {}; return [x.id, x.cpus, x.model, x.os, x.arch].join('|'); }
+
+function fmt(v, unit) {
+  if (unit === 'ms') return v >= 1000 ? (v / 1000).toFixed(2) + ' s' : v >= 10 ? v.toFixed(0) + ' ms' : v.toFixed(2) + ' ms';
+  const a = Math.abs(v);
+  return a >= 1e9 ? (v / 1e9).toFixed(2) + 'G' : a >= 1e6 ? (v / 1e6).toFixed(2) + 'M' : a >= 1e3 ? (v / 1e3).toFixed(1) + 'k' : v.toFixed(1);
+}
+
+// Scenes that measure milliseconds are the compile / edit / first-frame ones.
+const isMs = (id) => /(^|\.)(compile|jit_compile|edit|edit_cached|design_of|analyze|first_frame)(\.|$)/.test(id);
+
+function chart(id, pts) {
+  const W = 320, H = 130, L = 8, R = 8, T = 8, B = 18;
+  const ms = isMs(id), unit = ms ? 'ms' : 't/s';
+  let lo = Math.min(...pts.map((p) => p.min)), hi = Math.max(...pts.map((p) => p.max));
+  if (!(hi > lo)) { lo = lo * 0.9; hi = hi * 1.1 + 1e-9; }
+  const pad = (hi - lo) * 0.08; lo -= pad; hi += pad;
+  const x = (i) => L + (pts.length < 2 ? (W - L - R) / 2 : (i * (W - L - R)) / (pts.length - 1));
+  const y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${id}">`;
+  for (let k = 0; k <= 2; k++) { const v = lo + ((hi - lo) * k) / 2; s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)"/><text x="${L}" y="${y(v) - 2}" font-size="9" fill="var(--muted)">${fmt(v, unit)}</text>`; }
+  for (let i = 1; i < pts.length; i++) if (pts[i].runner !== pts[i - 1].runner) s += `<line x1="${x(i)}" x2="${x(i)}" y1="${T}" y2="${H - B}" stroke="var(--mark)" stroke-dasharray="3 3"><title>runner changed: ${pts[i].runnerText}</title></line>`;
+  const top = pts.map((p, i) => `${x(i)},${y(p.max)}`), bot = pts.map((p, i) => `${x(i)},${y(p.min)}`).reverse();
+  s += `<polygon points="${top.concat(bot).join(' ')}" fill="var(--band)"/>`;
+  s += `<polyline points="${pts.map((p, i) => `${x(i)},${y(p.med)}`).join(' ')}" fill="none" stroke="var(--line)" stroke-width="1.5"/>`;
+  pts.forEach((p, i) => { s += `<circle cx="${x(i)}" cy="${y(p.med)}" r="2.5" fill="var(--line)"><title>${p.rev} ${new Date(p.time * 1000).toISOString().slice(0, 10)}: ${fmt(p.med, unit)} (${fmt(p.min, unit)} to ${fmt(p.max, unit)})</title></circle>`; });
+  s += `<text x="${L}" y="${H - 4}" font-size="9" fill="var(--muted)">${pts[0].rev}</text><text x="${W - R}" y="${H - 4}" font-size="9" text-anchor="end" fill="var(--muted)">${pts[pts.length - 1].rev}</text></svg>`;
+  return s;
+}
+
+function render() {
+  const group = $('group').value, q = $('q').value.toLowerCase(), last = +$('last').value;
+  const use = last ? runs.slice(-last) : runs;
+  const ids = [...new Set(use.flatMap((r) => Object.keys(r.scenes)))].sort()
+    .filter((id) => (group === '*' || id.startsWith(group + '.')) && id.toLowerCase().includes(q));
+  const grid = $('grid'); grid.innerHTML = '';
+  for (const id of ids) {
+    const pts = [];
+    for (const r of use) {
+      const v = r.scenes[id]; if (!v) continue;
+      pts.push({ med: v[0], min: v[1], max: v[2], rev: (r.rev || '').slice(0, 7), time: r.time || 0, runner: runnerKey(r), runnerText: (r.runner && (r.runner.id || r.runner.model)) || '?' });
+    }
+    if (!pts.length) continue;
+    const last = pts[pts.length - 1], first = pts[0];
+    const change = pts.length > 1 ? ((last.med - first.med) / first.med * 100).toFixed(1) + '% since ' + first.rev : '1 run';
+    const card = document.createElement('div'); card.className = 'card';
+    card.innerHTML = `<h2>${id}</h2><div class="sub">${fmt(last.med, isMs(id) ? 'ms' : 't/s')} at ${last.rev}, ${change}</div>` + chart(id, pts);
+    grid.appendChild(card);
+  }
+  $('status').textContent = `${runs.length} runs, ${grid.children.length} scenes shown`;
+}
+
+function load(text, from) {
+  runs = parse(text);
+  const groups = [...new Set(runs.flatMap((r) => Object.keys(r.scenes).map((s) => s.split('.')[0])))].sort();
+  $('group').innerHTML = '<option value="*">all</option>' + groups.map((g) => `<option>${g}</option>`).join('');
+  if (groups.length) $('group').value = groups[0];
+  $('status').textContent = runs.length ? `${runs.length} runs from ${from}` : 'no runs in ' + from;
+  render();
+}
+
+$('group').onchange = $('q').oninput = $('last').onchange = render;
+$('file').onchange = (e) => { const f = e.target.files[0]; if (f) f.text().then((t) => load(t, f.name)); };
+addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) f.text().then((t) => load(t, f.name)); });
+// Published beside the data (GitHub Pages: /perf/history.jsonl); opened from
+// disk, pick the downloaded file above.
+fetch('history.jsonl').then((r) => (r.ok ? r.text() : Promise.reject())).then((t) => load(t, 'history.jsonl'), () => { $('status').textContent = 'Choose a history.jsonl (the file on the perf-data branch), or drop it here.'; });
+</script>
+</body>
+</html>

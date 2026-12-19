@@ -1,0 +1,23 @@
+{
+  "format": "gatequest-workspace",
+  "version": 6,
+  "root": "main",
+  "circuits": [
+    {
+      "name": "main",
+      "title": "Counter on a digit",
+      "nodes": [
+        {"name": "En", "type": "Input", "at": [0, 0]},
+        {"name": "Count", "type": "Output", "w": 4, "at": [520, 320]},
+        {"name": "a", "type": "Output", "at": [520, 160]},
+        {"name": "f", "type": "Output", "at": [440, 80]},
+        {"name": "b", "type": "Output", "at": [600, 80]},
+        {"name": "g", "type": "Output", "at": [520, 0]},
+        {"name": "e", "type": "Output", "at": [440, -80]},
+        {"name": "c", "type": "Output", "at": [600, -80]},
+        {"name": "d", "type": "Output", "at": [520, -160]}
+      ],
+      "wires": []
+    }
+  ]
+}
