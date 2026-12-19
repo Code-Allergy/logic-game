@@ -2186,7 +2186,7 @@ impl Group<'_> {
             .nodes
             .iter()
             .filter(|n| index.contains_key(&n.id))
-            .map(|n| LayoutNode::of(&n.kind))
+            .map(|n| LayoutNode::oriented(&n.kind, n.orient))
             .collect();
         let edges: Vec<(usize, usize)> = self
             .doc
