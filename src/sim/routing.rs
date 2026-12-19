@@ -51,8 +51,7 @@
 //! `strict` false (during a drag) a kept path that now runs through a box
 //! is still kept; with `strict` true it is routed again.
 
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use bevy::platform::collections::HashMap;
 
 use bevy::math::{Rect, Vec2};
 
@@ -778,12 +777,97 @@ fn direction(grid: &Grid, a: usize, b: usize) -> usize {
 // Search
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// A bucket queue (Dial's) over the search's `f` value. Each bucket is
+/// ordered by `(h, state)` when it is reached, so pops come out in exactly
+/// the order a min-heap of `(f, h, state)` would give: route choices are
+/// the same, only the cost of ordering by `f` goes away.
+struct BucketQueue {
+    /// Entries `(h, state)`; the bucket at `cursor` is sorted descending
+    /// (smallest last), the others are in push order.
+    buckets: Vec<Vec<(u32, u32)>>,
+    /// No bucket below this one holds an entry.
+    cursor: usize,
+    /// Buckets above this one are empty.
+    top: usize,
+    /// Whether the bucket at `cursor` is sorted.
+    sorted: bool,
+    len: usize,
+}
+
+impl BucketQueue {
+    fn new() -> BucketQueue {
+        BucketQueue {
+            buckets: Vec::new(),
+            cursor: 0,
+            top: 0,
+            sorted: false,
+            len: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        if self.len > 0 {
+            for b in &mut self.buckets[self.cursor..=self.top] {
+                b.clear();
+            }
+        }
+        self.cursor = 0;
+        self.top = 0;
+        self.sorted = false;
+        self.len = 0;
+    }
+
+    fn push(&mut self, f: u32, h: u32, s: u32) {
+        let f = f as usize;
+        if f >= self.buckets.len() {
+            self.buckets.resize_with(f + 1, Vec::new);
+        }
+        if self.len == 0 {
+            self.cursor = f;
+            self.top = f;
+            self.sorted = false;
+        } else if f < self.cursor {
+            self.cursor = f;
+            self.sorted = false;
+        } else {
+            self.top = self.top.max(f);
+        }
+        let entry = (h, s);
+        let bucket = &mut self.buckets[f];
+        if f == self.cursor && self.sorted {
+            let at = bucket.partition_point(|e| *e > entry);
+            bucket.insert(at, entry);
+        } else {
+            bucket.push(entry);
+        }
+        self.len += 1;
+    }
+
+    fn pop(&mut self) -> Option<u32> {
+        if self.len == 0 {
+            return None;
+        }
+        while self.buckets[self.cursor].is_empty() {
+            self.cursor += 1;
+            self.sorted = false;
+        }
+        let bucket = &mut self.buckets[self.cursor];
+        if !self.sorted {
+            bucket.sort_unstable_by(|a, b| b.cmp(a));
+            self.sorted = true;
+        }
+        let (_, s) = bucket.pop().expect("non-empty bucket");
+        self.len -= 1;
+        Some(s)
+    }
+}
+
 struct Search {
     g: Vec<u32>,
     from: Vec<u32>,
     seen: Vec<u32>,
     stamp: u32,
-    heap: BinaryHeap<Reverse<(u32, u32, u32)>>,
+    heap: BucketQueue,
 }
 
 impl Search {
@@ -793,7 +877,7 @@ impl Search {
             from: vec![NONE; nodes * 4],
             seen: vec![0; nodes * 4],
             stamp: 0,
-            heap: BinaryHeap::new(),
+            heap: BucketQueue::new(),
         }
     }
 
@@ -825,10 +909,10 @@ impl Search {
             self.g[s] = g;
             self.from[s] = NONE;
             let h = Self::heuristic(grid, n, goal);
-            self.heap.push(Reverse((g + h, h, s as u32)));
+            self.heap.push(g + h, h, s as u32);
         }
         let mut pops = 0;
-        while let Some(Reverse((_, _, s))) = self.heap.pop() {
+        while let Some(s) = self.heap.pop() {
             let s = s as usize;
             let (n, din) = (s / 4, s % 4);
             let g = self.g[s];
@@ -880,7 +964,7 @@ impl Search {
                 self.g[t] = cost;
                 self.from[t] = s as u32;
                 let h = Self::heuristic(grid, m, goal);
-                self.heap.push(Reverse((cost + h, h, t as u32)));
+                self.heap.push(cost + h, h, t as u32);
             }
         }
         *expanded += pops;
@@ -1421,7 +1505,7 @@ pub struct DocumentNets {
 /// here and on the canvas.
 pub fn document_nets(doc: &CircuitDocument, library: &CircuitLibrary) -> DocumentNets {
     use std::collections::BTreeMap;
-    let index: std::collections::HashMap<_, usize> = doc
+    let index: HashMap<_, usize> = doc
         .nodes
         .iter()
         .enumerate()
@@ -1763,7 +1847,7 @@ fn check(
     // Collinear overlaps between different nets.
     type Line = (bool, i64);
     type Run = (usize, f32, f32);
-    let mut by_line: std::collections::HashMap<Line, Vec<Run>> = std::collections::HashMap::new();
+    let mut by_line: HashMap<Line, Vec<Run>> = HashMap::new();
     for &(net, a, b) in &segments {
         let vertical = (a.x - b.x).abs() < 1e-3;
         let (key, lo, hi) = if vertical {
@@ -1943,7 +2027,7 @@ mod tests {
         assert!(tree < separate * 0.9, "{tree} vs {separate}");
         // No junction is a four-way join: at most three branches meet.
         for j in junctions {
-            let mut dirs = std::collections::HashSet::new();
+            let mut dirs = bevy::platform::collections::HashSet::new();
             for s in &net.sinks {
                 for (a, b) in s.segments() {
                     for (from, to) in [(a, b), (b, a)] {
