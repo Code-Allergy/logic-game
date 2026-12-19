@@ -16,8 +16,8 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::text::FontSource;
 
-use super::GateKind;
 use super::shapes::{Shape, arc, quad_bezier};
+use super::{GateKind, Orient};
 use crate::fonts;
 use crate::theme::{Family, Palette, Theme};
 
@@ -93,16 +93,20 @@ pub fn family(kind: &GateKind) -> Family {
 }
 
 /// Where the pins of a tile sit, relative to its centre: inputs on the
-/// left edge, outputs on the right, pin 0 at the top.
+/// left edge, outputs on the right, pin 0 at the top, then the whole
+/// turned by the part's [`Orient`].
 #[derive(Component, Debug, Clone, PartialEq, Default)]
 pub struct PinLayout {
     pub inputs: Vec<Vec2>,
     pub outputs: Vec<Vec2>,
     /// Pin dot radius (smaller when a side is crowded).
     pub radius: f32,
+    /// How the tile is turned: which way its pins face.
+    pub orient: Orient,
 }
 
 impl PinLayout {
+    /// The pins of an unturned tile of `size`.
     pub fn new(size: Vec2, inputs: usize, outputs: usize) -> Self {
         let inset = tile_radius(size).max(8.0);
         let span = (size.y - 2.0 * inset).max(0.0);
@@ -123,7 +127,29 @@ impl PinLayout {
             inputs: side(inputs, -size.x * 0.5),
             outputs: side(outputs, size.x * 0.5),
             radius: PIN_RADIUS.min(tightest * 0.3).max(1.0),
+            orient: Orient::IDENTITY,
         }
+    }
+
+    /// The pins of a tile of unturned size `size`, turned by `orient`.
+    pub fn oriented(size: Vec2, inputs: usize, outputs: usize, orient: Orient) -> Self {
+        let mut layout = Self::new(size, inputs, outputs);
+        for p in layout.inputs.iter_mut().chain(&mut layout.outputs) {
+            *p = orient.apply(*p);
+        }
+        layout.orient = orient;
+        layout
+    }
+
+    /// The way out of the tile at an input pin (a unit step, world y up):
+    /// left on an unturned tile.
+    pub fn input_side(&self) -> Vec2 {
+        self.orient.apply(Vec2::NEG_X)
+    }
+
+    /// The way out of the tile at an output pin: right on an unturned tile.
+    pub fn output_side(&self) -> Vec2 {
+        self.orient.apply(Vec2::X)
     }
 
     pub fn input(&self, pin: u8) -> Vec2 {
@@ -685,6 +711,8 @@ pub enum MeshKey {
         h: u32,
         ins: u16,
         outs: u16,
+        /// The tile's [`Orient`]: quarter turns, plus 4 when mirrored.
+        o: u8,
     },
     /// A rounded rectangle (quantised size and radius).
     RoundedRect {
@@ -712,12 +740,14 @@ impl MeshKey {
             h: q(size.y),
         }
     }
-    pub fn pin_rings(size: Vec2, ins: usize, outs: usize) -> Self {
+    /// The pin rings of a tile of unturned size `size`, turned by `orient`.
+    pub fn pin_rings(size: Vec2, ins: usize, outs: usize, orient: Orient) -> Self {
         MeshKey::PinRings {
             w: q(size.x),
             h: q(size.y),
             ins: ins as u16,
             outs: outs as u16,
+            o: orient.turns() + if orient.flipped() { 4 } else { 0 },
         }
     }
     pub fn rounded_rect(size: Vec2, radius: f32) -> Self {
@@ -749,9 +779,14 @@ impl MeshKey {
                     tile_radius(size) - OUTLINE * 0.5,
                 )
             }
-            MeshKey::PinRings { w, h, ins, outs } => {
+            MeshKey::PinRings { w, h, ins, outs, o } => {
                 let size = Vec2::new(un(w), un(h));
-                let layout = PinLayout::new(size, usize::from(ins), usize::from(outs));
+                let layout = PinLayout::oriented(
+                    size,
+                    usize::from(ins),
+                    usize::from(outs),
+                    Orient::new(o % 4, o >= 4),
+                );
                 let mut s = Shape::default();
                 let r = layout.radius + layout.ring();
                 for p in layout.inputs.iter().chain(&layout.outputs) {
@@ -1152,7 +1187,7 @@ mod tests {
             flo.cmpgt(lo).all() && fhi.cmplt(hi).all(),
             "the face sits inside the ink"
         );
-        let rings = MeshKey::pin_rings(size, 2, 1).shape();
+        let rings = MeshKey::pin_rings(size, 2, 1, Orient::IDENTITY).shape();
         assert_eq!(rings.bounds().unwrap().0.x, -25.0 - PIN_RADIUS - PIN_RING);
     }
 

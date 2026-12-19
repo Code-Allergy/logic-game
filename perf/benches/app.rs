@@ -199,7 +199,13 @@ fn rubber_band(c: &mut Criterion) {
         let driver = p.nets[0].driver;
         let sink = p.nets[p.nets.len() / 2].sinks[0];
         g.bench_function(id, |b| {
-            b.iter(|| black_box(wiring::band_route(&p.boxes, driver, sink)))
+            b.iter(|| {
+                black_box(wiring::band_route(
+                    &p.boxes,
+                    (driver, Vec2::ZERO),
+                    (sink, Vec2::ZERO),
+                ))
+            })
         });
     }
 }

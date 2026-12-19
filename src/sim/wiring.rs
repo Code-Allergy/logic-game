@@ -57,6 +57,9 @@ pub struct PinRef {
     pub at: Vec2,
     /// Dot radius.
     pub radius: f32,
+    /// The way out of the tile at the pin, a unit step (right for an
+    /// output of an unturned part, left for an input).
+    pub side: Vec2,
 }
 
 impl PinRef {
@@ -109,6 +112,11 @@ pub fn gate_pins<'a>(
                     width,
                     at: at + spot,
                     radius: layout.radius,
+                    side: if output {
+                        layout.output_side()
+                    } else {
+                        layout.input_side()
+                    },
                 })
             })
     };
@@ -263,9 +271,14 @@ pub fn band_preview(from: Vec2, to: Vec2) -> Vec<Vec2> {
     points
 }
 
-/// The rubber band routed like a wire from `driver` to `sink` (both pins)
-/// around the tiles `boxes` near them.
-pub fn band_route(boxes: &[Rect], driver: Vec2, sink: Vec2) -> Vec<Vec2> {
+/// The rubber band routed like a wire from `driver` to `sink` (both pins,
+/// each with the way out of its tile, zero for an unturned part) around
+/// the tiles `boxes` near them.
+pub fn band_route(
+    boxes: &[Rect],
+    (driver, driver_side): (Vec2, Vec2),
+    (sink, sink_side): (Vec2, Vec2),
+) -> Vec<Vec2> {
     let area = Rect::from_corners(driver, sink).inflate(BAND_MARGIN);
     let problem = RouteProblem {
         boxes: boxes
@@ -276,6 +289,8 @@ pub fn band_route(boxes: &[Rect], driver: Vec2, sink: Vec2) -> Vec<Vec2> {
         nets: vec![NetSpec {
             driver,
             sinks: vec![sink],
+            driver_side,
+            sink_sides: vec![sink_side],
         }],
         buses: Vec::new(),
     };
@@ -397,11 +412,12 @@ fn band_end(pointer: &PinPointer, drag: &WireDrag) -> Vec2 {
 
 /// The rubber band's points: routed like a wire between its pin and its
 /// end, in the wire's direction.
-fn band_points(drag: &WireDrag, end: Vec2, boxes: &[Rect]) -> Vec<Vec2> {
+fn band_points(drag: &WireDrag, end: Vec2, end_side: Vec2, boxes: &[Rect]) -> Vec<Vec2> {
+    let from = (drag.from.at, drag.from.side);
     if drag.from.output {
-        band_route(boxes, drag.from.at, end)
+        band_route(boxes, from, (end, end_side))
     } else {
-        band_route(boxes, end, drag.from.at)
+        band_route(boxes, (end, end_side), from)
     }
 }
 
@@ -529,9 +545,12 @@ pub fn wire_drag_visuals_system(
             (Some((d, paint)), Some((ends, _, bus))) => {
                 let boxes: Vec<Rect> = gates
                     .iter()
-                    .map(|(_, _, t, ty, ..)| routing::gate_box(&ty.kind, t.translation.truncate()))
+                    .map(|(_, _, t, ty, ..)| {
+                        routing::gate_box(&ty.kind, ty.orient, t.translation.truncate())
+                    })
                     .collect();
-                let points = round_corners(&band_points(d, ends[1], &boxes), WIRE_CORNER);
+                let end_side = pointer.target().map_or(Vec2::ZERO, |t| t.side);
+                let points = round_corners(&band_points(d, ends[1], end_side, &boxes), WIRE_CORNER);
                 let core = if *bus { BUS_CORE } else { BIT_CORE };
                 Some((
                     Shape::path_stroke(&points, casing_for(core)),
@@ -670,6 +689,7 @@ mod tests {
             width,
             at: Vec2::ZERO,
             radius: 4.0,
+            side: Vec2::ZERO,
         }
     }
 

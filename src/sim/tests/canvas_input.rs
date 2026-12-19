@@ -434,6 +434,45 @@ fn a_drag_from_an_output_to_an_input_makes_one_wire() {
     assert_eq!(wire_ends(&mut app).len(), 1);
 }
 
+/// A turned part's pins are where its tile draws them: hovered there,
+/// and a wire dragged from one is made.
+#[test]
+fn a_turned_part_has_its_pins_where_they_are_drawn() {
+    use crate::sim::{Arrange, ArrangeCommand, Orient};
+    let mut app = wire_app();
+    let and = place(&mut app, GateKind::And { w: 1 }, "And", Vec2::ZERO);
+    let y = place(
+        &mut app,
+        GateKind::Output { w: 1 },
+        "Y",
+        Vec2::new(40.0, -160.0),
+    );
+    send(
+        &mut app,
+        ArrangeCommand {
+            parts: vec![and],
+            op: Arrange::RotateCw,
+        },
+    );
+    let turn = Orient::new(1, false);
+    let flat = PinLayout::new(Vec2::splat(50.0), 2, 1);
+    // The output faces down, input 0 (top left) is now top right.
+    assert_eq!(pin(&app, and, true, 0), Vec2::new(0.0, -25.0));
+    assert_eq!(pin(&app, and, false, 0), turn.apply(flat.inputs[0]));
+    assert!(pin(&app, and, false, 0).x > 0.0 && pin(&app, and, false, 0).y > 0.0);
+    let layout = app.world().get::<PinLayout>(and).unwrap();
+    assert_eq!(layout.output_side(), Vec2::NEG_Y);
+    assert_eq!(layout.input_side(), Vec2::Y);
+
+    let out = pin(&app, and, true, 0);
+    move_to(&mut app, out + Vec2::new(1.0, -2.0));
+    assert_eq!(hovered(&app), Some((and, true, 0)));
+    let into = pin(&app, y, false, 0);
+    drag_wire(&mut app, out, into);
+    let (ua, uy) = (uuid(&app, and), uuid(&app, y));
+    assert_eq!(wire_ends(&mut app), vec![(ua, 0, uy, 0)]);
+}
+
 #[test]
 fn a_drag_from_an_input_back_to_an_output_makes_the_wire_too() {
     let mut app = wire_app();

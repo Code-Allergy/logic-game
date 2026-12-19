@@ -4,11 +4,17 @@
 //!
 //! - a nudge moves the parts one grid step ([`NUDGE_STEP`]), or a larger
 //!   step ([`NUDGE_FAR`]) with `Shift`;
-//! - a rotation turns the *arrangement* of the parts a quarter turn about
-//!   the middle of their bounding box, and a flip mirrors it left to right
-//!   or top to bottom. The parts themselves keep their orientation (a part
-//!   has none in the save format: inputs on the left, outputs on the
-//!   right), and the wires, which are routed from pin to pin, follow.
+//! - a rotation turns the parts a quarter turn about the middle of their
+//!   bounding box, and a flip mirrors them left to right or top to bottom:
+//!   the arrangement moves and every part turns with it (its
+//!   [`Orient`](super::Orient)), so pins that faced each other still do.
+//!   A single part turns or mirrors in place. The wires, which are routed
+//!   from pin to pin, follow.
+//!
+//! A screen, a terminal and a readout never lie on their side
+//! ([`GateKind::turns_sideways`](super::GateKind::turns_sideways)): in a
+//! rotated group they move but keep their orientation, and a quarter turn
+//! of one alone is refused with [`SIDEWAYS_MESSAGE`]. They do flip.
 //!
 //! The parts stay on the snap grid: a nudge is a whole number of grid
 //! steps; a flip mirrors about a line on the grid or halfway between two
@@ -18,13 +24,11 @@
 //!
 //! Each command is one edit, one undo step, and plays the sound of a
 //! moved part put down. A read-only demo refuses it with the usual toast.
-//! A rotation or flip of a single part would change nothing: the editor
-//! says so instead.
 
 use bevy::prelude::*;
 
 use super::layout::SNAP;
-use super::{ActiveCircuit, AuthoringFeedback, GateIdentity, WorkspaceRevision};
+use super::{ActiveCircuit, AuthoringFeedback, GateIdentity, GateType, Orient, WorkspaceRevision};
 
 /// One arrow-key nudge: a grid step.
 pub const NUDGE_STEP: f32 = SNAP;
@@ -32,9 +36,9 @@ pub const NUDGE_STEP: f32 = SNAP;
 /// A `Shift`+arrow nudge: five grid steps.
 pub const NUDGE_FAR: f32 = 5.0 * SNAP;
 
-/// The toast for a rotation or flip of a single part.
-pub const SINGLE_PART_MESSAGE: &str = "Rotate and flip turn the arrangement of two or more selected parts; a part keeps its \
-     own orientation.";
+/// The toast for a quarter turn of a single screen, terminal or readout.
+pub const SIDEWAYS_MESSAGE: &str =
+    "Screens, terminals and readouts stay upright: flip them instead of turning them.";
 
 /// What to do with the selected parts.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -113,25 +117,40 @@ pub fn arranged(positions: &[Vec2], op: Arrange) -> Vec<Vec2> {
     }
 }
 
+/// How a part's orientation changes under `op`; `sideways` says whether
+/// it may take a quarter turn (else a rotation leaves it as it is).
+pub fn turned(orient: Orient, op: Arrange, sideways: bool) -> Orient {
+    match op {
+        Arrange::Nudge(_) => orient,
+        Arrange::RotateCw if sideways => orient.rotated_cw(),
+        Arrange::RotateCcw if sideways => orient.rotated_ccw(),
+        Arrange::RotateCw | Arrange::RotateCcw => orient,
+        Arrange::FlipHorizontal => orient.flipped_horizontal(),
+        Arrange::FlipVertical => orient.flipped_vertical(),
+    }
+}
+
 /// Apply [`ArrangeCommand`]s (see the module docs).
 pub fn apply_arrange_system(
     mut events: MessageReader<ArrangeCommand>,
     active: Res<ActiveCircuit>,
     mut feedback: ResMut<AuthoringFeedback>,
     mut revision: ResMut<WorkspaceRevision>,
-    mut parts: Query<&mut Transform, With<GateIdentity>>,
+    mut parts: Query<(&mut Transform, &mut GateType), With<GateIdentity>>,
     mut sfx: crate::audio::Sfx,
 ) {
     for command in events.read() {
         let mut found: Vec<Entity> = Vec::new();
         let mut positions: Vec<Vec2> = Vec::new();
+        let mut orients: Vec<Orient> = Vec::new();
         for &entity in &command.parts {
             if found.contains(&entity) {
                 continue;
             }
-            if let Ok(t) = parts.get(entity) {
+            if let Ok((t, ty)) = parts.get(entity) {
                 found.push(entity);
                 positions.push(t.translation.truncate());
+                orients.push(turned(ty.orient, command.op, ty.kind.turns_sideways()));
             }
         }
         if found.is_empty() {
@@ -140,18 +159,33 @@ pub fn apply_arrange_system(
         if active.refuse_edit(&mut feedback) {
             continue;
         }
-        if found.len() == 1 && !matches!(command.op, Arrange::Nudge(_)) {
-            feedback.message = Some(SINGLE_PART_MESSAGE.into());
+        let quarter = matches!(command.op, Arrange::RotateCw | Arrange::RotateCcw);
+        if found.len() == 1
+            && quarter
+            && parts
+                .get(found[0])
+                .is_ok_and(|(_, ty)| !ty.kind.turns_sideways())
+        {
+            feedback.message = Some(SIDEWAYS_MESSAGE.into());
             continue;
         }
         let targets = arranged(&positions, command.op);
-        if targets == positions {
+        let turns = found
+            .iter()
+            .zip(&orients)
+            .any(|(e, o)| parts.get(*e).is_ok_and(|(_, ty)| ty.orient != *o));
+        if targets == positions && !turns {
             continue;
         }
-        for (entity, at) in found.iter().zip(targets) {
-            if let Ok(mut t) = parts.get_mut(*entity) {
-                t.translation.x = at.x;
-                t.translation.y = at.y;
+        for ((entity, at), orient) in found.iter().zip(targets).zip(orients) {
+            if let Ok((mut t, mut ty)) = parts.get_mut(*entity) {
+                if t.translation.x != at.x || t.translation.y != at.y {
+                    t.translation.x = at.x;
+                    t.translation.y = at.y;
+                }
+                if ty.orient != orient {
+                    ty.orient = orient;
+                }
             }
         }
         revision.mark_dirty();

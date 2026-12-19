@@ -221,7 +221,7 @@ fn segment_hits_box(a: Vec2, b: Vec2, p: Vec2, s: Vec2) -> bool {
 
 fn render(doc: &CircuitDocument, library: &CircuitLibrary, ortho: bool) -> (String, String) {
     let pos = |i: usize| Vec2::new(doc.nodes[i].x, doc.nodes[i].y);
-    let size = |i: usize| doc.nodes[i].kind.size();
+    let size = |i: usize| doc.nodes[i].size();
     let index: std::collections::HashMap<_, _> = doc
         .nodes
         .iter()

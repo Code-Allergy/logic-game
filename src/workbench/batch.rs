@@ -2216,7 +2216,7 @@ impl Group<'_> {
                 .nodes
                 .iter()
                 .filter(|n| !index.contains_key(&n.id))
-                .map(|n| (n.position(), n.kind.size())),
+                .map(|n| (n.position(), n.size())),
         );
         let shift = match (block, fixed) {
             (Some((block_lo, block_hi)), Some((fixed_lo, _))) => {

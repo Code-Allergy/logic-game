@@ -94,10 +94,13 @@ fn tidy(doc: &CircuitDocument, library: &CircuitLibrary, snap: f32) -> (CircuitD
             continue;
         };
         let driver_y = doc.nodes[d].y
-            + pin_layout(&doc.nodes[d].kind, library)
+            + pin_layout(&doc.nodes[d].kind, doc.nodes[d].orient, library)
                 .output(wire.from.pin)
                 .y;
-        let sink_y = doc.nodes[i].y + pin_layout(&doc.nodes[i].kind, library).input(0).y;
+        let sink_y = doc.nodes[i].y
+            + pin_layout(&doc.nodes[i].kind, doc.nodes[i].orient, library)
+                .input(0)
+                .y;
         let dy = driver_y - sink_y;
         if dy == 0.0 || dy.abs() > ROUTING_GRID + 1e-3 || !on(dy, snap) || d == i {
             continue;
@@ -106,7 +109,7 @@ fn tidy(doc: &CircuitDocument, library: &CircuitLibrary, snap: f32) -> (CircuitD
         let boxes: Vec<_> = doc
             .nodes
             .iter()
-            .map(|n| (Vec2::new(n.x, n.y), n.kind.size()))
+            .map(|n| (Vec2::new(n.x, n.y), n.size()))
             .collect();
         if overlaps(&boxes).is_some() {
             doc.nodes[i].y -= dy;
@@ -157,7 +160,7 @@ fn main() {
                         t.off_lattice[i] += 1;
                     }
                 }
-                let layout = pin_layout(&node.kind, &library);
+                let layout = pin_layout(&node.kind, node.orient, &library);
                 for side in [&layout.inputs, &layout.outputs] {
                     if side.len() > 1 && (side[0].y - side[1].y) < 19.99 {
                         let name = format!("{} {}", node.kind.display_name(), side.len());
@@ -191,7 +194,7 @@ fn main() {
             let boxes: Vec<_> = doc
                 .nodes
                 .iter()
-                .map(|n| (Vec2::new(n.x, n.y), n.kind.size()))
+                .map(|n| (Vec2::new(n.x, n.y), n.size()))
                 .collect();
             if overlaps(&boxes).is_some() {
                 t.overlaps += 1;

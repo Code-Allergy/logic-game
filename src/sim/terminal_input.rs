@@ -193,7 +193,7 @@ pub fn terminal_click_system(
         .and_then(|c| c.world)
         .and_then(|at| {
             terminals.iter().find_map(|(e, ty, t)| {
-                (matches!(ty.kind, GateKind::Terminal { .. }) && hit(t, &ty.kind, at)).then_some(e)
+                (matches!(ty.kind, GateKind::Terminal { .. }) && hit(t, ty.size(), at)).then_some(e)
             })
         });
     match hit {
@@ -363,8 +363,8 @@ pub fn terminal_ime_system(
     }
 }
 
-fn hit(transform: &Transform, kind: &GateKind, world: Vec2) -> bool {
-    let half = kind.size() * 0.5;
+fn hit(transform: &Transform, size: Vec2, world: Vec2) -> bool {
+    let half = size * 0.5;
     let local = transform
         .to_matrix()
         .inverse()

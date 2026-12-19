@@ -52,8 +52,8 @@ use super::shapes::{Shape, corner_radius, round_corners};
 use super::view::CircuitView;
 use super::{
     CircuitLibrary, DisplayConfig, GateIdentity, GateKind, GateLabel, GateType, GateValues,
-    LogicDisplay, MultiSelection, Selected, SelectedGate, SimDiagnostics, WireEndpoints, WireState,
-    format_value,
+    LogicDisplay, MultiSelection, Orient, Selected, SelectedGate, SimDiagnostics, WireEndpoints,
+    WireState, format_value,
 };
 use crate::theme::Theme;
 
@@ -416,15 +416,19 @@ fn build_tile(
     meshes: &mut Assets<Mesh>,
     entity: Entity,
     kind: &GateKind,
+    orient: Orient,
     spec: &TileSpec,
     label: Option<&GateLabel>,
     values: Option<&GateValues>,
     // A terminal's view from the tile this one replaces.
     tty: Option<TerminalView>,
 ) {
-    let size = kind.size();
+    // The tile's box is turned with it; pins and the symbol turn, while
+    // text and value parts stay upright.
+    let unturned = kind.size();
+    let size = orient.size(unturned);
     let fam = family(kind);
-    let layout = PinLayout::new(size, spec.inputs.len(), spec.outputs.len());
+    let layout = PinLayout::oriented(unturned, spec.inputs.len(), spec.outputs.len(), orient);
     let child = |commands: &mut Commands, piece: Piece| {
         commands.spawn((piece, TileArt, ChildOf(entity)));
     };
@@ -448,7 +452,7 @@ fn build_tile(
     if !spec.inputs.is_empty() || !spec.outputs.is_empty() {
         let rings = art.piece(
             meshes,
-            MeshKey::pin_rings(size, spec.inputs.len(), spec.outputs.len()),
+            MeshKey::pin_rings(unturned, spec.inputs.len(), spec.outputs.len(), orient),
             Paint::Ink,
             Vec3::new(0.0, 0.0, 0.3),
         );
@@ -498,12 +502,13 @@ fn build_tile(
 
     // The symbol or caption.
     if let Some(glyph) = Glyph::of(kind) {
-        let piece = art.piece(
+        let mut piece = art.piece(
             meshes,
             MeshKey::Glyph(glyph),
             Paint::family_text(fam),
             Vec3::new(0.0, 0.0, 0.1),
         );
+        (piece.2.rotation, piece.2.scale) = orient.rotation_and_scale();
         child(commands, piece);
     } else if let Some(caption) = &spec.caption {
         let full_size = caption_size(caption, size);
@@ -727,6 +732,7 @@ pub fn attach_gate_visuals_system(
             &mut meshes,
             entity,
             &ty.kind,
+            ty.orient,
             &spec,
             label,
             values,
@@ -983,7 +989,7 @@ pub fn apply_loop_highlight_system(
             let piece = plate(
                 &mut art,
                 &mut meshes,
-                ty.kind.size(),
+                ty.size(),
                 LOOP_OUTLINE_MARGIN,
                 Paint::Fault,
                 -0.6,
@@ -1099,12 +1105,15 @@ pub fn update_selection_halo_system(
     mut art: ResMut<CanvasArt>,
     mut meshes: ResMut<Assets<Mesh>>,
     gates: Query<&GateType>,
+    turned: Query<(), Changed<GateType>>,
     halos: Query<Entity, With<SelectionHalo>>,
     mut shown: Local<Vec<Entity>>,
 ) {
     let Some(selected) = selected else { return };
     let multi_changed = multi.as_ref().is_some_and(|m| m.is_changed());
-    if !selected.is_changed() && !multi_changed {
+    // A turned part's box may have new proportions.
+    let reshaped = shown.iter().any(|&e| turned.contains(e));
+    if !selected.is_changed() && !multi_changed && !reshaped {
         return;
     }
     let mut now = multi
@@ -1116,7 +1125,7 @@ pub fn update_selection_halo_system(
         now.push(primary);
     }
     now.sort();
-    if *shown == now {
+    if *shown == now && !reshaped {
         return;
     }
     for halo in &halos {
@@ -1127,7 +1136,7 @@ pub fn update_selection_halo_system(
             let piece = plate(
                 &mut art,
                 &mut meshes,
-                ty.kind.size(),
+                ty.size(),
                 HALO_MARGIN,
                 Paint::Halo,
                 -0.7,
@@ -1445,7 +1454,7 @@ pub fn apply_caption_mode_system(
             label_raster,
         );
         if tag && let Some(gate) = parent.and_then(|p| gates.get(p.parent()).ok()) {
-            let y = name_tag_y(gate.kind.size().y, scale);
+            let y = name_tag_y(gate.size().y, scale);
             if transform.translation.y != y {
                 transform.translation.y = y;
             }
@@ -1674,7 +1683,9 @@ pub fn route_wires_system(
     let mut pins: HashMap<Uuid, (Vec2, Option<&PinLayout>, Option<&TileSpec>)> = HashMap::new();
     for (id, transform, ty, layout, spec) in &gates {
         let at = transform.translation.truncate();
-        problem.boxes.push(routing::gate_box(&ty.kind, at));
+        problem
+            .boxes
+            .push(routing::gate_box(&ty.kind, ty.orient, at));
         pins.insert(id.uuid, (at, layout, spec));
     }
     let mut grouped: BTreeMap<NetKey, Vec<(SinkKey, Entity)>> = BTreeMap::new();
@@ -1690,6 +1701,17 @@ pub fn route_wires_system(
         let (at, layout, _) = pins[gate];
         at + layout.map_or(Vec2::ZERO, |l| {
             if output { l.output(pin) } else { l.input(pin) }
+        })
+    };
+    // The way out of the tile at a pin (zero, the default, before the
+    // tile is built).
+    let side_of = |gate: &Uuid, output: bool| {
+        pins[gate].1.map_or(Vec2::ZERO, |l| {
+            if output {
+                l.output_side()
+            } else {
+                l.input_side()
+            }
         })
     };
     let mut keep: Vec<Vec<Option<SinkPath>>> = Vec::with_capacity(grouped.len());
@@ -1733,7 +1755,12 @@ pub fn route_wires_system(
                 .is_some_and(|&w| w > 1),
         );
         problem.buses.push(buses[buses.len() - 1]);
-        problem.nets.push(NetSpec { driver, sinks: at });
+        problem.nets.push(NetSpec {
+            driver,
+            sinks: at,
+            driver_side: side_of(&key.0, true),
+            sink_sides: sinks.iter().map(|(s, _)| side_of(&s.0, false)).collect(),
+        });
     }
     if !strict && dirty == 0 && !structural {
         // A gate without wires moved: nothing to route until it settles.

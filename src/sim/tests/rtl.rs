@@ -172,11 +172,7 @@ fn fixture_counter_counts_while_enabled() {
 /// in the first column and outputs in the last.
 pub(super) fn assert_readable_layout(ws: &WorkspaceDocument) {
     for c in circuits(ws) {
-        let boxes: Vec<(Vec2, Vec2)> = c
-            .nodes
-            .iter()
-            .map(|n| (n.position(), n.kind.size()))
-            .collect();
+        let boxes: Vec<(Vec2, Vec2)> = c.nodes.iter().map(|n| (n.position(), n.size())).collect();
         assert_eq!(overlaps(&boxes), None, "{}: boxes overlap", c.name);
         for n in &c.nodes {
             assert_eq!(n.x % GRID, 0.0, "{}: x on the grid", c.name);
@@ -266,7 +262,7 @@ fn layout_circuit_places_every_demo() {
             .root
             .nodes
             .iter()
-            .map(|n| (n.position(), n.kind.size()))
+            .map(|n| (n.position(), n.size()))
             .collect();
         assert_eq!(overlaps(&boxes), None, "{}", demo.id);
     }

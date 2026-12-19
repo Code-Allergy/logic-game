@@ -62,8 +62,8 @@ fn cursor_world(
     Some((ray.origin + ray.direction * distance).truncate())
 }
 
-fn hit(transform: &Transform, kind: &super::GateKind, world: Vec2) -> bool {
-    let half = kind.size() * 0.5;
+fn hit(transform: &Transform, size: Vec2, world: Vec2) -> bool {
+    let half = size * 0.5;
     let local = transform
         .to_matrix()
         .inverse()
@@ -100,7 +100,7 @@ pub fn multi_select_pointer_system(
         } else if let Some(world) = world {
             let target = gates
                 .iter()
-                .find(|(_, t, ty)| hit(t, &ty.kind, world))
+                .find(|(_, t, ty)| hit(t, ty.size(), world))
                 .map(|(e, ..)| e);
             match target {
                 Some(entity) => {
