@@ -21,6 +21,38 @@ fn main() {
     if target.contains("windows") {
         windows_resources();
     }
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32") {
+        dev_builtin_workspaces();
+    }
+}
+
+/// The console workspaces (`NATIVE_BUILTINS` in src/editor/workspace.rs)
+/// copied into `OUT_DIR/workspaces/<name>/manifest.json`, laid out as
+/// `scripts/stage-release.sh` stages them, so that a plain `cargo run` or
+/// `cargo build` lists them too (`builtin_workspaces_dir` falls back to this
+/// folder when nothing was staged). A file that is not a workspace manifest
+/// (a Git LFS pointer, say) is skipped with a warning, as a release refuses it.
+fn dev_builtin_workspaces() {
+    let out = Path::new(&env::var("OUT_DIR").unwrap()).join("workspaces");
+    for name in ["nes", "gb", "riscv", "riscv-os"] {
+        let manifest = Path::new(name).join("workspace/manifest.json");
+        println!("cargo::rerun-if-changed={}", manifest.display());
+        let Ok(text) = std::fs::read(&manifest) else {
+            println!("cargo::warning={} is missing", manifest.display());
+            continue;
+        };
+        let start = &text[..text.len().min(200)];
+        if !String::from_utf8_lossy(start).contains("\"gatequest-workspace\"") {
+            println!(
+                "cargo::warning={} is not a workspace manifest",
+                manifest.display()
+            );
+            continue;
+        }
+        let folder = out.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("manifest.json"), text).unwrap();
+    }
 }
 
 /// On Windows the executable carries the game's icon (Explorer, the
