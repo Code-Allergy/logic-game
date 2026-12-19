@@ -23,7 +23,10 @@ name = "gatequest"
 path = "src/bin/gatequest/main.rs"
 
 [features]
-default = []
+# The JIT is on for the native app (and always on the web build, below).
+# Targets that cannot generate code at run time, such as iOS, build with
+# `default-features = false` (see mobile/Cargo.toml).
+default = ["jit"]
 # Native development: Bevy as a dynamic library (faster incremental links)
 # plus the world inspector. Not for release or wasm builds.
 dev = ["bevy/dynamic_linking", "inspector"]
@@ -35,7 +38,8 @@ inspector = ["dep:bevy-inspector-egui", "bevy/reflect_auto_register"]
 mcp = ["dep:rmcp", "dep:tokio", "dep:axum"]
 # The simulator's Cranelift JIT backend (logi-sim feature `jit`, native
 # only), tiered: every edit runs interpreted at once and switches to native
-# code when it is compiled. Off by default for now.
+# code when it is compiled. On by default; `--no-default-features` gives
+# the interpreter alone.
 jit = ["logi-sim/jit"]
 # Deterministic work counters on the simulator (logi-sim feature
 # `counters`), for benchmarks that report executed ops.
@@ -107,8 +111,7 @@ embed-resource = "3"
 
 # The web build runs the simulator's wasm JIT (logi-sim feature `jit` on
 # wasm32: generated WebAssembly, tiered by the engine; see
-# logi-sim/src/sim/jit/wasm/). Natively the JIT stays behind the `jit`
-# feature above.
+# logi-sim/src/sim/jit/wasm/). Natively it is the `jit` feature above.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 logi-sim = { path = "logi-sim", features = ["jit", "wire"] }
 # The simulator in a Web Worker (docs/web-worker-plan.md): the page side.

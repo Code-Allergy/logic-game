@@ -30,7 +30,7 @@ cargo run --example nes_suite -- <workspace> <suite config> [options]
 | `--stop-after N` | Stop once N cases have failed. |
 | `--out DIR` | Where the report goes (default: `<config stem>.report/` beside the config). |
 | `--unoptimized` | Compile with `func_match`, `lift` and `words` off. A case that fails with the default options and passes with this is a compiler bug, not a design bug. The report says which was used. |
-| `--jit` | Run a program suite on the JIT (build with `--features jit`; without it the interpreter runs). The results are the same; a console running a test ROM for tens of millions of cycles is several times faster. Harte suites, whose cases are a few ticks each, always use the interpreter. |
+| `--jit` | Run a program suite on the JIT (the `jit` feature is on by default; with `--no-default-features` the interpreter runs). The results are the same; a console running a test ROM for tens of millions of cycles is several times faster. Harte suites, whose cases are a few ticks each, always use the interpreter. |
 
 The terminal gets a few lines:
 

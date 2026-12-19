@@ -8,8 +8,8 @@ adapter over `gate_quest::workbench` (`src/workbench/`); the program is
 `src/bin/gatequest/`.
 
 ```sh
-cargo build --release --bin gatequest                  # the interpreter only
-cargo build --release --features jit --bin gatequest   # with the JIT (--jit)
+cargo build --release --bin gatequest                                  # with the JIT (default; --jit)
+cargo build --release --no-default-features --bin gatequest            # the interpreter only
 ```
 
 Output is for people by default. Every command takes `--json`: one JSON
@@ -60,7 +60,7 @@ terminal's text at the end, and `--terminal` writes its screen as a PNG
 `--type` and `--audio` do not go together (a recording runs in one piece).
 `--audio` records the circuit's speakers over the run, as the MCP
 `record_audio` tool does (the timing then includes the recording).
-`--jit` needs a build with `--features jit`.
+`--jit` needs a build with the `jit` feature (on by default).
 
 ```
 $ gatequest run nes/workspace --rom roms/nestest.nes --frames 120 --screen shot.png
