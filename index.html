@@ -29,9 +29,9 @@
              worker. -->
         
 <script type="module">
-import init, * as bindings from './gate_quest-7903124efd25f841.js';
+import init, * as bindings from './gate_quest-8fcd5f6fcb7d3eb9.js';
 
-const wasm = await init({ module_or_path: './gate_quest-9e3c70bddcc37a63_bg.wasm' });
+const wasm = await init({ module_or_path: './gate_quest-c0fadba19c4a396a_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -222,7 +222,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
             if (window.visualViewport) window.visualViewport.addEventListener("resize", nudge);
         </script>
         <!-- <link data-trunk rel="inline" href="build/web/styles.css"/> -->
-    <link rel="modulepreload" href="./gate_quest-7903124efd25f841.js" crossorigin="anonymous" integrity="sha384-Uuj0LFHqkDjtRlkFptOXrMi8F77w5l7plk2W14ZQk963Bu1yErR8KQ5hNf195+ap"><link rel="preload" href="./gate_quest-9e3c70bddcc37a63_bg.wasm" crossorigin="anonymous" integrity="sha384-xX1/P97hFwTvBaTaqX+AqricUQ6OPu8E4h+r8jD3uqbMIkRsXWPvICBJ/JQlEu2j" as="fetch" type="application/wasm"></head>
+    <link rel="modulepreload" href="./gate_quest-8fcd5f6fcb7d3eb9.js" crossorigin="anonymous" integrity="sha384-/BymUfVQmdRjgs4pLoIak5nPHVG3a9iE/7SVeu8JQ4j0uUKIsBTVTgZCgnLHdMRR"><link rel="preload" href="./gate_quest-c0fadba19c4a396a_bg.wasm" crossorigin="anonymous" integrity="sha384-0RsV4OZ+VLuDUlzJkMpSys//LlhzDMXxp8sNQAb3+v+fwHOXwUQVhPJDWc9A8KI8" as="fetch" type="application/wasm"></head>
     <body>
         <div id="loading" role="status" aria-live="polite">
             <div class="title">GateQuest</div>
