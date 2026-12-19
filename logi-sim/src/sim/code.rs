@@ -454,7 +454,9 @@ unsafe fn seq(
                     *d.add(k) = a | (b << *o.add(3 * k + 2));
                 }
             }
-            Op::Shl => l1(d, s, o, n, lo, hi, imm, |a, sh, up, m| ((a >> up) << sh) & m),
+            Op::Shl => l1(d, s, o, n, lo, hi, imm, |a, sh, up, m| {
+                ((a >> up) << sh) & m
+            }),
             Op::Sext => l1(d, s, o, n, lo, hi, imm, |a, w, _, m| {
                 if (a >> (w - 1)) & 1 == 1 {
                     (a | !mask(w as u8)) & m
