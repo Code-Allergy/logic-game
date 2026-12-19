@@ -42,6 +42,9 @@ pub struct Stats {
     /// are not counted.
     pub flat: Vec<(String, u64)>,
     pub flat_total: u64,
+    /// The flattened design as 1-bit, 2-input gates (see [`gate_equivalents`]).
+    /// Memories and state are listed in [`Stats::state`], not here.
+    pub gate_equivalents: u64,
     /// Chips instanced anywhere, flattened (an instance in an instance
     /// counts each time).
     pub flat_chips: u64,
@@ -67,6 +70,7 @@ impl Default for Stats {
             top_wires: 0,
             flat: Vec::new(),
             flat_total: 0,
+            gate_equivalents: 0,
             flat_chips: 0,
             nesting: 0,
             chips: Vec::new(),
@@ -253,6 +257,9 @@ fn flat_counts(design: &Design, stats: &mut Stats) {
                 NodeKind::Instance(_) => stats.flat_chips += n,
                 kind => {
                     *flat.entry(kind_name(kind)).or_default() += n;
+                    stats.gate_equivalents = stats
+                        .gate_equivalents
+                        .saturating_add(gate_equivalents(kind).saturating_mul(n));
                     add_state(&mut stats.state, kind, n);
                 }
             }
@@ -272,6 +279,34 @@ fn flat_counts(design: &Design, stats: &mut Stats) {
     });
     stats.flat_total = flat.values().sum();
     stats.flat = ranked(flat);
+}
+
+/// What `kind` costs in 1-bit, 2-input gates ("if you built it from
+/// gates"): a bitwise gate is `w`; a mux is 3 per bit (two ANDs and an OR);
+/// an adder is 5 per bit (a full adder); a comparison and a reduction chain
+/// one gate per extra bit. Wiring (constants, splits, merges, extends,
+/// ports, chips) is free, and state, memories and screens are counted as
+/// state, not gates.
+pub fn gate_equivalents(kind: &NodeKind) -> u64 {
+    let w = |w: &u8| u64::from(*w);
+    match kind {
+        NodeKind::Not { w: x }
+        | NodeKind::And { w: x }
+        | NodeKind::Or { w: x }
+        | NodeKind::Xor { w: x }
+        | NodeKind::Nand { w: x }
+        | NodeKind::Nor { w: x }
+        | NodeKind::Xnor { w: x }
+        | NodeKind::Switch { w: x } => w(x),
+        NodeKind::Mux { w: x } => 3 * w(x),
+        NodeKind::Add { w: x } => 5 * w(x),
+        NodeKind::Eq { w: x } => (2 * w(x)).saturating_sub(1),
+        NodeKind::LtU { w: x } => 3 * w(x),
+        NodeKind::ReduceOr { w: x }
+        | NodeKind::ReduceAnd { w: x }
+        | NodeKind::ReduceXor { w: x } => w(x).saturating_sub(1),
+        _ => 0,
+    }
 }
 
 fn add_state(state: &mut StateBits, kind: &NodeKind, n: u64) {
@@ -614,6 +649,7 @@ impl Stats {
             "flattened: {} primitives, {} chips (nesting {})",
             self.flat_total, self.flat_chips, self.nesting
         );
+        let _ = writeln!(out, "gate equivalents: {}", self.gate_equivalents);
         for (kind, n) in &self.flat {
             let _ = writeln!(out, "  {n:>8}  {kind}");
         }
@@ -759,12 +795,31 @@ mod tests {
         assert_eq!(s.top_parts, 6);
         assert_eq!(s.top_wires, 6);
         assert_eq!(s.flat_total, 2);
+        assert_eq!(s.gate_equivalents, 2);
         assert_eq!(s.flat, vec![("And".into(), 1), ("Xor".into(), 1)]);
         assert_eq!(s.state, StateBits::default());
         assert_eq!(s.nesting, 0);
         let depth = s.depth.unwrap();
         assert_eq!(depth.levels, 1);
         assert_eq!(depth.path.len(), 1);
+    }
+
+    #[test]
+    fn gate_equivalents_of_word_parts() {
+        assert_eq!(gate_equivalents(&NodeKind::And { w: 8 }), 8);
+        assert_eq!(gate_equivalents(&NodeKind::Mux { w: 4 }), 12);
+        assert_eq!(gate_equivalents(&NodeKind::Add { w: 8 }), 40);
+        assert_eq!(gate_equivalents(&NodeKind::Eq { w: 8 }), 15);
+        assert_eq!(gate_equivalents(&NodeKind::ReduceOr { w: 8 }), 7);
+        assert_eq!(gate_equivalents(&NodeKind::Register { w: 8 }), 0);
+        assert_eq!(
+            gate_equivalents(&NodeKind::Split {
+                w: 8,
+                lo: 0,
+                len: 4
+            }),
+            0
+        );
     }
 
     #[test]

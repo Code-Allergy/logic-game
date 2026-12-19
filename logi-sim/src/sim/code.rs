@@ -11,7 +11,8 @@
 //!   1-bit `Nand` block: every mask is 1) keeps one copy; ops that ignore
 //!   the immediate never read one.
 //!
-//! Blocks that do not fit (ops with literal fields, or destinations out of
+//! Literal fields (shift amounts, widths) follow the slots in the same stream.
+//! Blocks that do not fit (`Clock`, `MemRead`, or destinations out of
 //! order) run from the program's own [`Instr`]s.
 //!
 //! Every kernel takes an instruction sub-range `lo..hi` of its block, so a
@@ -73,7 +74,24 @@ fn uses_imm(op: Op) -> bool {
 /// their operands.
 fn streamable(op: Op) -> bool {
     use Op::*;
-    !matches!(op, Shr | Concat | Sext | Clock | MemRead | Shl)
+    !matches!(op, Clock | MemRead)
+}
+
+/// The literal fields of `op` that ride in the operand stream after its
+/// slots, in order (`Instr::b`, `Instr::c`).
+fn literals(op: Op) -> &'static [fn(&Instr) -> u32] {
+    use Op::*;
+    match op {
+        Shr | Sext => &[|i| i.b],
+        Concat => &[|i| i.c],
+        Shl => &[|i| i.b, |i| i.c],
+        _ => &[],
+    }
+}
+
+/// Stream words per instruction: its slots, then its literals.
+pub(super) fn stride(op: Op) -> u32 {
+    arity(op) + literals(op).len() as u32
 }
 
 /// Number of slot operands of `op`.
@@ -115,6 +133,9 @@ impl Code {
                         if is {
                             code.operands.push(s);
                         }
+                    }
+                    for lit in literals(b.op) {
+                        code.operands.push(lit(i));
                     }
                 }
                 let imm = if !uses_imm(b.op) {
@@ -188,7 +209,7 @@ pub(super) unsafe fn exec(env: &Env<'_>, b: &XBlock, lo: u32, hi: u32, s: *mut u
     let (lo, hi) = (lo as usize, hi as usize);
     match b.form {
         Form::Seq { dst0, opnd, imm } => {
-            let n = arity(b.op) as usize;
+            let n = stride(b.op) as usize;
             // SAFETY: `Code::new` pushed `n * len` operands at `opnd`, and
             // `Imm::Each` ranges have `len` entries; `dst0 + k` was a
             // checked destination slot.
@@ -361,7 +382,28 @@ unsafe fn seq(
             }
         }
     }
-    debug_assert_eq!(n, arity(op) as usize);
+    // One slot, then one or two literals (`n` words per instruction).
+    #[inline(always)]
+    unsafe fn l1(
+        d: *mut u64,
+        s: *mut u64,
+        o: *const u32,
+        n: usize,
+        lo: usize,
+        hi: usize,
+        imm: impl Fn(usize) -> u64,
+        f: impl Fn(u64, u32, u32, u64) -> u64,
+    ) {
+        for k in lo..hi {
+            unsafe {
+                let a = *s.add(*o.add(n * k) as usize);
+                let x = *o.add(n * k + 1);
+                let y = if n == 3 { *o.add(n * k + 2) } else { 0 };
+                *d.add(k) = f(a, x, y, imm(k));
+            }
+        }
+    }
+    debug_assert_eq!(n, stride(op) as usize);
     // SAFETY: forwarded from `exec`.
     unsafe {
         match op {
@@ -404,9 +446,25 @@ unsafe fn seq(
                 }
             }),
             Op::ShlV => s2(s, d, o, lo, hi, imm, |a, b, m| (a << (b & 63)) & m),
-            Op::Shr | Op::Concat | Op::Sext | Op::Clock | Op::MemRead | Op::Shl => {
-                unreachable!("not streamable")
+            Op::Shr => l1(d, s, o, n, lo, hi, imm, |a, sh, _, m| (a >> sh) & m),
+            Op::Concat => {
+                for k in lo..hi {
+                    let a = *s.add(*o.add(3 * k) as usize);
+                    let b = *s.add(*o.add(3 * k + 1) as usize);
+                    *d.add(k) = a | (b << *o.add(3 * k + 2));
+                }
             }
+            Op::Shl => l1(d, s, o, n, lo, hi, imm, |a, sh, up, m| {
+                ((a >> up) << sh) & m
+            }),
+            Op::Sext => l1(d, s, o, n, lo, hi, imm, |a, w, _, m| {
+                if (a >> (w - 1)) & 1 == 1 {
+                    (a | !mask(w as u8)) & m
+                } else {
+                    a
+                }
+            }),
+            Op::Clock | Op::MemRead => unreachable!("not streamable"),
         }
     }
 }

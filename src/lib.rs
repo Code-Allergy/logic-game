@@ -58,13 +58,10 @@ pub struct UiPointerState {
 pub enum GameState {
     #[default]
     MainMenu,
-    Loading,
     Simulating,
     /// The demo map: the curriculum road, a level's demos and the gallery
     /// (`editor::demo_map`). The circuit stays loaded, hidden and paused.
     DemoMap,
-    Paused,
-    Settings,
 }
 
 /// Height of the canvas camera above the bench (world z).

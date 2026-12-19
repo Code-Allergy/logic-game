@@ -218,6 +218,7 @@ fn contents(
                 row(ui, &format!("  {kind}"), number(*n));
             }
             row(ui, "Primitives, flattened", number(stats.flat_total));
+            row(ui, "Gate equivalents", number(stats.gate_equivalents));
             if stats.flat_chips > 0 {
                 row(ui, "Chips, flattened", number(stats.flat_chips));
                 row(ui, "Chip nesting", stats.nesting.to_string());

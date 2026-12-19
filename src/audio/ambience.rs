@@ -36,7 +36,6 @@ pub fn bed_of(state: &GameState) -> Option<SoundId> {
     match state {
         GameState::MainMenu | GameState::DemoMap => Some(SoundId::TitleAmbience),
         GameState::Simulating => Some(SoundId::EditorRoomTone),
-        GameState::Loading | GameState::Paused | GameState::Settings => None,
     }
 }
 
@@ -164,7 +163,6 @@ mod tests {
         assert_eq!(wanted(GameState::MainMenu), Some(SoundId::TitleAmbience));
         assert_eq!(wanted(GameState::DemoMap), Some(SoundId::TitleAmbience));
         assert_eq!(wanted(GameState::Simulating), Some(SoundId::EditorRoomTone));
-        assert_eq!(wanted(GameState::Loading), None);
         // No states (a tool): no bed.
         assert_eq!(wanted_bed(None, &settings, OPEN), None);
         for state in [
