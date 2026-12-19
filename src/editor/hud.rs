@@ -131,7 +131,7 @@ pub fn minimap_world(content: Rect) -> Rect {
 /// The world rectangle of the circuit's parts, if it has any.
 fn content_bounds<'a>(parts: impl Iterator<Item = (&'a Transform, &'a GateType)>) -> Option<Rect> {
     parts
-        .map(|(t, ty)| Rect::from_center_size(t.translation.truncate(), ty.kind.size()))
+        .map(|(t, ty)| Rect::from_center_size(t.translation.truncate(), ty.size()))
         .reduce(|a, b| a.union(b))
 }
 
@@ -208,7 +208,7 @@ pub fn minimap_system(
                 for (transform, ty) in &gates {
                     let r = t.rect_to_map(Rect::from_center_size(
                         transform.translation.truncate(),
-                        ty.kind.size(),
+                        ty.size(),
                     ));
                     let r = egui_rect(r).expand(0.5);
                     let r = egui::Rect::from_center_size(

@@ -209,6 +209,25 @@ like any other.
 | `x`, `y` | number | Editor position. |
 | `layer`, `layer_order` | UUID, integer, optional | Authoring layer; omitted for the default layer. |
 | `properties` | object of strings, optional | Free-form metadata. |
+| `orient` | string, optional | How the part is turned on the canvas, see [Orientation](#orientation). Left out when it is not turned. |
+
+### Orientation
+
+A part as drawn has its inputs on its left edge and its outputs on its
+right edge, pin 0 at the top. `orient` turns it: `"fx"` mirrors it left to
+right (inputs on the right), and `"r90"`, `"r180"` or `"r270"` then turn it
+that many degrees clockwise (`"r90"`: inputs on top, outputs at the
+bottom). Both are written `"fx r90"` (the mirror first, then the turn); a
+mirror top to bottom is `"fx r180"`. The tile's box turns with it, so a
+part that is not square swaps its width and height for `r90` and `r270`.
+A screen, terminal or readout (`Display`) is never turned a quarter way
+in the editor (its picture or text stays upright), but a file may say so.
+The orientation is only drawing: it changes no pin numbers and nothing
+the simulator sees. The field was added without a version change: files
+without it load as before (every part unturned), and an older build
+reading a file with it ignores it and shows the parts unturned. A
+definition's content (see [Versions of a definition](#versions-of-a-definition))
+includes the orientation of its nodes.
 
 ### Node kinds
 
@@ -430,6 +449,7 @@ rarely matters.
 | `use` | string | Instead of `type`: an instance of the circuit `"name"` in this file, or of circuit `circuit` in demo `demo` as `"demo/circuit"`. |
 | `label` | string, optional | Shown in the editor. For ports it is the port name; it defaults to the node's `name` (and to `name` followed by the index for array elements). Instances also default to their name (`fa[3]`); other primitives have no label unless given. In an array, `{i}` in the label is replaced by the index. |
 | `at` | `[x, y]` | Position (required). |
+| `orient` | string, optional | How the part is turned, as in version 5 ([Orientation](#orientation)); every element of an array is turned the same. |
 | `count`, `step` | integer, `[dx, dy]` | An array of `count` nodes (1 to 4096). Element `i` is named `name[i]` and placed at `at + i * step`. |
 | `key` | string, optional | `Input` only: a keyboard key bound to the input (`sim::keybind`). While the simulation runs, the input is 1 while the key is held and 0 otherwise, and the editor's shortcut for that key is off. A Bevy key name (`ArrowUp`, `KeyZ`, `Enter`, `Space`, `ShiftRight`, `Digit1`, …) or a short form (`Up`, `Z`, `1`, `Shift`). In version 5 it is the node property `key`. |
 

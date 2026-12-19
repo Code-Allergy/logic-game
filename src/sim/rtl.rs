@@ -1339,6 +1339,7 @@ fn import_module(
                 at: [p.x, p.y],
                 array: None,
                 key: None,
+                orient: crate::sim::Orient::IDENTITY,
             }
         })
         .collect();

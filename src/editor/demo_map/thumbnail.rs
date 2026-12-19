@@ -48,7 +48,7 @@ pub fn thumbnail(doc: &CircuitDocument, map: Rect) -> Thumbnail {
     let bounds = doc
         .nodes
         .iter()
-        .map(|n| Rect::from_center_size(n.position(), n.kind.size()))
+        .map(|n| Rect::from_center_size(n.position(), n.size()))
         .reduce(|a, b| a.union(b));
     let Some(bounds) = bounds else {
         return Thumbnail {
@@ -69,11 +69,13 @@ pub fn thumbnail(doc: &CircuitDocument, map: Rect) -> Thumbnail {
     }
     let pin = |node: uuid::Uuid, index: u8, output: bool| {
         let n = doc.node(node)?;
+        // On the unturned tile, then turned with the part.
         let size = n.kind.size();
         let (ins, outs) = pins.get(&node).copied().unwrap_or_default();
         let count = if output { outs } else { ins };
         let x = if output { size.x } else { -size.x } * 0.5;
-        Some(t.to_map(n.position() + Vec2::new(x, pin_offset(index, count, size.y))))
+        let local = Vec2::new(x, pin_offset(index, count, size.y));
+        Some(t.to_map(n.position() + n.orient.apply(local)))
     };
     let wires = doc
         .wires
@@ -89,7 +91,7 @@ pub fn thumbnail(doc: &CircuitDocument, map: Rect) -> Thumbnail {
         .nodes
         .iter()
         .map(|n| {
-            let r = t.rect_to_map(Rect::from_center_size(n.position(), n.kind.size()));
+            let r = t.rect_to_map(Rect::from_center_size(n.position(), n.size()));
             (r, art::family(&n.kind))
         })
         .collect();

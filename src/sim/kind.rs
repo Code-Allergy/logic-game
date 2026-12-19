@@ -887,6 +887,16 @@ impl GateKind {
         matches!(self, GateKind::Input { .. })
     }
 
+    /// Whether the part may lie on its side (a quarter turn). A screen, a
+    /// terminal and a readout show a picture or text that stays upright
+    /// and fills their box, so they only flip and turn half way.
+    pub fn turns_sideways(&self) -> bool {
+        !matches!(
+            self,
+            GateKind::Screen { .. } | GateKind::Terminal { .. } | GateKind::Display { .. }
+        )
+    }
+
     /// Ports that need a label in a saved workspace.
     pub fn is_port(&self) -> bool {
         matches!(

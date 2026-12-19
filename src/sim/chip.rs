@@ -273,7 +273,7 @@ pub fn plan_chip(
     // Layout: the parts' bounding box, centred on the origin.
     let bounds = inner
         .iter()
-        .map(|n| Rect::from_center_size(n.position(), n.kind.size()))
+        .map(|n| Rect::from_center_size(n.position(), n.size()))
         .reduce(|a, b| a.union(b))
         .expect("at least one part");
     let centre = snap(bounds.center());

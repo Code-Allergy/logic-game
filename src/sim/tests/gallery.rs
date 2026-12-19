@@ -152,7 +152,7 @@ fn demo_and_gallery_layouts_have_no_overlapping_boxes() {
             let boxes: Vec<(Vec2, Vec2)> = doc
                 .nodes
                 .iter()
-                .map(|n| (Vec2::new(n.x, n.y), n.kind.size()))
+                .map(|n| (Vec2::new(n.x, n.y), n.size()))
                 .collect();
             if let Some((a, b)) = overlaps(&boxes) {
                 panic!(
@@ -1462,9 +1462,7 @@ fn cpu16_wires_do_not_pass_through_boxes() {
                 let (a, b) = (index[&w.from.node], index[&w.to.node]);
                 for (k, n) in doc.nodes.iter().enumerate() {
                     assert!(
-                        k == a
-                            || k == b
-                            || !segment_hits_box(pos(a), pos(b), pos(k), n.kind.size()),
+                        k == a || k == b || !segment_hits_box(pos(a), pos(b), pos(k), n.size()),
                         "{id}/{name}: {:?} -> {:?} crosses {:?}",
                         doc.nodes[a].label,
                         doc.nodes[b].label,

@@ -9,15 +9,19 @@
 //!
 //! # Model
 //!
-//! - **Grid graph.** Columns are the multiples of [`GRID`]; rows are the
-//!   multiples of [`GRID`] plus the rows of off-grid pins. An off-grid row
-//!   carries horizontal wire only for the nets that have a pin on it, so a
-//!   wire can run straight into a pin between two grid rows without
-//!   claiming a track next to another one.
-//! - **Pins.** A wire leaves an output pin to the right and enters an input
-//!   pin from the left: a short horizontal stub runs from the pin to its
-//!   *access node*, the first grid column at least [`CLEARANCE`] beyond the
-//!   tile. Access nodes are reserved for their net before any routing.
+//! - **Grid graph.** Columns and rows are the multiples of [`GRID`], plus
+//!   the rows of off-grid pins that face left or right and the columns of
+//!   off-grid pins that face up or down (on a turned part). An off-grid
+//!   row carries horizontal wire (an off-grid column vertical wire) only
+//!   for the nets that have a pin on it, so a wire can run straight into a
+//!   pin between two grid lines without claiming a track next to another
+//!   one.
+//! - **Pins.** A wire leaves a pin the way the pin faces out of its tile
+//!   ([`NetSpec::driver_side`], [`NetSpec::sink_sides`]): on an unturned
+//!   tile it leaves an output pin to the right and enters an input pin from
+//!   the left. A short straight stub runs from the pin to its *access
+//!   node*, the first grid line at least [`CLEARANCE`] beyond the tile.
+//!   Access nodes are reserved for their net before any routing.
 //! - **Obstacles.** Graph nodes inside a tile cost a lot to enter
 //!   ([`IN_BOX`]) and nodes in its clearance some ([`NEAR_BOX`]), so wires
 //!   go around tiles with room to spare whenever there is a way, squeeze
@@ -56,7 +60,7 @@ use bevy::platform::collections::HashMap;
 use bevy::math::{Rect, Vec2};
 
 use super::art::{BIT_CASING, BUS_CASING, EDGE, PinLayout};
-use super::{CircuitDocument, CircuitLibrary, GateKind};
+use super::{CircuitDocument, CircuitLibrary, GateKind, Orient};
 
 /// The routing grid (the editor grid).
 pub const GRID: f32 = 20.0;
@@ -116,6 +120,51 @@ const MAX_POPS: usize = 250_000;
 pub struct NetSpec {
     pub driver: Vec2,
     pub sinks: Vec<Vec2>,
+    /// The way out of its tile at the driver pin, a unit step (world y
+    /// up; [`PinLayout::output_side`]); zero for right, the way out of an
+    /// unturned tile.
+    pub driver_side: Vec2,
+    /// Per sink, the way out of its tile ([`PinLayout::input_side`]);
+    /// zero or missing for left.
+    pub sink_sides: Vec<Vec2>,
+}
+
+impl NetSpec {
+    /// The direction the wire leaves the driver pin in.
+    fn driver_dir(&self) -> usize {
+        dir_of(self.driver_side, E)
+    }
+
+    /// The direction out of sink `s`'s tile (the wire comes in the other
+    /// way).
+    fn sink_dir(&self, s: usize) -> usize {
+        dir_of(self.sink_sides.get(s).copied().unwrap_or(Vec2::ZERO), W)
+    }
+}
+
+/// The grid direction of a unit step, `default` for zero.
+fn dir_of(side: Vec2, default: usize) -> usize {
+    if side.x > 0.5 {
+        E
+    } else if side.x < -0.5 {
+        W
+    } else if side.y > 0.5 {
+        N
+    } else if side.y < -0.5 {
+        S
+    } else {
+        default
+    }
+}
+
+/// A unit step in grid direction `d`.
+fn step_of(d: usize) -> Vec2 {
+    match d {
+        E => Vec2::X,
+        W => Vec2::NEG_X,
+        N => Vec2::Y,
+        _ => Vec2::NEG_Y,
+    }
 }
 
 /// What to route: the boxes to keep clear of and the nets.
@@ -354,10 +403,17 @@ const FREE: Occ = Occ {
 
 #[derive(Clone)]
 struct Grid {
-    x0: f32,
-    cols: usize,
+    xs: Vec<f32>,
+    /// Off-grid columns: the nets with a pin facing up or down on them
+    /// (empty for grid columns).
+    col_nets: Vec<Vec<u32>>,
+    col_on_grid: Vec<bool>,
+    /// Per column, the other columns closer than the widest clearance,
+    /// with their distance.
+    near_cols: Vec<Vec<(usize, f32)>>,
     ys: Vec<f32>,
-    /// Off-grid rows: the nets with a pin on them (empty for grid rows).
+    /// Off-grid rows: the nets with a pin facing left or right on them
+    /// (empty for grid rows).
     row_nets: Vec<Vec<u32>>,
     row_on_grid: Vec<bool>,
     /// Per row, the other rows closer than the widest clearance, with
@@ -389,14 +445,72 @@ fn on_grid(v: f32) -> bool {
     (v / GRID - (v / GRID).round()).abs() < 1e-4
 }
 
-/// Default access node of a driver pin (the first grid column at least
-/// [`CLEARANCE`] to its right) or a sink pin (to its left).
-pub fn access_point(pin: Vec2, driver: bool) -> Vec2 {
-    if driver {
-        Vec2::new(snap_up(pin.x + CLEARANCE), pin.y)
-    } else {
-        Vec2::new(snap_down(pin.x - CLEARANCE), pin.y)
+/// Default access node of a pin whose wire leaves its tile in direction
+/// `dir`: the first grid column (or row, for a pin facing up or down) at
+/// least [`CLEARANCE`] beyond the pin. An unturned tile's driver pins face
+/// right ([`E`]), its sink pins left ([`W`]).
+fn access_point(pin: Vec2, dir: usize) -> Vec2 {
+    match dir {
+        E => Vec2::new(snap_up(pin.x + CLEARANCE), pin.y),
+        W => Vec2::new(snap_down(pin.x - CLEARANCE), pin.y),
+        N => Vec2::new(pin.x, snap_up(pin.y + CLEARANCE)),
+        _ => Vec2::new(pin.x, snap_down(pin.y - CLEARANCE)),
     }
+}
+
+/// The grid lines from `lo` to `hi` (multiples of [`GRID`]) and the
+/// off-grid lines of `pins` (`(coordinate, net)`): the coordinates in
+/// order, per line the nets with a pin on it (empty for a grid line),
+/// whether it is a grid line, and the lines closer than the widest
+/// clearance to each.
+#[allow(clippy::type_complexity)]
+fn grid_lines(
+    lo: f32,
+    hi: f32,
+    pins: &[(f32, u32)],
+) -> (Vec<f32>, Vec<Vec<u32>>, Vec<bool>, Vec<Vec<(usize, f32)>>) {
+    let (v0, v1) = (snap_down(lo - PAD), snap_up(hi + PAD));
+    let mut lines: Vec<(f32, Option<u32>)> = (0..=((v1 - v0) / GRID).round() as usize)
+        .map(|i| (v0 + i as f32 * GRID, None))
+        .collect();
+    for &(v, net) in pins {
+        if !on_grid(v) {
+            lines.push((v, Some(net)));
+        }
+    }
+    lines.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut vs: Vec<f32> = Vec::with_capacity(lines.len());
+    let mut nets: Vec<Vec<u32>> = Vec::with_capacity(lines.len());
+    let mut on: Vec<bool> = Vec::with_capacity(lines.len());
+    for (v, net) in lines {
+        if let Some(&last) = vs.last()
+            && (v - last).abs() < 1e-3
+        {
+            let i = vs.len() - 1;
+            if let Some(net) = net
+                && !on[i]
+                && !nets[i].contains(&net)
+            {
+                nets[i].push(net);
+            }
+            continue;
+        }
+        vs.push(v);
+        on.push(net.is_none());
+        nets.push(net.into_iter().collect());
+    }
+    let widest = wire_clearance(true, true);
+    let near = (0..vs.len())
+        .map(|r| {
+            let lo = vs.partition_point(|&v| v <= vs[r] - widest);
+            let hi = vs.partition_point(|&v| v < vs[r] + widest);
+            (lo..hi)
+                .filter(|&o| o != r)
+                .map(|o| (o, (vs[o] - vs[r]).abs()))
+                .collect()
+        })
+        .collect();
+    (vs, nets, on, near)
 }
 
 /// Whether `p` lies strictly inside `r` grown by `by`.
@@ -409,17 +523,17 @@ fn inside(r: &Rect, by: f32, p: Vec2) -> bool {
 /// grid column nearest the pin that does not, or failing that the one
 /// nearest the pin. So a driver and a sink 30 units apart still meet
 /// head on.
-pub fn access_for(boxes: &[Rect], pin: Vec2, driver: bool) -> Vec2 {
+fn access_for(boxes: &[Rect], pin: Vec2, dir: usize) -> Vec2 {
     let own = |b: &Rect| inside(b, 0.5, pin);
     let blocked = |a: Vec2| boxes.iter().any(|b| !own(b) && inside(b, CLEARANCE, a));
-    let mut a = access_point(pin, driver);
-    let step = if driver { -GRID } else { GRID };
+    let mut a = access_point(pin, dir);
+    let out = step_of(dir);
     while blocked(a) {
-        let next = a.x + step;
-        if (driver && next <= pin.x + 0.5) || (!driver && next >= pin.x - 0.5) {
+        let next = a - out * GRID;
+        if (next - pin).dot(out) <= 0.5 {
             break;
         }
-        a.x = next;
+        a = next;
     }
     a
 }
@@ -433,68 +547,37 @@ impl Grid {
             hi = hi.max(b.max);
         }
         let mut pin_rows: Vec<(f32, u32)> = Vec::new();
+        let mut pin_cols: Vec<(f32, u32)> = Vec::new();
         for (i, net) in problem.nets.iter().enumerate() {
-            for (pin, driver) in
-                std::iter::once((net.driver, true)).chain(net.sinks.iter().map(|&s| (s, false)))
-            {
-                let a = access_point(pin, driver);
+            let ends = std::iter::once((net.driver, net.driver_dir())).chain(
+                net.sinks
+                    .iter()
+                    .enumerate()
+                    .map(|(s, &p)| (p, net.sink_dir(s))),
+            );
+            for (pin, dir) in ends {
+                let a = access_point(pin, dir);
                 lo = lo.min(pin.min(a));
                 hi = hi.max(pin.max(a));
-                pin_rows.push((pin.y, i as u32));
+                if horizontal(dir) {
+                    pin_rows.push((pin.y, i as u32));
+                } else {
+                    pin_cols.push((pin.x, i as u32));
+                }
             }
         }
         if lo.x > hi.x {
             lo = Vec2::ZERO;
             hi = Vec2::ZERO;
         }
-        let x0 = snap_down(lo.x - PAD);
-        let x1 = snap_up(hi.x + PAD);
-        let cols = ((x1 - x0) / GRID).round() as usize + 1;
-        let (y0, y1) = (snap_down(lo.y - PAD), snap_up(hi.y + PAD));
-        let mut rows: Vec<(f32, Option<u32>)> = (0..=((y1 - y0) / GRID).round() as usize)
-            .map(|i| (y0 + i as f32 * GRID, None))
-            .collect();
-        for &(y, net) in &pin_rows {
-            if !on_grid(y) {
-                rows.push((y, Some(net)));
-            }
-        }
-        rows.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let mut ys: Vec<f32> = Vec::with_capacity(rows.len());
-        let mut row_nets: Vec<Vec<u32>> = Vec::with_capacity(rows.len());
-        let mut row_on_grid: Vec<bool> = Vec::with_capacity(rows.len());
-        for (y, net) in rows {
-            if let Some(&last) = ys.last()
-                && (y - last).abs() < 1e-3
-            {
-                let i = ys.len() - 1;
-                if let Some(net) = net
-                    && !row_on_grid[i]
-                    && !row_nets[i].contains(&net)
-                {
-                    row_nets[i].push(net);
-                }
-                continue;
-            }
-            ys.push(y);
-            row_on_grid.push(net.is_none());
-            row_nets.push(net.into_iter().collect());
-        }
-        let nodes = cols * ys.len();
-        let widest = wire_clearance(true, true);
-        let near = (0..ys.len())
-            .map(|r| {
-                let lo = ys.partition_point(|&y| y <= ys[r] - widest);
-                let hi = ys.partition_point(|&y| y < ys[r] + widest);
-                (lo..hi)
-                    .filter(|&o| o != r)
-                    .map(|o| (o, (ys[o] - ys[r]).abs()))
-                    .collect()
-            })
-            .collect();
+        let (xs, col_nets, col_on_grid, near_cols) = grid_lines(lo.x, hi.x, &pin_cols);
+        let (ys, row_nets, row_on_grid, near) = grid_lines(lo.y, hi.y, &pin_rows);
+        let nodes = xs.len() * ys.len();
         let mut grid = Grid {
-            x0,
-            cols,
+            xs,
+            col_nets,
+            col_on_grid,
+            near_cols,
             ys,
             row_nets,
             row_on_grid,
@@ -508,13 +591,13 @@ impl Grid {
         for b in &problem.boxes {
             for (grow, level) in [(CLEARANCE, 1), (MIN_GAP, 2)] {
                 let (lo, hi) = (b.min - grow, b.max + grow);
-                let c0 = ((lo.x - x0) / GRID + 1e-4).floor() as i64 + 1;
-                let c1 = ((hi.x - x0) / GRID - 1e-4).ceil() as i64 - 1;
+                let c0 = grid.xs.partition_point(|&x| x <= lo.x + 1e-3);
+                let c1 = grid.xs.partition_point(|&x| x < hi.x - 1e-3);
                 let r0 = grid.ys.partition_point(|&y| y <= lo.y + 1e-3);
                 let r1 = grid.ys.partition_point(|&y| y < hi.y - 1e-3);
-                for c in c0.max(0)..=c1.min(cols as i64 - 1) {
+                for c in c0..c1 {
                     for r in r0..r1 {
-                        let n = grid.node(c as usize, r);
+                        let n = grid.node(c, r);
                         grid.zone[n] = grid.zone[n].max(level);
                     }
                 }
@@ -524,12 +607,16 @@ impl Grid {
     }
 
     /// [`access_for`], with a quick answer where the default is clear.
-    fn access(&self, boxes: &[Rect], pin: Vec2, driver: bool) -> Vec2 {
-        let a = access_point(pin, driver);
+    fn access(&self, boxes: &[Rect], pin: Vec2, dir: usize) -> Vec2 {
+        let a = access_point(pin, dir);
         match self.node_at(a) {
             Some(n) if self.zone[n] == 0 => a,
-            _ => access_for(boxes, pin, driver),
+            _ => access_for(boxes, pin, dir),
         }
+    }
+
+    fn cols(&self) -> usize {
+        self.xs.len()
     }
 
     fn rows(&self) -> usize {
@@ -546,13 +633,12 @@ impl Grid {
 
     fn pos(&self, n: usize) -> Vec2 {
         let (c, r) = self.col_row(n);
-        Vec2::new(self.x0 + c as f32 * GRID, self.ys[r])
+        Vec2::new(self.xs[c], self.ys[r])
     }
 
     fn col_of(&self, x: f32) -> Option<usize> {
-        let c = (x - self.x0) / GRID;
-        let rc = c.round();
-        ((c - rc).abs() < 1e-3 && rc >= 0.0 && (rc as usize) < self.cols).then_some(rc as usize)
+        let i = self.xs.partition_point(|&v| v < x - 1e-3);
+        (i < self.xs.len() && (self.xs[i] - x).abs() < 1e-3).then_some(i)
     }
 
     fn row_of(&self, y: f32) -> Option<usize> {
@@ -567,7 +653,7 @@ impl Grid {
     fn neighbour(&self, n: usize, d: usize) -> Option<usize> {
         let (c, r) = self.col_row(n);
         match d {
-            E => (c + 1 < self.cols).then(|| n + self.rows()),
+            E => (c + 1 < self.cols()).then(|| n + self.rows()),
             W => (c > 0).then(|| n - self.rows()),
             N => (r + 1 < self.rows()).then_some(n + 1),
             S => (r > 0).then(|| n - 1),
@@ -576,18 +662,24 @@ impl Grid {
     }
 
     fn step_len(&self, n: usize, d: usize) -> u32 {
-        if horizontal(d) {
-            GRID as u32
-        } else {
-            let r = n % self.rows();
-            let other = if d == N { r + 1 } else { r - 1 };
-            ((self.ys[other] - self.ys[r]).abs().round() as u32).max(1)
-        }
+        let (c, r) = self.col_row(n);
+        let len = match d {
+            E => self.xs[c + 1] - self.xs[c],
+            W => self.xs[c] - self.xs[c - 1],
+            N => self.ys[r + 1] - self.ys[r],
+            _ => self.ys[r] - self.ys[r - 1],
+        };
+        (len.abs().round() as u32).max(1)
     }
 
     fn row_allows(&self, n: usize, net: u32) -> bool {
         let r = n % self.rows();
         self.row_on_grid[r] || self.row_nets[r].contains(&net)
+    }
+
+    fn col_allows(&self, n: usize, net: u32) -> bool {
+        let c = n / self.rows();
+        self.col_on_grid[c] || self.col_nets[c].contains(&net)
     }
 
     fn own(&self, n: usize, net: u32) -> Option<Occ> {
@@ -611,18 +703,26 @@ impl Grid {
         }
     }
 
-    /// The other nets whose wire runs from `n`'s row neighbour to `m`'s
-    /// (direction `d`, horizontal) on a row too close to `net`'s: a step
-    /// of their wire, or of a pin stub or its approach (known before any
-    /// routing), nearer than [`wire_clearance`].
+    /// The other nets whose wire runs from `n`'s neighbour to `m`'s
+    /// (direction `d`) on a row (or column, for a vertical step) too close
+    /// to `net`'s: a step of their wire, or of a pin stub or its approach
+    /// (known before any routing), nearer than [`wire_clearance`].
     fn beside(&self, n: usize, m: usize, d: usize, net: u32) -> u32 {
-        let rows = self.rows();
-        let r = n % rows;
+        let (c, r) = self.col_row(n);
         let mut count = 0;
         let bus = |net: u32| self.bus.get(net as usize).copied().unwrap_or(false);
         let me = bus(net);
-        for &(o, dy) in &self.near[r] {
-            let (n2, m2) = (n - r + o, m - r + o);
+        let near = if horizontal(d) {
+            &self.near[r]
+        } else {
+            &self.near_cols[c]
+        };
+        for &(o, dy) in near {
+            let (n2, m2) = if horizontal(d) {
+                (n - r + o, m - r + o)
+            } else {
+                (self.node(o, r), self.node(o, m % self.rows()))
+            };
             let too_close = |other: u32| dy < wire_clearance(me, bus(other)) - 1e-3;
             if self
                 .others(n2, net)
@@ -661,6 +761,9 @@ impl Grid {
         if horizontal(d) && !self.row_allows(n, net) {
             return None;
         }
+        if !horizontal(d) && !self.col_allows(n, net) {
+            return None;
+        }
         // An edge another net uses.
         if self.others(n, net).any(|o| o.dirs & bit(d) != 0) {
             return None;
@@ -684,9 +787,7 @@ impl Grid {
         if m != target && self.approach[m] != NONE && self.approach[m] != net {
             extra += APPROACH;
         }
-        if horizontal(d) {
-            extra += self.beside(n, m, d, net) * PARALLEL;
-        }
+        extra += self.beside(n, m, d, net) * PARALLEL;
         if m != target {
             match (self.zone[m], boxes) {
                 (2, BoxRule::Avoid) => extra += IN_BOX,
@@ -711,13 +812,9 @@ impl Grid {
             if (a.y - b.y).abs() < 1e-4 {
                 let r = self.row_of(a.y)?;
                 let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
-                let c0 = ((lo - self.x0) / GRID - 1e-3).ceil().max(0.0) as usize;
-                let c1 = ((hi - self.x0) / GRID + 1e-3).floor();
-                if c1 < 0.0 {
-                    return None;
-                }
-                let c1 = (c1 as usize).min(self.cols - 1);
-                let mut run: Vec<usize> = (c0..=c1).map(|c| self.node(c, r)).collect();
+                let c0 = self.xs.partition_point(|&x| x < lo - 1e-3);
+                let c1 = self.xs.partition_point(|&x| x <= hi + 1e-3);
+                let mut run: Vec<usize> = (c0..c1).map(|c| self.node(c, r)).collect();
                 if b.x < a.x {
                     run.reverse();
                 }
@@ -888,13 +985,15 @@ impl Search {
     }
 
     /// Cheapest path for `net` from any of `sources` (node, heading, cost)
-    /// to `target`, as nodes from a source to the target.
+    /// to `target`, arriving heading `arrive` (towards the sink pin), as
+    /// nodes from a source to the target.
     fn run(
         &mut self,
         grid: &Grid,
         net: u32,
         sources: &[(usize, usize, u32)],
         target: usize,
+        arrive: usize,
         expanded: &mut usize,
     ) -> Option<Vec<usize>> {
         self.stamp += 1;
@@ -948,11 +1047,11 @@ impl Search {
                     cost += BEND;
                 }
                 if m == target {
-                    // The wire goes on east into the pin.
-                    if d == W {
+                    // The wire goes on into the pin.
+                    if d == opposite(arrive) {
                         continue;
                     }
-                    if d != E {
+                    if d != arrive {
                         cost += BEND;
                     }
                 }
@@ -980,6 +1079,10 @@ impl Search {
 struct NetState {
     driver_access: Vec2,
     sink_access: Vec<Vec2>,
+    /// The way the wire leaves the driver pin.
+    driver_dir: usize,
+    /// Per sink, the way out of its tile.
+    sink_dirs: Vec<usize>,
     /// Graph nodes of the net's tree.
     tree: Vec<usize>,
     paths: Vec<Option<SinkPath>>,
@@ -1000,12 +1103,15 @@ pub fn route(problem: &RouteProblem, keep: &Keep, strict: bool) -> Routing {
         .nets
         .iter()
         .map(|net| NetState {
-            driver_access: grid.access(&problem.boxes, net.driver, true),
+            driver_access: grid.access(&problem.boxes, net.driver, net.driver_dir()),
             sink_access: net
                 .sinks
                 .iter()
-                .map(|&s| grid.access(&problem.boxes, s, false))
+                .enumerate()
+                .map(|(k, &s)| grid.access(&problem.boxes, s, net.sink_dir(k)))
                 .collect(),
+            driver_dir: net.driver_dir(),
+            sink_dirs: (0..net.sinks.len()).map(|k| net.sink_dir(k)).collect(),
             tree: Vec::new(),
             paths: vec![None; net.sinks.len()],
             through: vec![Vec::new(); net.sinks.len()],
@@ -1015,11 +1121,12 @@ pub fn route(problem: &RouteProblem, keep: &Keep, strict: bool) -> Routing {
     // 1. Reserve every terminal (with the nodes on its stub), and mark the
     // approaches to the pins.
     for (i, (net, spec)) in nets.iter().zip(&problem.nets).enumerate() {
-        let ends = std::iter::once((spec.driver, net.driver_access, E)).chain(
+        let ends = std::iter::once((spec.driver, net.driver_access, net.driver_dir)).chain(
             spec.sinks
                 .iter()
                 .zip(&net.sink_access)
-                .map(|(&pin, &a)| (pin, a, W)),
+                .zip(&net.sink_dirs)
+                .map(|((&pin, &a), &d)| (pin, a, d)),
         );
         for (pin, a, outward) in ends {
             let Some(n) = grid.node_at(a) else { continue };
@@ -1029,7 +1136,7 @@ pub fn route(problem: &RouteProblem, keep: &Keep, strict: bool) -> Routing {
                     grid.term[m] = i as u32;
                 }
                 match grid.neighbour(m, opposite(outward)) {
-                    Some(next) if (grid.pos(next).x - pin.x) * (a.x - pin.x) > 1e-3 => m = next,
+                    Some(next) if (grid.pos(next) - pin).dot(a - pin) > 1e-3 => m = next,
                     _ => break,
                 }
             }
@@ -1272,15 +1379,16 @@ fn unroute(grid: &mut Grid, state: &mut NetState, net: u32) {
 impl Grid {
     /// Nets with a wire within `reach` grid steps of `p` (either way).
     fn nets_near(&self, p: Vec2, reach: usize) -> Vec<usize> {
-        let Some(n) = self.node_at(p) else {
+        if self.node_at(p).is_none() {
             return Vec::new();
-        };
-        let (c, _) = self.col_row(n);
+        }
         let span = reach as f32 * GRID + 1e-3;
         let r0 = self.ys.partition_point(|&y| y < p.y - span);
         let r1 = self.ys.partition_point(|&y| y <= p.y + span);
         let mut out = Vec::new();
-        for cc in c.saturating_sub(reach)..=(c + reach).min(self.cols - 1) {
+        let c0 = self.xs.partition_point(|&x| x < p.x - span);
+        let c1 = self.xs.partition_point(|&x| x <= p.x + span);
+        for cc in c0..c1 {
             for rr in r0..r1 {
                 for o in &self.occ[self.node(cc, rr)] {
                     if o.net != NONE {
@@ -1349,10 +1457,11 @@ fn stamp_path(
     nodes: &[usize],
     from_driver: bool,
 ) {
+    let into_sink = opposite(state.sink_dirs[sink]);
     let sink = sink as u32;
     let first = nodes[0];
     if from_driver {
-        grid.stamp(first, net, sink, bit(W));
+        grid.stamp(first, net, sink, bit(opposite(state.driver_dir)));
         state.tree.push(first);
     }
     for w in nodes.windows(2) {
@@ -1363,7 +1472,7 @@ fn stamp_path(
         }
         grid.stamp(w[1], net, sink, bit(opposite(d)));
     }
-    grid.stamp(*nodes.last().unwrap(), net, sink, bit(E));
+    grid.stamp(*nodes.last().unwrap(), net, sink, bit(into_sink));
 }
 
 /// Search (or fall back) for sink `s` of net `i`, and reserve the result.
@@ -1387,7 +1496,7 @@ fn route_sink(
     let fresh = grid.own(start, net).is_none();
     let mut sources: Vec<(usize, usize, u32)> = Vec::new();
     if fresh {
-        sources.push((start, E, 0));
+        sources.push((start, state.driver_dir, 0));
     } else {
         for &t in &state.tree {
             let Some(o) = grid.own(t, net) else { continue };
@@ -1407,7 +1516,8 @@ fn route_sink(
         // The sink's access node is on the tree (a pin right opposite).
         Some(vec![target])
     } else {
-        search.run(grid, net, &sources, target, &mut stats.expanded)
+        let arrive = opposite(state.sink_dirs[s]);
+        search.run(grid, net, &sources, target, arrive, &mut stats.expanded)
     };
     let Some(nodes) = found else {
         return fallback(spec, s, state);
@@ -1439,11 +1549,16 @@ fn route_sink(
 }
 
 /// A simple path from the driver to sink `s`, ignoring everything: a Z
-/// for a forward wire, a loop below both pins for a backward one.
+/// for a forward wire, a loop below both pins for a backward one (an L
+/// where a pin faces up or down).
 fn fallback(spec: &NetSpec, s: usize, state: &NetState) -> SinkPath {
     let (a, b) = (state.driver_access, state.sink_access[s]);
     let mut points = vec![spec.driver, a];
-    if b.x >= a.x {
+    if !horizontal(state.driver_dir) {
+        points.push(Vec2::new(a.x, b.y));
+    } else if !horizontal(state.sink_dirs[s]) {
+        points.push(Vec2::new(b.x, a.y));
+    } else if b.x >= a.x {
         let mid = snap_down((a.x + b.x) * 0.5).clamp(a.x, b.x);
         points.extend([Vec2::new(mid, a.y), Vec2::new(mid, b.y)]);
     } else {
@@ -1463,10 +1578,10 @@ fn fallback(spec: &NetSpec, s: usize, state: &NetState) -> SinkPath {
 // Documents
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// The box a gate's tile takes up for routing: the tile with its bottom
-/// edge, and for ports the name tag below.
-pub fn gate_box(kind: &GateKind, centre: Vec2) -> Rect {
-    let half = kind.size() * 0.5;
+/// The box a gate's tile takes up for routing: the tile (as turned by
+/// `orient`) with its bottom edge, and for ports the name tag below.
+pub fn gate_box(kind: &GateKind, orient: Orient, centre: Vec2) -> Rect {
+    let half = orient.size(kind.size()) * 0.5;
     let mut min = centre - half - Vec2::new(0.0, EDGE);
     if kind.is_port() {
         min.y -= NAME_TAG;
@@ -1478,9 +1593,9 @@ pub fn gate_box(kind: &GateKind, centre: Vec2) -> Rect {
 }
 
 /// The pin layout of a gate's tile, as the canvas builds it.
-pub fn pin_layout(kind: &GateKind, library: &CircuitLibrary) -> PinLayout {
+pub fn pin_layout(kind: &GateKind, orient: Orient, library: &CircuitLibrary) -> PinLayout {
     let (ins, outs) = library.pins(kind).unwrap_or_default();
-    PinLayout::new(kind.size(), ins.len(), outs.len())
+    PinLayout::oriented(kind.size(), ins.len(), outs.len(), orient)
 }
 
 /// A driver or sink pin of a document: node index and pin.
@@ -1514,7 +1629,7 @@ pub fn document_nets(doc: &CircuitDocument, library: &CircuitLibrary) -> Documen
     let layouts: Vec<PinLayout> = doc
         .nodes
         .iter()
-        .map(|n| pin_layout(&n.kind, library))
+        .map(|n| pin_layout(&n.kind, n.orient, library))
         .collect();
     let centre = |i: usize| Vec2::new(doc.nodes[i].x, doc.nodes[i].y);
     type Pin = (uuid::Uuid, u8);
@@ -1532,7 +1647,7 @@ pub fn document_nets(doc: &CircuitDocument, library: &CircuitLibrary) -> Documen
             boxes: doc
                 .nodes
                 .iter()
-                .map(|n| gate_box(&n.kind, Vec2::new(n.x, n.y)))
+                .map(|n| gate_box(&n.kind, n.orient, Vec2::new(n.x, n.y)))
                 .collect(),
             nets: Vec::new(),
             buses: Vec::new(),
@@ -1547,6 +1662,11 @@ pub fn document_nets(doc: &CircuitDocument, library: &CircuitLibrary) -> Documen
             sinks: sinks
                 .iter()
                 .map(|&(node, pin, _)| centre(index[&node]) + layouts[index[&node]].input(pin))
+                .collect(),
+            driver_side: layouts[d].output_side(),
+            sink_sides: sinks
+                .iter()
+                .map(|&(node, ..)| layouts[index[&node]].input_side())
                 .collect(),
         });
         out.widths.push(
@@ -1645,10 +1765,13 @@ pub fn close_parallels(problem: &RouteProblem, routing: &Routing) -> Vec<CloseRu
             let searched = searched_segments(problem, spec, s, path);
             let mut stubs = Vec::new();
             if path.parent.is_none() {
-                stubs.push((spec.driver, access_for(&problem.boxes, spec.driver, true)));
+                stubs.push((
+                    spec.driver,
+                    access_for(&problem.boxes, spec.driver, spec.driver_dir()),
+                ));
             }
             stubs.push((
-                access_for(&problem.boxes, spec.sinks[s], false),
+                access_for(&problem.boxes, spec.sinks[s], spec.sink_dir(s)),
                 spec.sinks[s],
             ));
             for ((a, b), stub) in searched
@@ -1722,12 +1845,12 @@ fn searched_segments(
         .enumerate()
         .map(|(k, (a, b))| {
             let a = if k == 0 && path.parent.is_none() {
-                access_for(&problem.boxes, spec.driver, true)
+                access_for(&problem.boxes, spec.driver, spec.driver_dir())
             } else {
                 a
             };
             let b = if k == last {
-                access_for(&problem.boxes, spec.sinks[s], false)
+                access_for(&problem.boxes, spec.sinks[s], spec.sink_dir(s))
             } else {
                 b
             };
@@ -1762,6 +1885,10 @@ fn check(
         let pin_rows: Vec<f32> = std::iter::once(spec.driver.y)
             .chain(spec.sinks.iter().map(|s| s.y))
             .collect();
+        let pin_cols: Vec<f32> = std::iter::once(spec.driver.x)
+            .chain(spec.sinks.iter().map(|s| s.x))
+            .collect();
+        let grid_col = |x: f32| on_grid(x) || pin_cols.iter().any(|c| (c - x).abs() < 1e-3);
         for (s, path) in net.sinks.iter().enumerate() {
             let p = &path.points;
             if p.len() < 2 {
@@ -1813,7 +1940,7 @@ fn check(
                     return Err(format!("net {i} sink {s}: diagonal segment {a} {b}"));
                 }
                 if (a.x - b.x).abs() < 1e-3 {
-                    if !on_grid(a.x) {
+                    if !grid_col(a.x) {
                         return Err(format!(
                             "net {i} sink {s}: vertical off the grid at x {}",
                             a.x
@@ -1827,7 +1954,7 @@ fn check(
                 }
                 // Corners away from the pin stubs sit on grid columns.
                 for (q, end) in [(a, k == 0 && path.parent.is_none()), (b, k == last)] {
-                    if !end && !on_grid(q.x) {
+                    if !end && !grid_col(q.x) {
                         return Err(format!("net {i} sink {s}: corner {q} off the grid"));
                     }
                 }
@@ -1928,14 +2055,17 @@ mod tests {
                 NetSpec {
                     driver: out_pin(a),
                     sinks: vec![in_pin(g, 0, 2), in_pin(h, 0, 2), in_pin(k, 0, 2)],
+                    ..Default::default()
                 },
                 NetSpec {
                     driver: out_pin(b),
                     sinks: vec![in_pin(g, 1, 2), in_pin(k, 1, 2)],
+                    ..Default::default()
                 },
                 NetSpec {
                     driver: out_pin(g),
                     sinks: vec![in_pin(o, 0, 1), in_pin(h, 1, 2)],
+                    ..Default::default()
                 },
             ],
             ..RouteProblem::default()
@@ -1968,6 +2098,7 @@ mod tests {
             nets: vec![NetSpec {
                 driver: out_pin(a),
                 sinks: vec![in_pin(b, 0, 1)],
+                ..Default::default()
             }],
             ..RouteProblem::default()
         };
@@ -1993,6 +2124,59 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Turned tiles: an output facing down, inputs facing up and right.
+    /// Each wire leaves its driver and enters its sink the way the pins
+    /// face, and every invariant holds (boxes included).
+    #[test]
+    fn pins_facing_up_and_down_are_left_and_entered_head_on() {
+        let quarter = Orient::new(1, false);
+        let half = Orient::new(2, false);
+        let layout = |n: usize, o: Orient| PinLayout::oriented(Vec2::splat(50.0), n, 1, o);
+        // a: a NOT turned clockwise (in on top, out below); b: the same,
+        // further down; c: an AND turned half way (ins on the right).
+        let (a, b, c) = (
+            Vec2::new(0.0, 0.0),
+            Vec2::new(10.0, -200.0),
+            Vec2::new(250.0, -90.0),
+        );
+        let (la, lb, lc) = (layout(1, quarter), layout(1, quarter), layout(2, half));
+        let p = RouteProblem {
+            boxes: vec![tile(a), tile(b), tile(c)],
+            nets: vec![
+                NetSpec {
+                    driver: a + la.output(0),
+                    sinks: vec![b + lb.input(0), c + lc.input(1)],
+                    driver_side: la.output_side(),
+                    sink_sides: vec![lb.input_side(), lc.input_side()],
+                },
+                NetSpec {
+                    driver: c + lc.output(0),
+                    sinks: vec![a + la.input(0)],
+                    driver_side: lc.output_side(),
+                    sink_sides: vec![la.input_side()],
+                },
+            ],
+            ..RouteProblem::default()
+        };
+        assert_eq!(la.output_side(), Vec2::NEG_Y);
+        assert_eq!(lc.input_side(), Vec2::X);
+        let r = route_all(&p);
+        check_invariants(&p, &r).unwrap();
+        assert_eq!(r.stats.fallbacks, 0);
+        for (spec, net) in p.nets.iter().zip(&r.nets) {
+            for (s, path) in net.sinks.iter().enumerate() {
+                let n = path.points.len();
+                let into = (path.points[n - 1] - path.points[n - 2]).normalize();
+                assert_eq!(into, -spec.sink_sides[s], "enters from outside its tile");
+                if path.parent.is_none() {
+                    let out = (path.points[1] - path.points[0]).normalize();
+                    assert_eq!(out, spec.driver_side, "leaves the way the pin faces");
+                }
+            }
+        }
+        assert_eq!(route_all(&p), r, "deterministic");
     }
 
     #[test]
@@ -2059,6 +2243,7 @@ mod tests {
             nets: vec![NetSpec {
                 driver: out_pin(a),
                 sinks: vec![in_pin(b, 0, 1)],
+                ..Default::default()
             }],
             ..RouteProblem::default()
         };
@@ -2083,6 +2268,7 @@ mod tests {
             nets: vec![NetSpec {
                 driver: out_pin(a),
                 sinks: vec![in_pin(a, 0, 1)],
+                ..Default::default()
             }],
             ..RouteProblem::default()
         };
@@ -2106,6 +2292,7 @@ mod tests {
                 .map(|i| NetSpec {
                     driver: out_pin(srcs[i]),
                     sinks: vec![in_pin(dsts[i], 0, 1)],
+                    ..Default::default()
                 })
                 .collect(),
             ..RouteProblem::default()
@@ -2174,10 +2361,12 @@ mod tests {
                 NetSpec {
                     driver: out_pin(c),
                     sinks: vec![in_pin(c, 0, 2), in_pin(c, 0, 1)],
+                    ..Default::default()
                 },
                 NetSpec {
                     driver: out_pin(c),
                     sinks: vec![in_pin(c, 1, 2)],
+                    ..Default::default()
                 },
             ],
             ..RouteProblem::default()
@@ -2226,6 +2415,7 @@ mod tests {
                 p.nets.push(NetSpec {
                     driver: out_pin(centre(i / rows, i % rows)),
                     sinks: s,
+                    ..Default::default()
                 });
             }
         }

@@ -408,10 +408,7 @@ fn remove_takes_the_wires_and_set_changes_parameters() {
 }
 
 fn boxes(doc: &CircuitDocument) -> Vec<(Vec2, Vec2)> {
-    doc.nodes
-        .iter()
-        .map(|n| (n.position(), n.kind.size()))
-        .collect()
+    doc.nodes.iter().map(|n| (n.position(), n.size())).collect()
 }
 
 #[test]

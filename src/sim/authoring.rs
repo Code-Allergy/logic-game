@@ -15,12 +15,12 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use uuid::Uuid;
 
-use super::GateKind;
 use super::document::{
     CircuitDocument, CircuitLibrary, DEFAULT_LAYER_UUID, DocNode, DocWire, Incoming, PinAddr,
     WorkspaceDocument,
 };
 use super::view::{CircuitView, InstanceViewItem};
+use super::{GateKind, Orient};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Resources
@@ -276,6 +276,24 @@ pub struct GateLabel {
 #[reflect(Component)]
 pub struct GateType {
     pub kind: GateKind,
+    /// How the part is turned on the canvas. It moves the pins and the
+    /// tile's box; the simulator never sees it.
+    pub orient: Orient,
+}
+
+impl GateType {
+    /// An unturned part of kind `kind`.
+    pub fn new(kind: GateKind) -> Self {
+        Self {
+            kind,
+            orient: Orient::IDENTITY,
+        }
+    }
+
+    /// The size of the part's tile, as turned.
+    pub fn size(&self) -> Vec2 {
+        self.orient.size(self.kind.size())
+    }
 }
 
 #[derive(Component, Debug, Clone, Default, Reflect)]
@@ -387,6 +405,7 @@ pub fn spawn_gate(commands: &mut Commands, node: &DocNode, circuit_uuid: Uuid) -
         GateLabel { value: label },
         GateType {
             kind: node.kind.clone(),
+            orient: node.orient,
         },
         CircuitMember { circuit_uuid },
         CircuitLayer {
@@ -484,6 +503,7 @@ impl<F: QueryFilter + 'static> DocumentQueries<'_, '_, F> {
                 layer: layer.layer_uuid,
                 layer_order: layer.order,
                 properties: data.custom_properties.clone(),
+                orient: ty.orient,
             })
             .collect();
         nodes.sort_by_key(|n| n.id);
