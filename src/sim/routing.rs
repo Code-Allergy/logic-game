@@ -1555,9 +1555,22 @@ fn fallback(spec: &NetSpec, s: usize, state: &NetState) -> SinkPath {
     let (a, b) = (state.driver_access, state.sink_access[s]);
     let mut points = vec![spec.driver, a];
     if !horizontal(state.driver_dir) {
-        points.push(Vec2::new(a.x, b.y));
+        // Out along the pin's stub, then across: when the sink lies
+        // behind the pin, step sideways first so the wire does not turn
+        // back over its own stub (and the tile).
+        if (b - a).dot(step_of(state.driver_dir)) < 0.0 {
+            points.extend([Vec2::new(a.x + GRID, a.y), Vec2::new(a.x + GRID, b.y)]);
+        } else {
+            points.push(Vec2::new(a.x, b.y));
+        }
     } else if !horizontal(state.sink_dirs[s]) {
-        points.push(Vec2::new(b.x, a.y));
+        // Along the row, then in along the sink's stub: when the corner
+        // would lie inside the sink's tile side, come round beside it.
+        if (a - b).dot(step_of(state.sink_dirs[s])) < 0.0 {
+            points.extend([Vec2::new(b.x + GRID, a.y), Vec2::new(b.x + GRID, b.y)]);
+        } else {
+            points.push(Vec2::new(b.x, a.y));
+        }
     } else if b.x >= a.x {
         let mid = snap_down((a.x + b.x) * 0.5).clamp(a.x, b.x);
         points.extend([Vec2::new(mid, a.y), Vec2::new(mid, b.y)]);
@@ -2177,6 +2190,46 @@ mod tests {
             }
         }
         assert_eq!(route_all(&p), r, "deterministic");
+    }
+
+    /// The fallback path of a turned part's wire never turns back over a
+    /// pin's own stub, whichever side of the pin the other end lies on.
+    #[test]
+    fn fallback_paths_do_not_double_back_over_vertical_stubs() {
+        let down = Orient::new(1, false);
+        let up = Orient::new(3, false);
+        let l = |o: Orient| PinLayout::oriented(Vec2::splat(50.0), 1, 1, o);
+        for (da, ua) in [
+            (Vec2::new(0.0, 0.0), Vec2::new(-60.0, 120.0)),
+            (Vec2::ZERO, Vec2::new(80.0, -160.0)),
+        ] {
+            // A downward-facing driver, a sink whose pin faces up.
+            let (ld, lu) = (l(down), l(up));
+            let spec = NetSpec {
+                driver: da + ld.output(0),
+                sinks: vec![ua + lu.input(0)],
+                driver_side: ld.output_side(),
+                sink_sides: vec![lu.input_side()],
+            };
+            let state = NetState {
+                driver_access: access_point(spec.driver, spec.driver_dir()),
+                sink_access: vec![access_point(spec.sinks[0], spec.sink_dir(0))],
+                driver_dir: spec.driver_dir(),
+                sink_dirs: vec![spec.sink_dir(0)],
+                tree: Vec::new(),
+                paths: Vec::new(),
+                through: Vec::new(),
+            };
+            let path = fallback(&spec, 0, &state);
+            let p = &path.points;
+            assert_eq!(p[0], spec.driver);
+            assert_eq!(*p.last().unwrap(), spec.sinks[0]);
+            // Leaves its pin the way it faces and never reverses.
+            assert_eq!((p[1] - p[0]).normalize(), spec.driver_side);
+            for w in p.windows(3) {
+                assert!((w[1] - w[0]).dot(w[2] - w[1]) >= 0.0, "reverses: {p:?}");
+            }
+        }
     }
 
     #[test]

@@ -75,10 +75,16 @@ pub struct LayoutNode {
 }
 
 impl LayoutNode {
+    /// An unturned part.
     pub fn of(kind: &GateKind) -> LayoutNode {
+        Self::oriented(kind, super::Orient::IDENTITY)
+    }
+
+    /// A part turned by `orient`: its box is turned with it.
+    pub fn oriented(kind: &GateKind, orient: super::Orient) -> LayoutNode {
         LayoutNode {
             role: Role::of(kind),
-            size: kind.size(),
+            size: orient.size(kind.size()),
         }
     }
 }
@@ -381,7 +387,11 @@ pub fn layout_circuit(doc: &mut CircuitDocument) {
         .enumerate()
         .map(|(i, n)| (n.id, i))
         .collect();
-    let nodes: Vec<LayoutNode> = doc.nodes.iter().map(|n| LayoutNode::of(&n.kind)).collect();
+    let nodes: Vec<LayoutNode> = doc
+        .nodes
+        .iter()
+        .map(|n| LayoutNode::oriented(&n.kind, n.orient))
+        .collect();
     let edges: Vec<(usize, usize)> = doc
         .wires
         .iter()
@@ -482,5 +492,34 @@ mod tests {
             .map(|(p, n)| (*p, n.size))
             .collect();
         assert_eq!(overlaps(&boxes), None);
+    }
+
+    /// A turned part is laid out by its turned box: two wide parts on their
+    /// sides do not overlap (columns are a box width apart, not the
+    /// unturned one).
+    #[test]
+    fn turned_parts_are_laid_out_by_their_turned_box() {
+        use crate::sim::{DocNode, DocWire, GateKind, Orient};
+        let ram = GateKind::Ram2 {
+            addr_bits: 4,
+            w: 8,
+            reads: 8,
+            mask: false,
+            init: Vec::new(),
+        };
+        let mut doc = CircuitDocument::new("t");
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let mut n = DocNode::new(ram.clone(), Vec2::ZERO);
+            n.orient = Orient::new(1, false);
+            ids.push(n.id);
+            doc.nodes.push(n);
+        }
+        doc.wires.push(DocWire::new(ids[0], 0, ids[1], 0));
+        layout_circuit(&mut doc);
+        let boxes: Vec<(Vec2, Vec2)> = doc.nodes.iter().map(|n| (n.position(), n.size())).collect();
+        assert_eq!(boxes[0].1, Vec2::new(190.0, 70.0));
+        assert_eq!(overlaps(&boxes), None);
+        assert!(boxes[1].0.x - boxes[0].0.x >= 190.0, "{boxes:?}");
     }
 }
