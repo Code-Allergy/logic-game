@@ -16,6 +16,7 @@ pub mod sim;
 pub mod storage;
 pub mod theme;
 pub mod title;
+pub mod touch;
 pub mod ui_style;
 pub mod workbench;
 

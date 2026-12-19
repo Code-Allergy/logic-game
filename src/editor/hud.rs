@@ -180,57 +180,65 @@ pub fn minimap_system(
     let content = content_bounds(gates.iter());
 
     let mut jump = None;
-    fixed_card(
-        ctx,
-        "hud_minimap",
-        layout.minimap_rect(),
-        &palette,
-        10,
-        |ui| {
-            ui.label(caption(&palette, "Map"));
-            let (rect, response) =
-                ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-            let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, CornerRadius::same(9), egui_color(palette.well));
-            let map = Rect::new(rect.min.x, rect.min.y, rect.max.x, rect.max.y).inflate(-6.0);
-            let Some(content) = content else {
-                painter.text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    "empty",
-                    FontId::proportional(13.0),
-                    egui_color(palette.text_faint),
+    if !layout.phone {
+        fixed_card(
+            ctx,
+            "hud_minimap",
+            layout.minimap_rect(),
+            &palette,
+            10,
+            |ui| {
+                ui.label(caption(&palette, "Map"));
+                let (rect, response) =
+                    ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+                let painter = ui.painter_at(rect);
+                painter.rect_filled(rect, CornerRadius::same(9), egui_color(palette.well));
+                let map = Rect::new(rect.min.x, rect.min.y, rect.max.x, rect.max.y).inflate(-6.0);
+                let Some(content) = content else {
+                    painter.text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        "empty",
+                        FontId::proportional(13.0),
+                        egui_color(palette.text_faint),
+                    );
+                    return;
+                };
+                let t = MinimapTransform::new(minimap_world(content), map);
+                for (transform, ty) in &gates {
+                    let r = t.rect_to_map(Rect::from_center_size(
+                        transform.translation.truncate(),
+                        ty.size(),
+                    ));
+                    let r = egui_rect(r).expand(0.5);
+                    let r = egui::Rect::from_center_size(
+                        r.center(),
+                        r.size().max(egui::vec2(3.0, 3.0)),
+                    );
+                    painter.rect_filled(
+                        r,
+                        CornerRadius::same(2),
+                        family_colour(&palette, &ty.kind),
+                    );
+                }
+                let view = egui_rect(t.rect_to_map(visible_world(screen, centre, wpp)));
+                painter.rect_stroke(
+                    view.intersect(rect.shrink(1.5)),
+                    CornerRadius::same(5),
+                    stroke(2.5, egui_color(palette.on)),
+                    StrokeKind::Inside,
                 );
-                return;
-            };
-            let t = MinimapTransform::new(minimap_world(content), map);
-            for (transform, ty) in &gates {
-                let r = t.rect_to_map(Rect::from_center_size(
-                    transform.translation.truncate(),
-                    ty.size(),
-                ));
-                let r = egui_rect(r).expand(0.5);
-                let r =
-                    egui::Rect::from_center_size(r.center(), r.size().max(egui::vec2(3.0, 3.0)));
-                painter.rect_filled(r, CornerRadius::same(2), family_colour(&palette, &ty.kind));
-            }
-            let view = egui_rect(t.rect_to_map(visible_world(screen, centre, wpp)));
-            painter.rect_stroke(
-                view.intersect(rect.shrink(1.5)),
-                CornerRadius::same(5),
-                stroke(2.5, egui_color(palette.on)),
-                StrokeKind::Inside,
-            );
-            if (response.clicked() || response.dragged())
-                && let Some(pos) = response.interact_pointer_pos()
-            {
-                jump = Some(t.to_world(Vec2::new(pos.x, pos.y)));
-            }
-            response
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Click or drag to move the view");
-        },
-    );
+                if (response.clicked() || response.dragged())
+                    && let Some(pos) = response.interact_pointer_pos()
+                {
+                    jump = Some(t.to_world(Vec2::new(pos.x, pos.y)));
+                }
+                response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Click or drag to move the view");
+            },
+        );
+    }
     if let Some(world) = jump {
         camera.translation.x = world.x;
         camera.translation.y = world.y;
@@ -768,182 +776,194 @@ pub fn parts_bar_system(
     let mut focus_search = std::mem::take(&mut state.part_search_focus);
     let mut pin: Option<String> = None;
     fixed_card(ctx, "hud_parts", layout.parts_rect(), &palette, 12, |ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(6.0, 10.0);
-        ui.horizontal(|ui| {
-            // The finder (search box, Pinned, Recent) takes the tabs'
-            // place while it is open.
-            if shelf.is_none() {
-                for t in PartTab::ALL {
-                    let response = chip(ui, &palette, t.title(), t == tab);
-                    // The lesson points at the tab to open.
-                    if tab_pulse(lesson.as_ref().and_then(|h| h.tab), tab, false)
-                        == Some(TabPulse::Tab(t))
-                    {
-                        pulse(ui, &palette, response.rect);
-                    }
-                    if response.clicked() {
-                        tab = t;
-                    }
-                }
-                if chip(ui, &palette, "Find", false)
-                    .on_hover_text("Search the parts, or pick a pinned or recent one (/)")
-                    .clicked()
-                {
-                    shelf = Some(PartShelf::Recent);
-                    focus_search = true;
-                }
-            } else {
-                let field = egui::TextEdit::singleline(&mut search)
-                    .hint_text("Find a part")
-                    .desired_width(if layout.compact { 150.0 } else { 220.0 });
-                let response = ui
-                    .add(field)
-                    .on_hover_text("By name or category; Enter takes the first part found");
-                if focus_search {
-                    response.request_focus();
-                    focus_search = false;
-                }
-                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    place_first = true;
-                }
-                for s in PartShelf::ALL {
-                    let on = shelf == Some(s) && !searching;
-                    if chip(ui, &palette, s.title(), on).clicked() {
-                        shelf = Some(s);
-                        search.clear();
-                    }
-                }
-                let back = chip(ui, &palette, "Tabs", false);
-                // The lesson's tab is behind this chip.
-                if tab_pulse(lesson.as_ref().and_then(|h| h.tab), tab, true)
-                    == Some(TabPulse::BackToTabs)
-                {
-                    pulse(ui, &palette, back.rect);
-                }
-                if back.on_hover_text("Back to the part families").clicked() {
-                    shelf = None;
-                    search.clear();
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(
-                    egui::DragValue::new(&mut width)
-                        .range(1..=64)
-                        .suffix(" bit"),
-                )
-                .on_hover_text("Width of the parts you place");
-                if !layout.compact && shelf.is_none() {
-                    ui.label(
-                        egui::RichText::new(if active.read_only {
-                            "read-only demo"
-                        } else {
-                            "drag, or press a number"
-                        })
-                        .size(13.0)
-                        .color(egui_color(palette.text_secondary)),
-                    );
-                }
-            });
-        });
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = SLOT_GAP;
-            let slots = layout.slot;
-            let row = (slots + SLOT_GAP) * KEYED_SLOTS as f32 - SLOT_GAP;
-            let mut slots_row = |ui: &mut Ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = SLOT_GAP;
-                    for (i, item) in items.iter().enumerate() {
-                        let response = ui
-                            .add_enabled_ui(refused[i].is_none(), |ui| {
-                                part_slot(
-                                    ui,
-                                    &palette,
-                                    slots,
-                                    slot_key_label(i),
-                                    item,
-                                    item.is_armed(&state),
-                                )
-                            })
-                            .inner
-                            .on_hover_text(item.hover())
-                            .on_disabled_hover_text(format!(
-                                "{}\n\n{}",
-                                item.hover(),
-                                refused[i].as_deref().unwrap_or_default()
-                            ));
-                        // Right-click pins or unpins; a dot marks the
-                        // pinned ones.
-                        let key = item.key();
-                        let pinned_now = pinned.contains(&key);
-                        if pinned_now {
-                            let r = response.rect;
-                            ui.painter().circle_filled(
-                                r.right_top() + egui::vec2(-7.0, 7.0),
-                                3.5,
-                                egui_color(palette.on),
-                            );
-                        }
-                        response.context_menu(|ui| {
-                            let text = if pinned_now {
-                                "Unpin"
-                            } else {
-                                "Pin to the Pinned shelf"
-                            };
-                            if ui.button(text).clicked() {
-                                pin = Some(key.clone());
-                                ui.close();
-                            }
-                        });
-                        // The lesson points at the part to place.
-                        if let SlotItem::Kind(kind) = item
-                            && lesson.as_ref().is_some_and(|h| h.points_at(kind))
+        // The card is as wide as the phone's screen: its rows scroll sideways.
+        let sideways = layout.phone;
+        let mut rows = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 10.0);
+            ui.horizontal(|ui| {
+                // The finder (search box, Pinned, Recent) takes the tabs'
+                // place while it is open.
+                if shelf.is_none() {
+                    for t in PartTab::ALL {
+                        let response = chip(ui, &palette, t.title(), t == tab);
+                        // The lesson points at the tab to open.
+                        if tab_pulse(lesson.as_ref().and_then(|h| h.tab), tab, false)
+                            == Some(TabPulse::Tab(t))
                         {
                             pulse(ui, &palette, response.rect);
                         }
-                        if response.drag_started() {
-                            drag = Some(i);
-                        } else if response.clicked() {
-                            activate = Some(i);
+                        if response.clicked() {
+                            tab = t;
                         }
                     }
-                    if items.is_empty() {
-                        let query = search.trim();
-                        ui.label(match shelf {
-                            _ if !query.is_empty() => {
-                                format!("No part matches \"{query}\".")
-                            }
-                            Some(s) => s.empty_text().to_owned(),
-                            None => "No chips yet: save a workspace to use it here.".into(),
-                        });
+                    if chip(ui, &palette, "Find", false)
+                        .on_hover_text("Search the parts, or pick a pinned or recent one (/)")
+                        .clicked()
+                    {
+                        shelf = Some(PartShelf::Recent);
+                        focus_search = true;
+                    }
+                } else {
+                    let field = egui::TextEdit::singleline(&mut search)
+                        .hint_text("Find a part")
+                        .desired_width(if layout.compact { 150.0 } else { 220.0 });
+                    let response = ui
+                        .add(field)
+                        .on_hover_text("By name or category; Enter takes the first part found");
+                    if focus_search {
+                        response.request_focus();
+                        focus_search = false;
+                    }
+                    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        place_first = true;
+                    }
+                    for s in PartShelf::ALL {
+                        let on = shelf == Some(s) && !searching;
+                        if chip(ui, &palette, s.title(), on).clicked() {
+                            shelf = Some(s);
+                            search.clear();
+                        }
+                    }
+                    let back = chip(ui, &palette, "Tabs", false);
+                    // The lesson's tab is behind this chip.
+                    if tab_pulse(lesson.as_ref().and_then(|h| h.tab), tab, true)
+                        == Some(TabPulse::BackToTabs)
+                    {
+                        pulse(ui, &palette, back.rect);
+                    }
+                    if back.on_hover_text("Back to the part families").clicked() {
+                        shelf = None;
+                        search.clear();
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut width)
+                            .range(1..=64)
+                            .suffix(" bit"),
+                    )
+                    .on_hover_text("Width of the parts you place");
+                    if !layout.compact && shelf.is_none() {
+                        ui.label(
+                            egui::RichText::new(if active.read_only {
+                                "read-only demo"
+                            } else {
+                                "drag, or press a number"
+                            })
+                            .size(13.0)
+                            .color(egui_color(palette.text_secondary)),
+                        );
                     }
                 });
-            };
-            if items.len() > KEYED_SLOTS {
-                egui::ScrollArea::horizontal()
-                    .id_salt("parts_slots")
-                    .max_width(row)
-                    .auto_shrink([false, true])
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                    .show(ui, |ui| slots_row(ui));
-            } else {
-                ui.scope(|ui| {
-                    ui.set_width(row);
-                    slots_row(ui);
-                });
-            }
-            ui.add_space(TOOL_GAP - SLOT_GAP);
-            let (rect, response) =
-                ui.allocate_exact_size(egui::vec2(slots, slots + 3.0), Sense::click());
-            let on = state.connection_mode;
-            crate::audio::ui_sounds::toggle(&response, on);
-            paint_tool_slot(ui, &palette, rect, &response, on);
-            if response
-                .on_hover_text("Wire tool (W): click a source part, then a sink")
-                .clicked()
-            {
-                toggle_wire = true;
-            }
-        });
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = SLOT_GAP;
+                let slots = layout.slot;
+                let row = (slots + SLOT_GAP) * KEYED_SLOTS as f32 - SLOT_GAP;
+                let mut slots_row = |ui: &mut Ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = SLOT_GAP;
+                        for (i, item) in items.iter().enumerate() {
+                            let response = ui
+                                .add_enabled_ui(refused[i].is_none(), |ui| {
+                                    part_slot(
+                                        ui,
+                                        &palette,
+                                        slots,
+                                        slot_key_label(i),
+                                        item,
+                                        item.is_armed(&state),
+                                    )
+                                })
+                                .inner
+                                .on_hover_text(item.hover())
+                                .on_disabled_hover_text(format!(
+                                    "{}\n\n{}",
+                                    item.hover(),
+                                    refused[i].as_deref().unwrap_or_default()
+                                ));
+                            // Right-click pins or unpins; a dot marks the
+                            // pinned ones.
+                            let key = item.key();
+                            let pinned_now = pinned.contains(&key);
+                            if pinned_now {
+                                let r = response.rect;
+                                ui.painter().circle_filled(
+                                    r.right_top() + egui::vec2(-7.0, 7.0),
+                                    3.5,
+                                    egui_color(palette.on),
+                                );
+                            }
+                            response.context_menu(|ui| {
+                                let text = if pinned_now {
+                                    "Unpin"
+                                } else {
+                                    "Pin to the Pinned shelf"
+                                };
+                                if ui.button(text).clicked() {
+                                    pin = Some(key.clone());
+                                    ui.close();
+                                }
+                            });
+                            // The lesson points at the part to place.
+                            if let SlotItem::Kind(kind) = item
+                                && lesson.as_ref().is_some_and(|h| h.points_at(kind))
+                            {
+                                pulse(ui, &palette, response.rect);
+                            }
+                            if response.drag_started() {
+                                drag = Some(i);
+                            } else if response.clicked() {
+                                activate = Some(i);
+                            }
+                        }
+                        if items.is_empty() {
+                            let query = search.trim();
+                            ui.label(match shelf {
+                                _ if !query.is_empty() => {
+                                    format!("No part matches \"{query}\".")
+                                }
+                                Some(s) => s.empty_text().to_owned(),
+                                None => "No chips yet: save a workspace to use it here.".into(),
+                            });
+                        }
+                    });
+                };
+                if items.len() > KEYED_SLOTS {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("parts_slots")
+                        .max_width(row)
+                        .auto_shrink([false, true])
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| slots_row(ui));
+                } else {
+                    ui.scope(|ui| {
+                        ui.set_width(row);
+                        slots_row(ui);
+                    });
+                }
+                ui.add_space(TOOL_GAP - SLOT_GAP);
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(slots, slots + 3.0), Sense::click());
+                let on = state.connection_mode;
+                crate::audio::ui_sounds::toggle(&response, on);
+                paint_tool_slot(ui, &palette, rect, &response, on);
+                if response
+                    .on_hover_text("Wire tool (W): click a source part, then a sink")
+                    .clicked()
+                {
+                    toggle_wire = true;
+                }
+            });
+        };
+        if sideways {
+            egui::ScrollArea::horizontal()
+                .id_salt("hud_parts_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| rows(ui));
+        } else {
+            rows(ui);
+        }
     });
 
     if tab != state.part_tab {
@@ -1337,6 +1357,7 @@ pub fn signals_card_system(
     gates: Query<(Entity, &GateIdentity, &GateType, &GateLabel, &GateValues)>,
     game_state: Res<State<GameState>>,
     mut collapsed: Local<bool>,
+    mut seen: Local<bool>,
 ) -> Result {
     if game_state.get() != &GameState::Simulating {
         return Ok(());
@@ -1347,6 +1368,11 @@ pub fn signals_card_system(
     }
     let palette = theme.palette;
     let layout = hud_layout(ctx);
+    if !*seen {
+        // A phone starts with the card closed: it would cover the circuit.
+        *seen = true;
+        *collapsed = layout.phone;
+    }
     let mut rows: Vec<((u8, usize), SignalRow)> = gates
         .iter()
         .filter_map(|(entity, id, ty, label, values)| {
@@ -1648,8 +1674,20 @@ pub fn toast_system(
     let mut dismiss = false;
     egui::Area::new(egui::Id::new("hud_toast"))
         .anchor(
-            Align2::CENTER_BOTTOM,
-            [0.0, -(layout.margin + layout.parts.y + layout.gap)],
+            if layout.phone {
+                Align2::LEFT_BOTTOM
+            } else {
+                Align2::CENTER_BOTTOM
+            },
+            [
+                if layout.phone { layout.margin } else { 0.0 },
+                // On a phone the toast sits above the bottom cards.
+                if layout.phone {
+                    layout.phone_toast_bottom() - layout.screen.y
+                } else {
+                    -(layout.margin + layout.parts.y + layout.gap)
+                },
+            ],
         )
         .order(Order::Foreground)
         .show(ctx, |ui| {

@@ -690,82 +690,102 @@ pub fn transport_card(
     frame.show(ui, |ui| {
         ui.set_width(inner.x);
         ui.set_height(inner.y);
-        ui.horizontal_centered(|ui| {
-            // The compact card is narrower: closer items, Run as an icon,
-            // a smaller tick.
-            let (gap, chip_gap, tick_size) = if layout.compact {
-                (6.0, 5.0, 14.0)
-            } else {
-                (10.0, 6.0, 16.0)
-            };
-            ui.spacing_mut().item_spacing.x = gap;
-            let running = state.running;
-            let run = if layout.compact {
-                chunky_button(ui, palette, "▶", running).on_hover_text(if running {
-                    "Running (Space pauses)"
+        let mut row = |ui: &mut egui::Ui| {
+            // Never wrap a label: past the card's edge there is no room
+            // left, and a wrapped tick would make the card taller.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            ui.horizontal_centered(|ui| {
+                // The compact card is narrower: closer items, Run as an icon,
+                // a smaller tick.
+                let (gap, chip_gap, tick_size) = if layout.compact {
+                    (6.0, 5.0, 14.0)
                 } else {
-                    "Run (Space)"
-                })
-            } else {
-                chunky_button(
-                    ui,
-                    palette,
-                    if running { "▶ Running" } else { "▶ Run" },
-                    running,
-                )
-                .on_hover_text("Run (Space)")
-            };
-            clicked.run = run.clicked();
-            clicked.pause = chunky_icon_button(ui, palette, HudIcon::Pause, false)
-                .on_hover_text("Pause (Space)")
-                .clicked();
-            clicked.step = chunky_button(ui, palette, "Step", false)
-                .on_hover_text("One tick")
-                .clicked();
-            clicked.reset = chunky_button(ui, palette, "Reset", false)
-                .on_hover_text(
-                    "Back to tick 0: registers and memories to their \
+                    (10.0, 6.0, 16.0)
+                };
+                ui.spacing_mut().item_spacing.x = gap;
+                let running = state.running;
+                let run = if layout.compact {
+                    chunky_button(ui, palette, "▶", running).on_hover_text(if running {
+                        "Running (Space pauses)"
+                    } else {
+                        "Run (Space)"
+                    })
+                } else {
+                    chunky_button(
+                        ui,
+                        palette,
+                        if running { "▶ Running" } else { "▶ Run" },
+                        running,
+                    )
+                    .on_hover_text("Run (Space)")
+                };
+                clicked.run = run.clicked();
+                clicked.pause = chunky_icon_button(ui, palette, HudIcon::Pause, false)
+                    .on_hover_text("Pause (Space)")
+                    .clicked();
+                clicked.step = chunky_button(ui, palette, "Step", false)
+                    .on_hover_text("One tick")
+                    .clicked();
+                clicked.reset = chunky_button(ui, palette, "Reset", false)
+                    .on_hover_text(
+                        "Back to tick 0: registers and memories to their \
                      initial values, inputs kept (R)",
-                )
-                .clicked();
-            rule(ui, palette, 30.0);
-            ui.spacing_mut().item_spacing.x = chip_gap;
-            for (label, hz) in SPEED_CHIPS {
-                let on = !state.unlimited && (state.tick_rate - hz).abs() < 1e-9;
-                if chip(ui, palette, label, on).clicked() {
-                    clicked.speed = Some(Some(hz));
+                    )
+                    .clicked();
+                rule(ui, palette, 30.0);
+                ui.spacing_mut().item_spacing.x = chip_gap;
+                for (label, hz) in SPEED_CHIPS {
+                    let on = !state.unlimited && (state.tick_rate - hz).abs() < 1e-9;
+                    if chip(ui, palette, label, on).clicked() {
+                        clicked.speed = Some(Some(hz));
+                    }
                 }
-            }
-            if chip(ui, palette, "Max", state.unlimited)
-                .on_hover_text("As fast as the machine goes")
-                .clicked()
-            {
-                clicked.speed = Some(None);
-            }
-            let custom = !state.unlimited
-                && !SPEED_CHIPS
-                    .iter()
-                    .any(|(_, hz)| (state.tick_rate - hz).abs() < 1e-9);
-            clicked.more = toggle_chip(ui, palette, "…", custom || state.more_open)
-                .on_hover_text("Exact rate")
-                .clicked();
-            ui.spacing_mut().item_spacing.x = gap;
-            rule(ui, palette, 30.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.add_space(4.0);
-                ui.label(caption(palette, "tick"));
-                ui.label(
-                    egui::RichText::new(tick_label(state.tick))
-                        .monospace()
-                        .size(tick_size),
-                )
-                .on_hover_text(format!(
-                    "{} ticks. Measured rate: {measured_rate}",
-                    format_tick(state.tick)
-                ));
+                if chip(ui, palette, "Max", state.unlimited)
+                    .on_hover_text("As fast as the machine goes")
+                    .clicked()
+                {
+                    clicked.speed = Some(None);
+                }
+                let custom = !state.unlimited
+                    && !SPEED_CHIPS
+                        .iter()
+                        .any(|(_, hz)| (state.tick_rate - hz).abs() < 1e-9);
+                clicked.more = toggle_chip(ui, palette, "…", custom || state.more_open)
+                    .on_hover_text("Exact rate")
+                    .clicked();
+                ui.spacing_mut().item_spacing.x = gap;
+                rule(ui, palette, 30.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.add_space(4.0);
+                    ui.label(caption(palette, "tick"));
+                    ui.label(
+                        egui::RichText::new(tick_label(state.tick))
+                            .monospace()
+                            .size(tick_size),
+                    )
+                    .on_hover_text(format!(
+                        "{} ticks. Measured rate: {measured_rate}",
+                        format_tick(state.tick)
+                    ));
+                });
             });
-        });
+        };
+        if layout.phone {
+            // The controls are wider than a phone: they scroll sideways.
+            ui.allocate_ui(egui::vec2(inner.x, inner.y), |ui| {
+                ui.set_clip_rect(ui.max_rect());
+                egui::ScrollArea::horizontal()
+                    .id_salt("hud_transport_scroll")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .max_height(inner.y)
+                    .min_scrolled_height(inner.y)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| row(ui));
+            });
+        } else {
+            row(ui);
+        }
     });
     clicked
 }
@@ -1455,6 +1475,58 @@ fn memory_file_ui(
     });
 }
 
+/// The inspector of the console's cartridge chip (NES or Game Boy): load
+/// a ROM file into it, as the Library drawer's "Insert cartridge" does
+/// (the file picks the chip for its mapper or type; see [`romload`]).
+fn cartridge_chip_ui(
+    ui: &mut egui::Ui,
+    palette: &crate::theme::Palette,
+    editable: bool,
+    editor: Option<&mut crate::editor::EditorState>,
+) {
+    use crate::editor::romload::{self, FileTarget};
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.label(caption(palette, "ROM"));
+        let Some(editor) = editor.filter(|_| editable) else {
+            ui.label("Copy the workspace to change its ROM.");
+            return;
+        };
+        let hint = "A .nes (mapper 0 or 4) or .gb file. It fills this chip's ROM, plugs in the \
+                    chip for the game's mapper or type, and resets the console.";
+        #[cfg(target_arch = "wasm32")]
+        if chunky_button(ui, palette, "Load ROM…", false)
+            .on_hover_text(hint)
+            .clicked()
+        {
+            romload::pick(FileTarget::Cartridge);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        ui.horizontal(|ui| {
+            let path = editor.cartridge_path.trim().to_string();
+            if ui
+                .add_enabled(!path.is_empty(), egui::Button::new("Load ROM"))
+                .on_hover_text(hint)
+                .clicked()
+            {
+                romload::read_path(FileTarget::Cartridge, std::path::Path::new(&path));
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut editor.cartridge_path)
+                    .hint_text("path/to/game.nes")
+                    .desired_width(f32::INFINITY),
+            );
+        });
+        #[cfg(target_arch = "wasm32")]
+        let _ = editor;
+        ui.label(
+            egui::RichText::new("Or drop a ROM file on the window.")
+                .size(13.0)
+                .color(egui_color(palette.text_secondary)),
+        );
+    });
+}
+
 /// Kinds whose only parameter is their width (the inspector's width
 /// chips); every other kind also gets [`edit_kind_params`].
 fn width_only(kind: &GateKind) -> bool {
@@ -1811,6 +1883,16 @@ pub fn ui_for_selected_gate(
                             &ty.kind,
                             editor.as_deref_mut(),
                         );
+                        if let GateKind::SubCircuit { definition } = ty.kind
+                            && view.is_root()
+                            // The slot `find_console` picks is the root gate labelled `cart`.
+                            && label.value == "cart"
+                            && library
+                                .get(definition)
+                                .is_some_and(|d| crate::editor::romload::is_cartridge_chip(&d.name))
+                        {
+                            cartridge_chip_ui(ui, &palette, editable, editor.as_deref_mut());
+                        }
 
                         // Input drive.
                         if in_view && ty.kind.is_input() {

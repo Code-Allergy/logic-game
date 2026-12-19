@@ -47,6 +47,9 @@ mod pool {
         pub fn schedule(&self) -> &Schedule {
             match *self {}
         }
+        pub fn fell_back(&self) -> bool {
+            match *self {}
+        }
         pub fn settle(&self, _: &mut [u64], _: &[Vec<u64>], _: u64) {
             match *self {}
         }
@@ -102,6 +105,12 @@ pub struct SimOptions {
     /// Work (about one unit per instruction) a rank needs to be split
     /// between threads; smaller ranks run on the calling thread.
     pub par_min: u64,
+    /// Keep threads from slowing the settle down: start no more than the
+    /// process may run at once (`std::thread::available_parallelism`), and
+    /// time threaded against single-threaded settles, running
+    /// single-threaded while threading is not faster (see `pool.rs`). Off
+    /// forces exactly `threads` threads for every settle.
+    pub pool_guard: bool,
     /// Tick fusion (issue #117): within [`Sim::run`], a tick that is not
     /// the last settles only what the commit after it reads, since nothing
     /// observes the slots in between (see [`Sim::run`]). Single-threaded
@@ -207,6 +216,7 @@ impl Default for SimOptions {
             stream: true,
             threads: 1,
             par_min: DEFAULT_PAR_MIN,
+            pool_guard: true,
             fuse: true,
             phases: true,
             jit: false,
@@ -1105,6 +1115,12 @@ impl Sim {
     /// Threads each settle uses (1 when no worker threads were started).
     pub fn threads(&self) -> usize {
         self.pool.as_ref().map_or(1, pool::Pool::threads)
+    }
+
+    /// Whether the pool guard found threading slower and settles run on the
+    /// calling thread alone for now (diagnostics; false without a pool).
+    pub fn threading_paused(&self) -> bool {
+        self.pool.as_ref().is_some_and(pool::Pool::fell_back)
     }
 
     /// `(parallel, total)` settle phases (diagnostics; `(0, 0)` when
@@ -2362,15 +2378,20 @@ fn start_pool(
     code: &Arc<code::Code>,
     options: &SimOptions,
 ) -> Option<pool::Pool> {
-    if options.threads <= 1 {
+    let mut threads = options.threads;
+    if options.pool_guard {
+        threads = threads.min(std::thread::available_parallelism().map_or(1, |n| n.get()));
+    }
+    if threads <= 1 {
         return None;
     }
-    let sched = pool::Schedule::new(program, code, options.threads, options.par_min);
+    let sched = pool::Schedule::new(program, code, threads, options.par_min);
     pool::Pool::new(
         Arc::clone(program),
         Arc::clone(code),
         sched,
-        options.threads,
+        threads,
+        options.pool_guard,
     )
 }
 

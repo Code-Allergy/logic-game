@@ -354,3 +354,35 @@ fn turned_parts_route_as_connected_trees_on_the_grid() {
     );
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// Cost of routing the biggest circuit from scratch, and the states the
+/// searches expand. Run with `cargo test --release --lib route_cost --
+/// --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn route_cost_on_cpu16() {
+    let demo = demos().get("cpu16").expect("the 16-bit CPU");
+    let mut library = CircuitLibrary {
+        definitions: demo.workspace.definitions.clone(),
+    };
+    for (_, doc) in &demo.circuits {
+        library.definitions.insert(doc.id, Arc::clone(doc));
+    }
+    let (_, doc) = demo
+        .circuits
+        .iter()
+        .find(|(name, _)| name == "cpu16")
+        .expect("the top level");
+    let nets = document_nets(doc, &library);
+    let reps = 20u32;
+    let mut routing = route_all(&nets.problem);
+    let start = Instant::now();
+    for _ in 0..reps {
+        routing = route_all(&nets.problem);
+    }
+    eprintln!(
+        "route_all on cpu16: {:?} per run, {:?}",
+        start.elapsed() / reps,
+        routing.stats
+    );
+}

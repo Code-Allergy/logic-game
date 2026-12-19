@@ -54,12 +54,27 @@
 //! Waits spin briefly and then yield. Between settles a worker spins for a
 //! while (back-to-back ticks are common) and then sleeps on a condition
 //! variable; [`Pool::settle`] wakes sleepers only when there are any.
+//!
+//! # Guard against slowdowns
+//!
+//! Threads help only when cores are free and ranks are wide enough to pay
+//! for the hand-offs. With [`super::SimOptions::pool_guard`] (the default)
+//! the `Sim` starts no more threads than the process may run at once
+//! (`std::thread::available_parallelism`), and the pool times itself: in a
+//! short probe window it runs [`PROBE`] settles with every thread and
+//! [`PROBE`] on the calling thread alone (the same blocks, in order, which
+//! is what the schedule's checks reduce to), ignoring the first [`WARM`] of
+//! each (workers waking, caches refilling). If threading is not at least
+//! 5% faster, the following settles run single-threaded, and the workers
+//! sleep. The probe repeats every [`REPROBE`] settles, so a busy machine
+//! that later frees up (or the reverse) is noticed.
 
 use std::hint::spin_loop;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use super::code::{Code, Env, Form, XBlock, exec};
 use crate::compile::{Op, Program};
@@ -463,10 +478,35 @@ struct Shared {
     tick: AtomicU64,
 }
 
+/// Settles per mode in a probe window (see the module docs).
+const PROBE: u64 = 12;
+/// Leading settles of each mode in a window that are not timed.
+const WARM: u64 = 2;
+/// Settles between probe windows.
+pub(super) const REPROBE: u64 = 1 << 15;
+
+/// Timings of the guard's current probe window; only the calling thread
+/// touches them (atomics keep `Pool` `Sync`).
+#[derive(Default)]
+struct Guard {
+    /// Settles so far.
+    n: AtomicU64,
+    /// Nanoseconds spent in the timed threaded / single-threaded settles of
+    /// the window.
+    threaded_ns: AtomicU64,
+    serial_ns: AtomicU64,
+    /// Settles currently run on the calling thread alone.
+    serial: AtomicBool,
+}
+
 /// Worker threads owned by a [`super::Sim`].
 pub(super) struct Pool {
     shared: Arc<Shared>,
     handles: Vec<JoinHandle<()>>,
+    /// Time threading against single-threading and fall back to the latter
+    /// when it is not faster.
+    guarded: bool,
+    guard: Guard,
 }
 
 impl Pool {
@@ -477,6 +517,7 @@ impl Pool {
         code: Arc<Code>,
         schedule: Schedule,
         threads: usize,
+        guarded: bool,
     ) -> Option<Self> {
         if threads < 2 || schedule.parallel_phases() == 0 {
             return None;
@@ -508,13 +549,23 @@ impl Pool {
             match h {
                 Ok(h) => handles.push(h),
                 Err(_) => {
-                    let pool = Pool { shared, handles };
+                    let pool = Pool {
+                        shared,
+                        handles,
+                        guarded,
+                        guard: Guard::default(),
+                    };
                     drop(pool); // stops the workers already started
                     return None;
                 }
             }
         }
-        Some(Pool { shared, handles })
+        Some(Pool {
+            shared,
+            handles,
+            guarded,
+            guard: Guard::default(),
+        })
     }
 
     pub fn threads(&self) -> usize {
@@ -525,9 +576,85 @@ impl Pool {
         &self.shared.schedule
     }
 
-    /// Settle with every thread. `slots` must have the program's
+    /// Whether settles currently run on the calling thread alone (the
+    /// guard found threading slower; diagnostics).
+    pub fn fell_back(&self) -> bool {
+        self.guard.serial.load(Ordering::Relaxed)
+    }
+
+    /// Settle, with every thread or (guard) on this thread alone, whichever
+    /// the last probe found faster. `slots` must have the program's
     /// `slot_count` entries.
     pub fn settle(&self, slots: &mut [u64], mems: &[Vec<u64>], tick: u64) {
+        if !self.guarded {
+            return self.settle_threaded(slots, mems, tick);
+        }
+        let g = &self.guard;
+        // Position in the window: `PROBE` threaded settles, then `PROBE`
+        // single-threaded ones; outside it, the chosen mode.
+        let n = g.n.fetch_add(1, Ordering::Relaxed);
+        let at = n % REPROBE;
+        if at >= 2 * PROBE {
+            if g.serial.load(Ordering::Relaxed) {
+                self.settle_serial(slots, mems, tick);
+            } else {
+                self.settle_threaded(slots, mems, tick);
+            }
+            return;
+        }
+        if at == 0 {
+            g.threaded_ns.store(0, Ordering::Relaxed);
+            g.serial_ns.store(0, Ordering::Relaxed);
+        }
+        let threaded = at < PROBE;
+        let start = Instant::now();
+        if threaded {
+            self.settle_threaded(slots, mems, tick);
+        } else {
+            self.settle_serial(slots, mems, tick);
+        }
+        if at % PROBE >= WARM {
+            let ns = start.elapsed().as_nanos() as u64;
+            let acc = if threaded {
+                &g.threaded_ns
+            } else {
+                &g.serial_ns
+            };
+            acc.fetch_add(ns, Ordering::Relaxed);
+        }
+        if at == 2 * PROBE - 1 {
+            // Threading must win by 5%.
+            let (t, s) = (
+                g.threaded_ns.load(Ordering::Relaxed),
+                g.serial_ns.load(Ordering::Relaxed),
+            );
+            g.serial.store(t * 100 > s * 95, Ordering::Relaxed);
+        }
+    }
+
+    /// Every block in order on the calling thread; the workers stay idle.
+    fn settle_serial(&self, slots: &mut [u64], mems: &[Vec<u64>], tick: u64) {
+        let sh = &*self.shared;
+        debug_assert_eq!(slots.len(), sh.program.slot_count as usize);
+        let env = Env {
+            program: &sh.program,
+            instrs: &sh.program.instrs,
+            imms: &sh.program.imms,
+            code: &sh.code,
+            mems,
+            tick,
+        };
+        let s = slots.as_mut_ptr();
+        for b in &sh.code.blocks {
+            // SAFETY: as in the `Sim`'s own settle: the program passed
+            // `check`, `code` was built from it, and `slots` has
+            // `slot_count` entries that nothing else touches.
+            unsafe { exec(&env, b, 0, b.len, s) };
+        }
+    }
+
+    /// Settle with every thread.
+    fn settle_threaded(&self, slots: &mut [u64], mems: &[Vec<u64>], tick: u64) {
         let sh = &*self.shared;
         debug_assert_eq!(slots.len(), sh.program.slot_count as usize);
         let s = slots.as_mut_ptr();

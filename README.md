@@ -186,7 +186,7 @@ permissions it has.
   UI size is chosen from the window's size in logical pixels.
 - The web build saves in the browser instead (see "Saving in the web
   build" below).
-- A desktop release lists the built-in console workspaces (`nes`, the
+- The desktop game lists the built-in console workspaces (`nes`, the
   NES with an empty cartridge slot, `gb`, the Game Boy, `riscv`,
   the RISC-V computer, and `riscv-os`, the one with interrupts and a
   serial terminal to type into) beside yours, read-only:
@@ -194,7 +194,9 @@ permissions it has.
   `scripts/stage-release.sh`; see `THIRD-PARTY.txt` for what is in
   them). Saving one makes your copy in the workspaces folder, which
   takes its place in the list; remove that folder to get the built-in
-  one back. To try this layout from a checkout:
+  one back. A plain `cargo run` or `cargo build` lists them too:
+  `build.rs` copies them into the build's own folder, which the game reads
+  when nothing was staged. To try the release layout from a checkout:
   `scripts/stage-release.sh /tmp/gq && BEVY_ASSET_ROOT=/tmp/gq cargo run`.
 
 ### Saving in the web build
@@ -215,8 +217,8 @@ as on the desktop.
   workspace are saved, as the desktop game does on exit. If the last
   edits could not be saved (made a split second before closing, or
   storage is unavailable), the browser asks before leaving.
-- Built-in workspaces (the NES, the Game Boy, the RISC-V computer) are
-  listed too. Saving one keeps your copy, which takes its place in the
+- Built-in workspaces (the NES, the Game Boy and the two RISC-V
+  computers, `riscv-os` with NuttX) are listed too. Saving one keeps your copy, which takes its place in the
   list; "Reset" deletes your copy and brings the built-in one back.
   Saved workspaces have "Delete".
 - Browser data can be cleared by the browser or the player: "Export to

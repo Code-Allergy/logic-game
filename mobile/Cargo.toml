@@ -14,11 +14,13 @@ crate-type = ["staticlib", "cdylib"]
 # reported `gate_quest` as unused: the entry point in `src/lib.rs` is
 # commented out until the game exposes an app plugin it can add.
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
-gate_quest = { path = ".." }
+# No default features: the JIT (feature `jit`) needs to map executable
+# memory, which iOS forbids; Android stays on the interpreter until measured.
+gate_quest = { path = "..", default-features = false }
 bevy = { version = "0.20.1", default-features = false, features = ["android-native-activity"] }
 
 [package.metadata.android]
-package = "org.codeallergy.GateQuest"
+package = "com.codeallergy.gatequest"
 apk_name = "GateQuest"
 assets = "../assets"
 strip = "strip"
@@ -30,4 +32,4 @@ target_sdk_version = 33
 
 [package.metadata.android.application]
 icon = "@mipmap/icon"
-label = "Bevy Game"
+label = "GateQuest"

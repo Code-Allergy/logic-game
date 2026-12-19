@@ -36,13 +36,27 @@ in NuttX is patched.
 
 The config (`board/configs/nsh/defconfig`) is NuttX's usual NSH: `procfs`
 at `/proc`, the line editor, `ls`, `cat`, `echo`, `ps`, `free`, `uname`,
-`help` and the rest of NSH's built-in commands.
+`help` and the rest of NSH's built-in commands, and six demo programs
+that use the computer's own devices (`apps/gq`, built as NSH builtins; no
+memory protection, so they read and write the device registers directly):
+
+| Command | |
+|---|---|
+| `snake` | Snake on the screen: `w a s d` or the buttons steer, the LEDs fill as the score climbs, a beep when it eats; `q` or SELECT quits |
+| `life` | Conway's Game of Life on the screen (a 64 x 64 torus); `r` or START a new soup, `q` or SELECT quits |
+| `plasma` | moving colours on the screen; `q` or SELECT quits |
+| `leds [knight\|count\|blink] [ms]` | the eight LEDs |
+| `tune [notes...]` | Ode to Joy, or your own: `tune c e g c5/2` (a..g, `r` rest, `#`, octave digit, `/n` eighths) |
+| `beep [hz [ms]]` | a tone on the loudspeaker |
+
+`build.sh` copies `apps/gq` into NuttX's apps (`games/gq`); `CONFIG_GQ_DEMOS`
+in the defconfig turns them on.
 
 ## What it costs
 
 | | |
 |---|---|
-| image | 146,008 bytes (`text` 145,100, `data` 904; `bss` 6,576) |
+| image | 152,416 bytes (`text` 151,512, `data` 904; `bss` 9,136), 104 KB of the ROM free |
 | RAM after boot | 50 KB of the heap free (`free`) |
 | to the first `nsh>` | 88,474 ticks (74,000 instructions): 0.09 s at the workspace's 1 MHz |
 | the same at Max, native | 0.008 s on the JIT (11.3 M ticks/s; it compiles in 14 ms first), 0.08 s on the interpreter (1.1 M ticks/s): `gatequest run riscv-os/workspace --ticks 88474 --jit` |
