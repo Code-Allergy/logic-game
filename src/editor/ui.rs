@@ -1440,7 +1440,7 @@ pub fn editor_ui_system(
     // Placement of the armed part on left-click.
     if let Some(kind) = editor_state.selected_gate_type.clone() {
         if let Some(pos) = ctx.input(|i| i.pointer.latest_pos())
-            && ctx.layer_id_at(pos).is_none()
+            && super::hud::over_canvas(ctx, pos)
         {
             // A hint beside the cursor while a part is armed.
             ui_armed_hint(
