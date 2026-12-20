@@ -2153,6 +2153,7 @@ impl Plugin for SimulationVisualsPlugin {
                     route_wires_system,
                     update_wire_visuals_system,
                     apply_caption_mode_system,
+                    super::zoom_box::instance_box_system,
                     (colour_new_texts_system, apply_theme_to_canvas_system).chain(),
                 )
                     .chain()
