@@ -1882,7 +1882,7 @@ mod tests {
             ..Default::default()
         };
         for _ in 0..2 {
-            let _ = ctx.run_ui(input(), |ui| {
+            let mut out = ctx.run_ui(input(), |ui| {
                 let ctx = ui.ctx().clone();
                 egui::Area::new(egui::Id::new("under"))
                     .order(Order::Background)
@@ -1897,6 +1897,8 @@ mod tests {
                         ui.allocate_space(egui::vec2(100.0, 100.0));
                     });
             });
+            // Nothing paints here: drop the texture uploads on purpose.
+            out.textures_delta.clear();
         }
         assert!(
             ctx.layer_id_at(egui::pos2(400.0, 300.0)).is_some(),
