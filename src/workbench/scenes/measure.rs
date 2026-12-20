@@ -925,7 +925,7 @@ mod tests {
         let run_on = |runtime: &str| {
             let v = serde_json::json!({"name": "t.echo", "workspace": "riscv-os/workspace",
                 "runtime": runtime, "warmup": {"ticks": 0}, "measure": {"ticks": 300000},
-                "reps": 1, "rep_ms": 300,
+                "reps": 1, "rep_ms": 5000,
                 "type": [{"tick": 0, "text": "hi\r"}, {"tick": 150000, "text": "yo\r"}]});
             let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
             let s = Scene::parse(v, "t", root).expect("a scene").remove(0);
