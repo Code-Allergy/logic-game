@@ -1731,7 +1731,9 @@ pub fn sanitize_workspace_name(name: &str) -> String {
         })
         .collect();
     let mapped = cap_name(&mapped, MAX_NAME_CHARS, MAX_NAME_BYTES);
-    let trimmed = mapped.trim_end_matches(['.', ' ']);
+    // `str::trim` above drops every Unicode space at the start, so the end
+    // drops them too (not only ASCII ones), or a second pass would trim more.
+    let trimmed = mapped.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
     let mut out = match trimmed.strip_prefix('.') {
         Some(rest) => format!("_{rest}"),
         None => trimmed.to_string(),
@@ -2661,6 +2663,25 @@ mod tests {
         assert!(sanitize_workspace_name(&free).len() <= MAX_NAME_BYTES);
         assert_eq!(sanitize_workspace_name(&free), free);
         assert_ne!(name_key(&free), name_key(&long));
+    }
+
+    /// Sanitizing a sanitized name, or taking its key again, changes
+    /// nothing, also when the name ends in a Unicode space and a dot.
+    #[test]
+    fn sanitizing_is_idempotent_for_trailing_unicode_spaces() {
+        for raw in [
+            "C\u{3000}.",
+            "/oL.\u{1F600}:\u{a0}.",
+            "x \u{2003}. .",
+            "\u{3000}\u{3000}.",
+            "a\u{a0}",
+        ] {
+            let once = sanitize_workspace_name(raw);
+            assert_eq!(sanitize_workspace_name(&once), once, "{raw:?}");
+            let key = name_key(raw);
+            assert_eq!(name_key(&key), key, "{raw:?}");
+        }
+        assert_eq!(sanitize_workspace_name("C\u{3000}."), "C");
     }
 
     #[test]
