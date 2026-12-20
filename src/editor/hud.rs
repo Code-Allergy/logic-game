@@ -1035,8 +1035,15 @@ pub fn parts_bar_system(
 
     // Drag and drop onto the canvas.
     if let Some((kind, label)) = state.dragging_part.clone() {
-        let (pointer, released) =
-            ctx.input(|i| (i.pointer.latest_pos(), !i.pointer.primary_down()));
+        // A touch ends with no pointer left (`latest_pos` is `None`), so the
+        // drop point is where the touch was.
+        let (pointer, drop_at, released) = ctx.input(|i| {
+            (
+                i.pointer.latest_pos(),
+                i.pointer.interact_pos().or(i.pointer.latest_pos()),
+                !i.pointer.primary_down(),
+            )
+        });
         if let Some(pos) = pointer {
             egui::Area::new(egui::Id::new("hud_drag_ghost"))
                 .fixed_pos(pos + egui::vec2(12.0, 12.0))
@@ -1053,8 +1060,8 @@ pub fn parts_bar_system(
         }
         if released {
             state.dragging_part = None;
-            if let Some(pos) = pointer
-                && ctx.layer_id_at(pos).is_none()
+            if let Some(pos) = drop_at
+                && over_canvas(ctx, pos)
                 && let Ok((camera, transform)) = q_camera.single()
                 && let Ok(world) = camera.viewport_to_world_2d(transform, Vec2::new(pos.x, pos.y))
             {
@@ -1067,6 +1074,18 @@ pub fn parts_bar_system(
         }
     }
     Ok(())
+}
+
+/// Whether `pos` is over the bare canvas: no panel or card of the HUD is
+/// there. egui's background layer (it lies under the whole window) is not
+/// a HUD element, so it does not count; `layer_id_at` reports it for every
+/// point, which made a drop from the parts bar create nothing.
+pub fn over_canvas(ctx: &egui::Context, pos: egui::Pos2) -> bool {
+    is_canvas_layer(ctx.layer_id_at(pos))
+}
+
+fn is_canvas_layer(layer: Option<egui::LayerId>) -> bool {
+    layer.is_none_or(|l| l.order == Order::Background)
 }
 
 /// The wire tool slot: a cased wire between two pins.
@@ -1850,6 +1869,44 @@ pub fn editor_keys_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One egui frame with a background-layer area under the whole window
+    /// (as the game has) and a HUD card on top: a drop over the bare
+    /// canvas counts, one over the card does not (GATE-308).
+    #[test]
+    fn a_drop_counts_over_the_canvas_but_not_over_a_hud_card() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let input = || egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input(), |ui| {
+                let ctx = ui.ctx().clone();
+                egui::Area::new(egui::Id::new("under"))
+                    .order(Order::Background)
+                    .fixed_pos(egui::Pos2::ZERO)
+                    .show(&ctx, |ui| {
+                        ui.allocate_space(egui::vec2(800.0, 600.0));
+                    });
+                egui::Area::new(egui::Id::new("card"))
+                    .order(Order::Middle)
+                    .fixed_pos(egui::pos2(10.0, 10.0))
+                    .show(&ctx, |ui| {
+                        ui.allocate_space(egui::vec2(100.0, 100.0));
+                    });
+            });
+            // Nothing paints here: drop the texture uploads on purpose.
+            out.textures_delta.clear();
+        }
+        assert!(
+            ctx.layer_id_at(egui::pos2(400.0, 300.0)).is_some(),
+            "the background layer is reported over the whole window"
+        );
+        assert!(over_canvas(&ctx, egui::pos2(400.0, 300.0)));
+        assert!(!over_canvas(&ctx, egui::pos2(50.0, 50.0)));
+    }
 
     fn keys_of(items: &[SlotItem]) -> Vec<String> {
         items.iter().map(SlotItem::key).collect()
