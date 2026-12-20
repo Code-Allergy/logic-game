@@ -244,8 +244,9 @@ pub fn diagnostics_compute_system(
             .as_ref()
             .map(|e| e.issues.clone())
             .unwrap_or_default();
+        let read_only = active.read_only;
         let task = AsyncComputeTaskPool::get_or_init(Default::default)
-            .spawn(async move { diagnostics::analyze(&workspace, &issues) });
+            .spawn(async move { diagnostics::analyze_for(&workspace, &issues, read_only) });
         panel.task = Some((want, task));
         panel.runs += 1;
     }
@@ -375,6 +376,16 @@ fn dot_color(palette: &Palette, severity: Severity) -> egui::Color32 {
         Severity::Error => egui_color(palette.fault),
         Severity::Warning => egui_color(palette.on),
     }
+}
+
+/// The counts the build pill shows. While a guided lesson has not been
+/// checked yet its warnings wait: a part the step just asked for (a lone
+/// Input drives nothing) is not a mistake. Errors always show.
+pub fn counts_shown(
+    counts: Option<(usize, usize)>,
+    guided_unchecked: bool,
+) -> Option<(usize, usize)> {
+    counts.map(|(e, w)| (e, if guided_unchecked { 0 } else { w }))
 }
 
 /// `"2 errors"`, `"1 warning"`, or both.

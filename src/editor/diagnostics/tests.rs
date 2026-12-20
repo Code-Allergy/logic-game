@@ -135,6 +135,16 @@ fn counts_read_in_words() {
     assert_eq!(panel.counts(), Some((1, 1)));
 }
 
+/// A guided lesson that has not been checked yet shows no warnings (a
+/// lone Input just placed drives nothing), but errors still show.
+#[test]
+fn a_guided_lesson_holds_its_warnings_until_the_first_check() {
+    assert_eq!(counts_shown(Some((0, 1)), true), Some((0, 0)));
+    assert_eq!(counts_shown(Some((2, 3)), true), Some((2, 0)));
+    assert_eq!(counts_shown(Some((0, 1)), false), Some((0, 1)));
+    assert_eq!(counts_shown(None, true), None);
+}
+
 /// The list fits the room the layout keeps for it (beside the inspector
 /// column), at the smallest window, with more entries than fit, long
 /// messages and every kind: no row is wider than the card, and the
