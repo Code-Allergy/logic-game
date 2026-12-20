@@ -594,3 +594,55 @@ fn a_readout_inside_a_chip_is_not_an_effect() {
     wire(&mut c, n, 0, d, 0);
     assert_eq!(analyze(&ws(c), &[]).of_kind(Kind::NoEffect), 0);
 }
+
+/// A definition's own unused outputs (a carry nobody reads, a latch's Qn)
+/// are normal, so a chip's inside is not listed for the circuit that uses
+/// it; the same part in the open circuit still is (GATE-311).
+#[test]
+fn unused_outputs_inside_a_chip_are_not_listed_but_those_in_the_open_circuit_are() {
+    let adder = |c: &mut CircuitDocument| node(c, GateKind::Add { w: 4 }, "sum");
+    let mut def = CircuitDocument::new("chip");
+    let i = node(&mut def, GateKind::Input { w: 4 }, "i");
+    let o = node(&mut def, GateKind::Output { w: 4 }, "o");
+    let a = adder(&mut def);
+    wire(&mut def, i, 0, a, 0);
+    wire(&mut def, i, 0, a, 1);
+    wire(&mut def, a, 0, o, 0);
+    let def_id = def.id;
+    let mut root = CircuitDocument::new("top");
+    let x = node(&mut root, GateKind::Input { w: 4 }, "X");
+    let chip = node(&mut root, GateKind::SubCircuit { definition: def_id }, "");
+    let y = node(&mut root, GateKind::Output { w: 4 }, "Y");
+    wire(&mut root, x, 0, chip, 0);
+    wire(&mut root, chip, 0, y, 0);
+    let mut w = ws(root);
+    w.define(def);
+    let report = analyze(&w, &[]);
+    assert_eq!(report.of_kind(Kind::UnusedOutput), 0, "{:?}", report.items);
+
+    // The same adder in the open circuit: its cout is reported.
+    let mut root = CircuitDocument::new("top");
+    let x = node(&mut root, GateKind::Input { w: 4 }, "X");
+    let a = adder(&mut root);
+    let y = node(&mut root, GateKind::Output { w: 4 }, "Y");
+    wire(&mut root, x, 0, a, 0);
+    wire(&mut root, x, 0, a, 1);
+    wire(&mut root, a, 0, y, 0);
+    let report = analyze(&ws(root), &[]);
+    assert_eq!(report.of_kind(Kind::UnusedOutput), 1, "{:?}", report.items);
+}
+
+/// A built-in demo is read-only, so a warning in it is noise the player
+/// cannot act on: every demo and gallery item opens with none (GATE-311).
+#[test]
+fn every_built_in_demo_opens_without_errors_or_warnings() {
+    let catalog = crate::sim::demos::catalog().unwrap();
+    for d in catalog.demos.iter().chain(catalog.gallery.iter()) {
+        let shown = analyze_for(&d.workspace, &[], true);
+        assert_eq!(shown.errors(), 0, "{}: {:?}", d.id, shown.items);
+        assert_eq!(shown.warnings(), 0, "{}: {:?}", d.id, shown.items);
+    }
+    // An editable copy is still checked in full.
+    let counter = catalog.demos.iter().find(|d| d.id == "counter").unwrap();
+    assert!(analyze_for(&counter.workspace, &[], false).warnings() > 0);
+}

@@ -253,6 +253,18 @@ pub fn analyze(ws: &WorkspaceDocument, build: &[BuildIssue]) -> Report {
     Report { items }
 }
 
+/// [`analyze`] for the circuit the player has open: a read-only demo is
+/// shipped with the game and cannot be edited, so only its errors count.
+pub fn analyze_for(ws: &WorkspaceDocument, build: &[BuildIssue], read_only: bool) -> Report {
+    let mut report = analyze(ws, build);
+    if read_only {
+        report
+            .items
+            .retain(|d| d.kind.severity() == Severity::Error);
+    }
+    report
+}
+
 /// The root and every definition it instances, directly or not, once each.
 fn reachable(ws: &WorkspaceDocument) -> Vec<&CircuitDocument> {
     let mut seen: HashSet<Uuid> = HashSet::new();
@@ -602,7 +614,9 @@ fn check_parts(
                 },
                 target: at(n),
             });
-        } else if !outs.is_empty() {
+        } else if !outs.is_empty() && is_root {
+            // Only in the open circuit: inside a chip an output nobody
+            // reads (a carry, a latch's Qn) is the chip's normal shape.
             for &i in &unused {
                 let pin = out_names
                     .get(i)

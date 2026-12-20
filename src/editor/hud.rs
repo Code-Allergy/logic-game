@@ -1225,6 +1225,7 @@ pub fn build_pill_system(
     mut seen_error: Local<Option<u64>>,
     mut stats: ResMut<super::stats::StatsPanel>,
     mut panel: ResMut<super::diagnostics::DiagnosticsPanel>,
+    challenge: Res<super::challenge::ActiveChallenge>,
 ) -> Result {
     if game_state.get() != &GameState::Simulating {
         return Ok(());
@@ -1246,7 +1247,9 @@ pub fn build_pill_system(
         }
         *seen_error = error_rev;
     }
-    let counts = panel.counts();
+    let guided_unchecked =
+        challenge.report.is_none() && challenge.challenge().is_some_and(|c| !c.guide.is_empty());
+    let counts = super::diagnostics::counts_shown(panel.counts(), guided_unchecked);
     let (dot, text, note) = pill_text(
         &palette,
         error,
