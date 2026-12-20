@@ -775,13 +775,40 @@ pub fn transport_card(
             // The controls are wider than a phone: they scroll sideways.
             ui.allocate_ui(egui::vec2(inner.x, inner.y), |ui| {
                 ui.set_clip_rect(ui.max_rect());
-                egui::ScrollArea::horizontal()
+                let out = egui::ScrollArea::horizontal()
                     .id_salt("hud_transport_scroll")
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .max_height(inner.y)
                     .min_scrolled_height(inner.y)
                     .auto_shrink([false, false])
                     .show(ui, |ui| row(ui));
+                // The bar is wider than a narrow phone and the scroll bar is
+                // hidden, so mark each edge that has more behind it.
+                let view = out.inner_rect;
+                let more_right = out.state.offset.x + view.width() < out.content_size.x - 1.0;
+                let more_left = out.state.offset.x > 1.0;
+                let paint = ui.painter();
+                let font = egui::FontId::proportional(20.0);
+                let ink = crate::ui_style::egui_color(palette.ink);
+                let mark = |glyph: &str, x: f32, align: egui::Align2| {
+                    let at = egui::pos2(x, view.center().y);
+                    let galley = paint.layout_no_wrap(glyph.into(), font.clone(), ink);
+                    let rect = align
+                        .anchor_size(at, galley.size())
+                        .expand2(egui::vec2(2.0, 4.0));
+                    paint.rect_filled(
+                        rect,
+                        4.0,
+                        crate::ui_style::egui_color(palette.tile).gamma_multiply(0.92),
+                    );
+                    paint.galley(rect.min + egui::vec2(2.0, 4.0), galley, ink);
+                };
+                if more_right {
+                    mark("›", view.right() - 2.0, egui::Align2::RIGHT_CENTER);
+                }
+                if more_left {
+                    mark("‹", view.left() + 2.0, egui::Align2::LEFT_CENTER);
+                }
             });
         } else {
             row(ui);
