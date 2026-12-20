@@ -396,15 +396,14 @@ pub fn challenge_card_system(
                         }
                     }
                 };
-                if layout.phone {
-                    // A short phone screen: the card scrolls.
-                    egui::ScrollArea::vertical()
-                        .id_salt("hud_challenge_scroll")
-                        .max_height(room.height() - inset_y)
-                        .show(ui, |ui| body(ui));
-                } else {
-                    body(ui);
-                }
+                // The card never grows past its room (it would cover the zoom
+                // row and the map): what does not fit scrolls inside it. A
+                // plain `set_max_height` is not enough, it would stack the
+                // widgets that follow on top of each other at the limit.
+                egui::ScrollArea::vertical()
+                    .id_salt("hud_challenge_scroll")
+                    .max_height(room.height() - inset_y)
+                    .show(ui, |ui| body(ui));
             });
         });
 
