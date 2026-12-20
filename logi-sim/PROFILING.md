@@ -315,3 +315,81 @@ from 1.6 MB to 4.7 MB; a clean build of logi-sim and its dependencies
 from 32 s to 123 s; rebuilding after touching logi-sim from 31 s to 76 s
 (LTO runs over Cranelift too). Only with `--features jit`; without it
 nothing of Cranelift is built.
+
+## Findings, 2026-12-20: edit latency after the routing bucket queue (GATE-212)
+
+Re-profile of the edit path after PR #214 (bucket queue and foldhash maps
+in `src/sim/routing.rs`). Machine: 4 vCPU VM, kernel 6.18, idle, `profiling`
+build (`--profile profiling`, line tables, `-j2` to fit in 15 GB). Numbers
+are Criterion medians (`--warm-up-time 1 --measurement-time 4`) and are
+noisy on this VM (+-10%).
+
+| bench | time |
+|---|---|
+| `routing/drag/cpu16` (the ~25 ms "edit frame") | 23 ms |
+| `routing/drag/cpu16_rtl` | 9.3 ms |
+| `routing/full/cpu16` | 57 ms |
+| `bridge/edit/cpu16` | 111 ms |
+| `history/undo_redo/cpu16` | 169 ms |
+| `design_of/cpu16` | 0.63 ms |
+| `frame/drag/cpu16` (whole `App::update`, incremental route of one part) | 1.8 ms |
+
+`frame/drag/cpu16` is small because its dragged part has few wires; the
+~25 ms edit frame is the incremental route of a part with many wires,
+`routing/drag/cpu16`.
+
+### Hotspots
+
+`perf record -F 499 --call-graph fp`, self time, all threads:
+
+| share of `routing/drag/cpu16` | share of `bridge/edit/cpu16` | where |
+|---|---|---|
+| 44.6% | 32.7% | `route_nets` (A* loop with `route_sink` and the heuristic inlined). Hot lines: `col_row` (`n / rows`, `n % rows`, 4.7% and 4.1%), `Grid::pos` and `heuristic` with an `f32` `round()` per expansion (about 5%), the successor loop at routing.rs:1040 |
+| 20.3% | 15.4% | `Grid::step_cost`: per-node `occ` scans (`own`, `others`), `row_allows`/`col_allows` and `col_nets`/`row_nets` `contains` |
+| 14.5% | 9.0% | `Grid::beside`: scans `occ` of the neighbours again |
+
+Next: the sort in `BucketQueue::pop` (`sort_unstable_by`, 4-5%), malloc
+and free (3-5%), then compile (`lift` 3.7%, `find_loops` 1.9%,
+`words::attempt` 1.4%). Routing in total is 62% of a drag, 57% of an edit
+and about 50% of undo + redo; compiling is about 10-12% of an edit.
+
+### Reading
+
+The queue is no longer the problem (`BinaryHeap::pop` was 40%; the bucket
+queue is 5%). The cost is now the per-node work in the search: division and
+modulo by `rows` to go between a node index and (column, row), `f32`
+rounding in the heuristic and edge lengths, and linear scans of
+`Vec<Occ>` per node. All three are constant-factor work inside one A*
+step; a larger change (fewer expansions via a better heuristic, or fewer
+routes via reusing routes across a part-kind change) would be needed for a
+step beyond that.
+
+### Reproduce
+
+```sh
+cargo bench --profile profiling -j2 -p perf --bench app --no-run
+B=target/profiling/build/perf/<hash>/out/app-<hash>
+$B --bench routing/drag/cpu16 --warm-up-time 1 --measurement-time 4
+perf record -F 499 --call-graph fp -o /tmp/drag.data -- \
+  $B --bench routing/drag/cpu16 --profile-time 8
+perf report -i /tmp/drag.data --no-children --stdio -g none
+perf report -i /tmp/drag.data --no-children --sort srcline --stdio -g none
+```
+
+(`cargo bench` with the default `release` profile uses fat LTO and ran out
+of memory on a 15 GB machine; `profiling` avoids that. On a container with
+a kernel without matching `linux-tools`, call the installed `perf` by its
+full path under `/usr/lib/linux-tools/`.)
+
+### Recommendations for the open performance tickets
+
+- **New:** routing inner loop (flat per-node tables, integer lengths and
+  heuristic, fixed-size occupancy). Expected: routing is 57-62% of an
+  edit; a third off its constant factor is 15-20% of an edit.
+- GATE-213 (commit slice copy), GATE-214 (PGO), GATE-50 (activity gating),
+  GATE-32: keep, unchanged. They are tick-loop work and neither help nor
+  hurt edit latency; the numbers above give no reason to reorder them.
+  PGO would also cover the routing loop, so measure it against the new
+  routing ticket's result, not before.
+- GATE-118 (stream literal-field ops): PR #220 already landed this;
+  the ticket can be closed.
