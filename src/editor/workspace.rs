@@ -1102,12 +1102,15 @@ pub fn unique_name_among(base: &str, taken: impl Fn(&str) -> bool) -> String {
         Some(stem) => (stem, true),
         None => (base, false),
     };
-    // A saved name keeps its first `MAX_NAME_CHARS` characters
-    // (`sanitize_workspace_name`): a long stem is cut so that the number
+    // A saved name keeps its first `MAX_NAME_CHARS` characters and
+    // `MAX_NAME_BYTES` bytes (`sanitize_workspace_name`): a long stem is cut so that the number
     // is kept, or every candidate would be the same saved name.
     let candidate = |suffix: String| {
-        let room = MAX_NAME_CHARS.saturating_sub(suffix.chars().count());
-        let stem: String = stem.chars().take(room).collect();
+        let stem = cap_name(
+            stem,
+            MAX_NAME_CHARS.saturating_sub(suffix.chars().count()),
+            MAX_NAME_BYTES.saturating_sub(suffix.len()),
+        );
         format!("{}{suffix}", stem.trim_end())
     };
     (2..=u32::MAX)
@@ -1693,12 +1696,30 @@ pub(crate) fn workspace_path_in(dir: &Path, name: &str) -> PathBuf {
 /// limits.
 const MAX_NAME_CHARS: usize = 80;
 
+/// Longest folder name written (in UTF-8 bytes). File systems limit a name
+/// to 255 bytes, and `write_atomic` adds `.tmp` or `.bak` to a file name;
+/// 80 four-byte characters would be 320 bytes.
+const MAX_NAME_BYTES: usize = 200;
+
+/// The first characters of `s`, at most `chars` of them and `bytes` UTF-8
+/// bytes, cut on a character boundary.
+fn cap_name(s: &str, chars: usize, bytes: usize) -> String {
+    let mut out = String::new();
+    for c in s.chars().take(chars) {
+        if out.len() + c.len_utf8() > bytes {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// The folder name for workspace `name`, safe on every desktop system:
 /// path separators, `:*?"<>|` and control characters become `_`; it never
 /// starts with a dot (no `..`, no hidden folder) nor ends with a dot or a
 /// space (Windows drops those); Windows device names (`CON`, `NUL`,
-/// `COM1`, ...) get a `_` prefix; it is at most 80 characters, and never
-/// empty.
+/// `COM1`, ...) get a `_` prefix; it is at most 80 characters and 200
+/// bytes, and never empty.
 pub fn sanitize_workspace_name(name: &str) -> String {
     let mapped: String = name
         .trim()
@@ -1708,8 +1729,8 @@ pub fn sanitize_workspace_name(name: &str) -> String {
             c if c.is_control() => '_',
             c => c,
         })
-        .take(MAX_NAME_CHARS)
         .collect();
+    let mapped = cap_name(&mapped, MAX_NAME_CHARS, MAX_NAME_BYTES);
     let trimmed = mapped.trim_end_matches(['.', ' ']);
     let mut out = match trimmed.strip_prefix('.') {
         Some(rest) => format!("_{rest}"),
@@ -2608,6 +2629,38 @@ mod tests {
         let free = unique_name_among(&long, saved);
         assert_eq!(free, format!("{} (2)", "n".repeat(MAX_NAME_CHARS - 4)));
         assert_eq!(sanitize_workspace_name(&free), free);
+    }
+
+    /// File systems limit a folder name to 255 bytes, not characters: 80
+    /// four-byte characters would be 320 bytes.
+    #[test]
+    fn long_multibyte_names_fit_a_folder_name() {
+        let emoji = "\u{1F600}".repeat(MAX_NAME_CHARS);
+        let name = sanitize_workspace_name(&emoji);
+        assert!(name.len() <= MAX_NAME_BYTES, "{} bytes", name.len());
+        assert_eq!(name, "\u{1F600}".repeat(MAX_NAME_BYTES / 4));
+        assert_eq!(sanitize_workspace_name(&name), name);
+        // CJK (3 bytes) and mixed names are cut on a character boundary.
+        let mixed = format!("a{}", "\u{4E2D}".repeat(MAX_NAME_CHARS));
+        let name = sanitize_workspace_name(&mixed);
+        assert!(name.len() <= MAX_NAME_BYTES);
+        assert!(name.starts_with('a') && name.chars().count() > 60);
+        // The folder can be made and removed.
+        let dir = temp_dir();
+        let path = workspace_path_in(&dir, &emoji);
+        std::fs::create_dir(&path).expect("a 200-byte folder name");
+        std::fs::remove_dir(&path).unwrap();
+    }
+
+    #[test]
+    fn unique_names_of_long_multibyte_names_stay_distinct() {
+        let long = "\u{1F600}".repeat(MAX_NAME_CHARS);
+        let saved = |name: &str| name_key(name) == name_key(&long);
+        let free = unique_name_among(&long, saved);
+        assert!(free.ends_with(" (2)"), "{free}");
+        assert!(sanitize_workspace_name(&free).len() <= MAX_NAME_BYTES);
+        assert_eq!(sanitize_workspace_name(&free), free);
+        assert_ne!(name_key(&free), name_key(&long));
     }
 
     #[test]
