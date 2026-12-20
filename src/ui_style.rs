@@ -625,6 +625,10 @@ pub const STATUS_WIDTH: f32 = 200.0;
 /// The least room the file card (top left) gets: the badge, a readable
 /// title and its buttons, with both back buttons of a nested view.
 pub const FILE_MIN_WIDTH: f32 = 396.0;
+
+/// The window width from which a landscape phone puts the transport and
+/// file cards in one row.
+const ONE_TOP_ROW_FROM: f32 = 720.0;
 /// The Undo and Redo buttons with the space before each: what the file
 /// card needs on top of [`FILE_MIN_WIDTH`] to hold them.
 pub const UNDO_BUTTONS_WIDTH: f32 = 2.0 * (ICON_BUTTON_WIDTH + 8.0);
@@ -697,7 +701,10 @@ impl HudLayout {
         let width = (screen.x - 2.0 * margin).max(200.0);
         // A wide (landscape) phone: the bottom cards take the left half and
         // the panels the right half.
-        let stack = if screen.x >= 600.0 && screen.y < 520.0 {
+        let wide = screen.x >= 600.0 && screen.y < 520.0;
+        // Room for the transport card beside the file card.
+        let one_row = wide && screen.x >= ONE_TOP_ROW_FROM;
+        let stack = if wide {
             // Half the window, but room for the zoom buttons and the touch
             // tools side by side.
             (screen.x * 0.5 - margin - gap * 0.5).max(ZOOM_ROW.x + gap + TOUCH_TOOLS_WIDTH)
@@ -722,7 +729,16 @@ impl HudLayout {
             slot,
             parts,
             signals: Vec2::new(stack.min(420.0), 176.0),
-            transport: Vec2::new(width, TOP_CARD_HEIGHT),
+            transport: Vec2::new(
+                if one_row {
+                    // Beside the file card, which keeps room for its Undo
+                    // and Redo buttons; the transport card scrolls.
+                    (width - gap - FILE_MIN_WIDTH - UNDO_BUTTONS_WIDTH).max(200.0)
+                } else {
+                    width
+                },
+                TOP_CARD_HEIGHT,
+            ),
         }
     }
 
@@ -743,6 +759,12 @@ impl HudLayout {
     /// window, the panels and the signals card the right half.
     pub fn wide_phone(&self) -> bool {
         self.phone && self.screen.x >= 600.0 && self.screen.y < 520.0
+    }
+
+    /// A phone held sideways and wide enough for the transport card and
+    /// the file card (with Undo and Redo) side by side.
+    pub fn one_top_row(&self) -> bool {
+        self.wide_phone() && self.screen.x >= ONE_TOP_ROW_FROM
     }
 
     /// Where the bottom of a message toast sits (y down): above the
@@ -833,6 +855,15 @@ impl HudLayout {
     /// The room for the file card, top left: up to the transport card.
     /// The card is as wide as its contents, at most this.
     pub fn file_rect(&self) -> Rect {
+        if self.one_top_row() {
+            // Beside the transport card: one row of cards on top.
+            return Rect::new(
+                self.transport_rect().max.x + self.gap,
+                self.margin,
+                self.screen.x - self.margin,
+                self.margin + TOP_CARD_HEIGHT,
+            );
+        }
         if self.phone {
             let y = self.margin + TOP_CARD_HEIGHT + self.gap;
             return Rect::new(
@@ -900,7 +931,11 @@ impl HudLayout {
 
     /// Below the top row of cards.
     pub fn top_band(&self) -> f32 {
-        let rows = if self.phone { 2.0 } else { 1.0 };
+        let rows = if self.phone && !self.one_top_row() {
+            2.0
+        } else {
+            1.0
+        };
         self.margin + rows * (TOP_CARD_HEIGHT + self.gap)
     }
 
