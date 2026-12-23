@@ -75,6 +75,7 @@ pub mod waves;
 #[cfg(target_arch = "wasm32")]
 pub mod webbench;
 pub mod wiring;
+pub mod zoom_box;
 
 pub use arrange::{Arrange, ArrangeCommand};
 pub use authoring::*;
